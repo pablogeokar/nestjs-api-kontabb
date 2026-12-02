@@ -715,6 +715,14 @@ export class DistribuicaoDfeService {
           emitenteUf: sql<
             string | null
           >`NULLIF(UPPER(BTRIM(${documentosFiscais.emitenteDados} ->> 'uf')), '')`,
+          ufOrigem: sql<string | null>`COALESCE(
+            (
+              SELECT CASE LEFT(cte_origem.codigo_municipio_origem, 2) WHEN '11' THEN 'RO' WHEN '12' THEN 'AC' WHEN '13' THEN 'AM' WHEN '14' THEN 'RR' WHEN '15' THEN 'PA' WHEN '16' THEN 'AP' WHEN '17' THEN 'TO' WHEN '21' THEN 'MA' WHEN '22' THEN 'PI' WHEN '23' THEN 'CE' WHEN '24' THEN 'RN' WHEN '25' THEN 'PB' WHEN '26' THEN 'PE' WHEN '27' THEN 'AL' WHEN '28' THEN 'SE' WHEN '29' THEN 'BA' WHEN '31' THEN 'MG' WHEN '32' THEN 'ES' WHEN '33' THEN 'RJ' WHEN '35' THEN 'SP' WHEN '41' THEN 'PR' WHEN '42' THEN 'SC' WHEN '43' THEN 'RS' WHEN '50' THEN 'MS' WHEN '51' THEN 'MT' WHEN '52' THEN 'GO' WHEN '53' THEN 'DF' END
+              FROM documentos_fiscais_cte_escrituracao cte_origem
+              WHERE cte_origem.documento_fiscal_id = ${documentosFiscais.id}
+            ),
+            NULLIF(UPPER(BTRIM(${documentosFiscais.emitenteDados} ->> 'uf')), '')
+          )`,
           cfopsEscriturados: sql<string[]>`CASE
             WHEN ${documentosFiscais.modelo} = '57' THEN COALESCE((
               SELECT array_agg(DISTINCT cte_cfop.cfop ORDER BY cte_cfop.cfop)
@@ -777,6 +785,7 @@ export class DistribuicaoDfeService {
       emitente_cnpj_cpf: row.emitenteCnpjCpf,
       emitente_razao_social: row.emitenteRazaoSocial,
       emitente_uf: row.emitenteUf,
+      uf_origem: row.ufOrigem,
       cfops_escriturados: row.cfopsEscriturados,
       cfop_revisao_pendente: row.cfopRevisaoPendente,
       destinatario_cnpj_cpf: row.destinatarioCnpjCpf,

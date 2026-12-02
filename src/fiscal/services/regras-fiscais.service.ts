@@ -481,7 +481,9 @@ export class RegrasFiscaisService {
         )
         .limit(1);
       const registro = registros[0];
-      if (!registro) throw new NotFoundException('CT-e fiscal não encontrado.');
+      if (!registro) throw new NotFoundException(
+          'Este CT-e ainda não possui escrituração calculada. Reprocesse a escrituração da empresa e tente novamente.',
+        );
 
       // R1.6: a confirmação manual de CFOP do CT-e muda o escriturado, logo as
       // entradas do fechamento da competência do documento. Participa do mesmo
