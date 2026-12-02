@@ -730,8 +730,18 @@ export class DistribuicaoDfeService {
               WHERE cte_cfop.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), ARRAY[]::varchar[])
             ELSE COALESCE((
-              SELECT array_agg(DISTINCT item_cfop.cfop ORDER BY item_cfop.cfop)
-              FROM documentos_fiscais_itens item_cfop
+              SELECT array_agg(DISTINCT item_cfop.cfop_exibicao ORDER BY item_cfop.cfop_exibicao)
+              FROM (
+                SELECT documento_fiscal_id,
+                  CASE
+                    WHEN cfop_revisao_necessaria
+                      AND tipo_operacao_escriturada = 'ENTRADA'
+                      AND LEFT(cfop, 1) IN ('5', '6', '7')
+                    THEN CASE LEFT(cfop, 1) WHEN '5' THEN '1' WHEN '6' THEN '2' ELSE '3' END || SUBSTRING(cfop FROM 2)
+                    ELSE cfop
+                  END AS cfop_exibicao
+                FROM documentos_fiscais_itens
+              ) item_cfop
               WHERE item_cfop.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), ARRAY[]::varchar[])
           END`,
