@@ -2,6 +2,7 @@ import { Transform, Type } from 'class-transformer';
 import { DESTDA_COD_ASSINANTES } from '../fiscal/destda/destda-leiaute';
 import {
   ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -16,6 +17,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { CLIENTE_MODULOS, type ClienteModulo } from './clientes.modulos';
 import {
   FONTES_CONSULTA_CNPJ,
   REGIMES_TRIBUTARIOS,
@@ -285,6 +287,17 @@ export class CreateClientDto {
   @ValidateIf((_dto: CreateClientDto, value: unknown) => value !== null)
   @IsUUID('4')
   contador_id?: string | null;
+  @ApiPropertyOptional({
+    description:
+      'Módulos visíveis no painel do cliente. Omitido = todos habilitados.',
+    enum: CLIENTE_MODULOS,
+    isArray: true,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(CLIENTE_MODULOS, { each: true })
+  modulos_habilitados?: ClienteModulo[];
 }
 
 export class UpdateClientDto {
@@ -507,6 +520,17 @@ export class UpdateClientDto {
   @ValidateIf((_dto: UpdateClientDto, value: unknown) => value !== null)
   @IsUUID('4')
   contador_id?: string | null;
+  @ApiPropertyOptional({
+    description:
+      'Módulos visíveis no painel do cliente. Omitido = todos habilitados.',
+    enum: CLIENTE_MODULOS,
+    isArray: true,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsIn(CLIENTE_MODULOS, { each: true })
+  modulos_habilitados?: ClienteModulo[];
 }
 
 export class BatchClientItemDto {

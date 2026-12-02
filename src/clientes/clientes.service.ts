@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { normalizarModulos, type ClienteModulo } from './clientes.modulos';
 import { asc, eq, ilike, inArray, like, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { clientes, contadores, user } from '../database/schema';
@@ -152,6 +153,7 @@ export class ClientesService {
           authUserId: clientes.userId,
           createdAt: clientes.criadoEm,
           contadorId: clientes.contadorId,
+          modulosHabilitados: clientes.modulosHabilitados,
           contadorNome: contadores.nome,
           certStatus: sql<string | null>`(
             SELECT cd.status FROM certificados_digitais cd
@@ -224,6 +226,7 @@ export class ClientesService {
         auth_user_id: client.authUserId,
         created_at: client.createdAt.toISOString(),
         contador_id: client.contadorId,
+        modulos_habilitados: normalizarModulos(client.modulosHabilitados),
         contador_nome: client.contadorNome,
         certificado: client.certStatus
           ? {
@@ -258,6 +261,7 @@ export class ClientesService {
       optanteSimplesNacional?: boolean | null;
       simplesNacionalFonte?: FonteConsultaCnpj | null;
       contadorId?: string | null;
+      modulosHabilitados?: ClienteModulo[];
     } & ClientDeclarationData,
   ) {
     const simplesNacional = this.normalizeSimplesNacionalRegistration(
@@ -309,7 +313,7 @@ export class ClientesService {
             simples_nacional_fonte, simples_nacional_consultado_em,
             codigo_municipio_ibge, nome_fantasia, responsavel_nome, responsavel_cpf, responsavel_cod_assinante,
             telefone, suframa, nire,
-            primeiro_login, user_id, contador_id
+            primeiro_login, user_id, contador_id, modulos_habilitados
           )
           SELECT
             ${input.tipoPessoa}, ${input.companyName}, ${cnpjValue}, ${cpfValue}, ${emails},
@@ -338,7 +342,7 @@ export class ClientesService {
             ${declaration.telefone}::text,
             ${declaration.suframa}::text,
             ${declaration.nire}::text,
-            true, id, ${contadorId}::uuid
+            true, id, ${contadorId}::uuid, ${JSON.stringify(normalizarModulos(input.modulosHabilitados))}::jsonb
           FROM inserted_user
           RETURNING id
         ),
@@ -404,6 +408,7 @@ export class ClientesService {
       optanteSimplesNacional?: boolean | null;
       simplesNacionalFonte?: FonteConsultaCnpj | null;
       contadorId?: string | null;
+      modulosHabilitados?: ClienteModulo[];
     } & ClientDeclarationData,
   ) {
     if (input.contadorId) await this.assertContador(input.contadorId);
@@ -435,6 +440,10 @@ export class ClientesService {
     const hasPrimaryActivity = input.primaryActivity !== undefined;
     const hasSecondaryActivities = input.secondaryActivities !== undefined;
     const hasContadorId = input.contadorId !== undefined;
+    const hasModulos = input.modulosHabilitados !== undefined;
+    const modulosHabilitados = JSON.stringify(
+      normalizarModulos(input.modulosHabilitados),
+    );
     const hasDataAbertura = input.dataAberturaCnpj !== undefined;
     const hasInscricaoMunicipal = input.inscricaoMunicipal !== undefined;
     const inscricaoMunicipal =
@@ -484,7 +493,8 @@ export class ClientesService {
             WHEN ${simplesNacionalUpdate.writeConsultation} THEN now()
             ELSE simples_nacional_consultado_em
           END,
-          contador_id = CASE WHEN ${hasContadorId} THEN ${input.contadorId ?? null}::uuid ELSE contador_id END
+          contador_id = CASE WHEN ${hasContadorId} THEN ${input.contadorId ?? null}::uuid ELSE contador_id END,
+          modulos_habilitados = CASE WHEN ${hasModulos} THEN ${modulosHabilitados}::jsonb ELSE modulos_habilitados END
         WHERE id = ${input.clientId}::uuid
         RETURNING id
       ),
@@ -618,6 +628,7 @@ export class ClientesService {
         optanteSimplesNacional: clientes.optanteSimplesNacional,
         simplesNacionalFonte: clientes.simplesNacionalFonte,
         simplesNacionalConsultadoEm: clientes.simplesNacionalConsultadoEm,
+        modulosHabilitados: clientes.modulosHabilitados,
       })
       .from(clientes)
       .where(eq(clientes.userId, userId))
@@ -747,6 +758,7 @@ export class ClientesService {
         suspenso: clientes.suspenso,
         suspensoEm: clientes.suspensoEm,
         contadorId: clientes.contadorId,
+        modulosHabilitados: clientes.modulosHabilitados,
         contadorNome: contadores.nome,
       })
       .from(clientes)
@@ -798,6 +810,7 @@ export class ClientesService {
       suspenso: client.suspenso,
       suspenso_em: client.suspensoEm?.toISOString() ?? null,
       contador_id: client.contadorId,
+      modulos_habilitados: normalizarModulos(client.modulosHabilitados),
       contador_nome: client.contadorNome,
     };
   }

@@ -25,6 +25,7 @@ import {
 } from '@nestjs/swagger';
 import { ClienteService } from './cliente.service';
 import { ClientesService } from '../clientes/clientes.service';
+import { normalizarModulos } from '../clientes/clientes.modulos';
 import { AuthGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { CurrentUser as CurrentUserType } from '../common/types';
@@ -72,6 +73,23 @@ export class ClienteController {
     }
     const logoUrl = await this.clientesService.getLogoUrl(client.id);
     return { logo_url: logoUrl };
+  }
+
+  @Get('modulos')
+  @ApiOperation({
+    summary: 'Módulos habilitados no painel do cliente',
+    description:
+      'Retorna os módulos que a contabilidade habilitou para o cliente autenticado.',
+  })
+  async getModulos(@CurrentUser() currentUser: CurrentUserType) {
+    if (currentUser.role !== 'CLIENTE') {
+      throw new ForbiddenException('Sem permissão.');
+    }
+    const client = await this.clientesService.getClientForUser(currentUser.id);
+    if (!client) {
+      throw new BadRequestException('Cliente não encontrado.');
+    }
+    return { modulos: normalizarModulos(client.modulosHabilitados) };
   }
 
   @Get('perfil')
