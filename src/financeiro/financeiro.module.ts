@@ -4,6 +4,7 @@ import { DatabaseModule } from '../database/database.module';
 import { ClientesModule } from '../clientes/clientes.module';
 import { StorageModule } from '../storage/storage.module';
 import { AuthModule } from '../auth/auth.module';
+import { MailModule } from '../mail/mail.module';
 import { FinanceiroTiposService } from './services/financeiro-tipos.service';
 import { FinanceiroContratosService } from './services/financeiro-contratos.service';
 import { FinanceiroLancamentosService } from './services/financeiro-lancamentos.service';
@@ -37,6 +38,7 @@ const services = [
     AuthModule,
     ClientesModule,
     StorageModule,
+    MailModule,
   ],
   controllers: [FinanceiroAdminController, FinanceiroClienteController],
   providers: services,

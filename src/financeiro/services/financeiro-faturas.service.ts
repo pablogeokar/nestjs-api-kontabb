@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   and,
@@ -31,6 +32,8 @@ import {
   financeiroTiposLancamento,
 } from '../../database/schema';
 import { AppLogger } from '../../common/logger.service';
+import { MailService } from '../../mail/mail.service';
+import { normalizarModulos } from '../../clientes/clientes.modulos';
 import { getBahiaDate } from '../../common/document-status';
 import type { PaginationParams } from '../../common/types';
 import {
@@ -88,6 +91,7 @@ export class FinanceiroFaturasService {
   constructor(
     private readonly database: DatabaseService,
     private readonly logger: AppLogger,
+    @Optional() private readonly mail?: MailService,
   ) {}
 
   private get db() {
@@ -164,6 +168,7 @@ export class FinanceiroFaturasService {
         if (faturaId) {
           resumo.totalGeradas += 1;
           resumo.faturasIds.push(faturaId);
+          void this.notificarFaturaDisponivel(faturaId);
         } else {
           resumo.totalPuladas += 1;
         }
@@ -582,6 +587,60 @@ export class FinanceiroFaturasService {
     return fatura.id;
   }
 
+  /**
+   * Avisa o cliente por e-mail que a fatura está disponível na Área do Cliente.
+   * Nunca lança: falha de envio não pode desfazer a geração da fatura.
+   */
+  private async notificarFaturaDisponivel(faturaId: string): Promise<void> {
+    if (!this.mail) return;
+    try {
+      const [fatura] = await this.db
+        .select({
+          numero: financeiroFaturas.numero,
+          competencia: financeiroFaturas.competencia,
+          dataVencimento: financeiroFaturas.dataVencimento,
+          valorLiquido: financeiroFaturas.valorLiquido,
+          status: financeiroFaturas.status,
+          clienteId: financeiroFaturas.clienteId,
+          razaoSocial: clientes.razaoSocial,
+          emails: clientes.emails,
+          suspenso: clientes.suspenso,
+          modulos: clientes.modulosHabilitados,
+        })
+        .from(financeiroFaturas)
+        .innerJoin(clientes, eq(clientes.id, financeiroFaturas.clienteId))
+        .where(eq(financeiroFaturas.id, faturaId))
+        .limit(1);
+      if (!fatura || fatura.status === 'CANCELADA') return;
+      // Clientes suspensos não recebem e-mails; sem o módulo Financeiro
+      // habilitado a fatura não ficaria visível no painel.
+      if (fatura.suspenso) return;
+      if (!normalizarModulos(fatura.modulos).includes('FINANCEIRO')) return;
+      const emails = (fatura.emails ?? []).filter(Boolean);
+      if (emails.length === 0) return;
+      const enviado = await this.mail.sendFaturaDisponivelEmail({
+        to: emails,
+        clientName: fatura.razaoSocial,
+        numero: fatura.numero,
+        competencia: fatura.competencia,
+        dataVencimento: fatura.dataVencimento,
+        valorLiquido: fatura.valorLiquido,
+      });
+      this.logger.info('financeiro_fatura_notificacao', {
+        operation: 'notificar_fatura_disponivel',
+        entityType: 'FATURA',
+        entityId: faturaId,
+        result: enviado ? 'sent' : 'not_sent',
+      });
+    } catch (error) {
+      this.logger.error('financeiro_fatura_notificacao_falhou', error, {
+        operation: 'notificar_fatura_disponivel',
+        entityType: 'FATURA',
+        entityId: faturaId,
+      });
+    }
+  }
+
   /** Número sequencial por competência: FAT-AAAAMM-0001 (serializado por lock). */
   private async proximoNumero(tx: Tx, competencia: string): Promise<string> {
     const [mes, ano] = competencia.split('/');
@@ -691,6 +750,7 @@ export class FinanceiroFaturasService {
         );
         return fatura.id;
       });
+      void this.notificarFaturaDisponivel(faturaId);
       return this.getById(faturaId);
     } catch (error) {
       if (isUniqueViolation(error))
