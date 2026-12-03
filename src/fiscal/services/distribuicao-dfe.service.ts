@@ -630,15 +630,19 @@ export class DistribuicaoDfeService {
     pagination: PaginationParams;
   }) {
     const conditions: SQL[] = [];
-
+    // Condições que definem o segmento (operação/tipo) ficam fora do filtro
+    // comum para que as contagens por segmento respeitem os demais filtros.
+    const segmentConditions: SQL[] = [];
     if (input.clienteId) {
       conditions.push(eq(documentosFiscais.clienteId, input.clienteId));
     }
     if (input.tipoDocumento) {
-      conditions.push(eq(documentosFiscais.tipoDocumento, input.tipoDocumento));
+      segmentConditions.push(
+        eq(documentosFiscais.tipoDocumento, input.tipoDocumento),
+      );
     }
     if (input.excluirTipoDocumento) {
-      conditions.push(
+      segmentConditions.push(
         ne(documentosFiscais.tipoDocumento, input.excluirTipoDocumento),
       );
     }
@@ -646,7 +650,7 @@ export class DistribuicaoDfeService {
       conditions.push(eq(documentosFiscais.situacao, input.situacao));
     }
     if (input.tipoOperacao) {
-      conditions.push(
+      segmentConditions.push(
         eq(documentosFiscais.tipoOperacaoEscriturada, input.tipoOperacao),
       );
     }
@@ -689,9 +693,15 @@ export class DistribuicaoDfeService {
       );
     }
 
-    const where = conditions.length > 0 ? and(...conditions) : undefined;
-
-    const [summaryResult, rows] = await Promise.all([
+    const where = and(...conditions, ...segmentConditions);
+    const commonWhere = conditions.length > 0 ? and(...conditions) : undefined;
+    // Respeita um tipo de documento escolhido (ex.: CT-e), exceto NFS-e, que
+    // pertence ao próprio segmento "Serviços Prestados".
+    const tipoEscolhido =
+      input.tipoDocumento && input.tipoDocumento !== 'NFSE'
+        ? sql`${documentosFiscais.tipoDocumento} = ${input.tipoDocumento}`
+        : sql`true`;
+    const [summaryResult, segmentResult, rows] = await Promise.all([
       this.database.db
         .select({
           count: sql<number>`count(*)`,
@@ -700,6 +710,14 @@ export class DistribuicaoDfeService {
         })
         .from(documentosFiscais)
         .where(where),
+      this.database.db
+        .select({
+          entrada: sql<number>`count(*) filter (where ${documentosFiscais.tipoOperacaoEscriturada} = 'ENTRADA' and ${tipoEscolhido})`,
+          saida: sql<number>`count(*) filter (where ${documentosFiscais.tipoOperacaoEscriturada} = 'SAIDA' and ${documentosFiscais.tipoDocumento} <> 'NFSE' and ${tipoEscolhido})`,
+          servicos: sql<number>`count(*) filter (where ${documentosFiscais.tipoOperacaoEscriturada} = 'SAIDA' and ${documentosFiscais.tipoDocumento} = 'NFSE')`,
+        })
+        .from(documentosFiscais)
+        .where(commonWhere),
       this.database.db
         .select({
           id: documentosFiscais.id,
@@ -825,6 +843,11 @@ export class DistribuicaoDfeService {
         valor_total: summaryResult[0]?.valorTotal ?? '0.00',
         valor_total_autorizado:
           summaryResult[0]?.valorTotalAutorizado ?? '0.00',
+        por_segmento: {
+          ENTRADA: Number(segmentResult[0]?.entrada ?? 0),
+          SAIDA: Number(segmentResult[0]?.saida ?? 0),
+          SERVICOS_PRESTADOS: Number(segmentResult[0]?.servicos ?? 0),
+        },
       },
       data,
     };

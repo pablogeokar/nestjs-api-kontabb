@@ -473,6 +473,9 @@ describe('DistribuicaoDfeService', () => {
         valorTotalAutorizado: '300.00',
       },
     ]);
+    const segmentsWhere = jest
+      .fn()
+      .mockResolvedValue([{ entrada: 5, saida: 3, servicos: 2 }]);
     const offset = jest.fn().mockResolvedValue([]);
     const limit = jest.fn().mockReturnValue({ offset });
     const orderBy = jest.fn().mockReturnValue({ limit });
@@ -482,7 +485,12 @@ describe('DistribuicaoDfeService', () => {
       selectCall += 1;
       return {
         from: jest.fn().mockReturnValue({
-          where: selectCall === 1 ? countWhere : rowsWhere,
+          where:
+            selectCall === 1
+              ? countWhere
+              : selectCall === 2
+                ? segmentsWhere
+                : rowsWhere,
         }),
       };
     });
@@ -504,6 +512,7 @@ describe('DistribuicaoDfeService', () => {
       quantidade_documentos: 3,
       valor_total: '450.00',
       valor_total_autorizado: '300.00',
+      por_segmento: { ENTRADA: 5, SAIDA: 3, SERVICOS_PRESTADOS: 2 },
     });
 
     const dialect = new PgDialect();
