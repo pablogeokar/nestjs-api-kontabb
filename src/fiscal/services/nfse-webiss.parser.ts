@@ -10,7 +10,7 @@ import { normalizeFiscalCnpj, normalizeFiscalCpf } from './fiscal-identifier';
 type XmlRecord = Record<string, unknown>;
 
 export interface ParsedNfseDados {
-  provedor: 'WEBISS';
+  provedor: 'WEBISS' | 'NACIONAL';
   versaoAbrasf: string;
   codigoVerificacao: string;
   competencia: string;
@@ -56,6 +56,12 @@ export interface ParsedNfseDados {
   codigoCancelamento: string;
   motivoCancelamento: string;
   nfseSubstituidora: string;
+  /** Campos exclusivos da NFS-e Nacional (padrão SPED/ADN). */
+  codigoTributacaoNacional?: string;
+  codigoNbs?: string;
+  numeroDfse?: string;
+  /** Chave da NFS-e Nacional substituída por esta nota (`subst/chSubstda`). */
+  chaveSubstituida?: string;
 }
 
 const parser = new XMLParser({
@@ -306,7 +312,7 @@ function parseNfseLifecycle(parsed: unknown, numeroDocumento: string) {
   };
 }
 
-function buildServiceItem(nfse: ParsedNfseDados): ParsedNfeItem {
+export function buildServiceItem(nfse: ParsedNfseDados): ParsedNfeItem {
   return {
     numeroItem: 1,
     codigoProduto: nfse.itemListaServico || nfse.cnae,
@@ -372,7 +378,7 @@ function conferirIntegridadeNfse(
   };
 }
 
-function integrityCheck(
+export function integrityCheck(
   codigo: string,
   declarado: bigint,
   calculado: bigint,
@@ -446,7 +452,7 @@ function parseParticipante(
   };
 }
 
-function findRecordByKey(
+export function findRecordByKey(
   value: unknown,
   key: string,
   depth = 0,
@@ -466,7 +472,7 @@ function findRecordByKey(
   return null;
 }
 
-function asRecord(value: unknown): XmlRecord | null {
+export function asRecord(value: unknown): XmlRecord | null {
   let normalized: unknown = value;
   if (Array.isArray(value)) normalized = (value as unknown[])[0];
   return normalized && typeof normalized === 'object'
@@ -474,7 +480,7 @@ function asRecord(value: unknown): XmlRecord | null {
     : null;
 }
 
-function text(value: unknown): string {
+export function text(value: unknown): string {
   let normalized: unknown = value;
   if (Array.isArray(value)) normalized = (value as unknown[])[0];
   if (
@@ -488,7 +494,7 @@ function text(value: unknown): string {
   return record ? text(record['#text']) : '';
 }
 
-function digits(value: unknown) {
+export function digits(value: unknown) {
   return text(value).replace(/\D/g, '');
 }
 
@@ -498,7 +504,7 @@ function validNfseIdentifier(value: string) {
   );
 }
 
-function fiscalDate(value: string): string | null {
+export function fiscalDate(value: string): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   if (!match) return null;
   const year = Number(match[1]);
@@ -512,11 +518,11 @@ function fiscalDate(value: string): string | null {
     : null;
 }
 
-function money(value: unknown, fallback = ''): string {
+export function money(value: unknown, fallback = ''): string {
   return decimal(value, 2) || fallback;
 }
 
-function rate(value: unknown): string {
+export function rate(value: unknown): string {
   return decimal(value, 4);
 }
 
@@ -528,7 +534,7 @@ function decimal(value: unknown, scale: number): string {
   return `${BigInt(match[1]).toString()}.${fraction}`;
 }
 
-function sumMoney(values: unknown[]): string {
+export function sumMoney(values: unknown[]): string {
   return formatCents(
     values.reduce<bigint>(
       (sum, value) => sum + cents(money(value, '0.00')),
@@ -537,7 +543,7 @@ function sumMoney(values: unknown[]): string {
   );
 }
 
-function cents(value: string) {
+export function cents(value: string) {
   const [integer, fraction = ''] = value.split('.');
   return (
     BigInt(integer || '0') * 100n + BigInt(fraction.padEnd(2, '0').slice(0, 2))
@@ -556,7 +562,7 @@ function divideRound(numerator: bigint, denominator: bigint) {
   return (numerator + denominator / 2n) / denominator;
 }
 
-function formatCents(value: bigint) {
+export function formatCents(value: bigint) {
   const abs = absoluto(value);
   return `${value < 0n ? '-' : ''}${abs / 100n}.${String(abs % 100n).padStart(2, '0')}`;
 }

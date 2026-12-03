@@ -17,6 +17,10 @@ import {
   type CteEscrituracaoParseData,
 } from './dacte.parser';
 import { parseNfseWebissXml, type ParsedNfseDados } from './nfse-webiss.parser';
+import {
+  isNfseNacionalXml,
+  parseNfseNacionalXml,
+} from './nfse-nacional.parser';
 
 export type TipoConsultaDfe = 'NFE' | 'CTE';
 
@@ -341,6 +345,16 @@ export function parseManualFiscalXml(xml: string): ManualFiscalXmlParseResult {
     };
   }
 
+  if (isNfseNacionalXml(normalized)) {
+    const documento = parseNfseNacionalXml(normalized);
+    return documento
+      ? { status: 'DOCUMENTO', documento }
+      : {
+          status: 'INVALIDO',
+          motivo:
+            'A NFS-e Nacional possui estrutura, participantes, valores, ambiente, situação ou identificador inválidos.',
+        };
+  }
   if (
     hasElement(normalized, 'CompNfse') ||
     hasElement(normalized, 'Nfse') ||
@@ -390,7 +404,7 @@ export function parseManualFiscalXml(xml: string): ManualFiscalXmlParseResult {
   return {
     status: 'IGNORADO',
     motivo:
-      'XML descartado por não ser um documento processado de NF-e, NFC-e, CT-e ou uma NFS-e WebISS/ABRASF.',
+      'XML descartado por não ser um documento processado de NF-e, NFC-e, CT-e ou uma NFS-e (Nacional ou WebISS/ABRASF).',
   };
 }
 
