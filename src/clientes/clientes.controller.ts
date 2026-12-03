@@ -289,6 +289,7 @@ export class ClientesController {
       suframa: dto.suframa,
       nire: dto.nire,
       contadorId: dto.contador_id,
+      modulosHabilitados: dto.modulos_habilitados,
     });
 
     if (!result.ok) {
@@ -419,6 +420,7 @@ export class ClientesController {
       suframa: dto.suframa,
       nire: dto.nire,
       contadorId: dto.contador_id,
+      modulosHabilitados: dto.modulos_habilitados,
     });
     if (!updated) throw new NotFoundException('Cliente não encontrado.');
     return { success: true };

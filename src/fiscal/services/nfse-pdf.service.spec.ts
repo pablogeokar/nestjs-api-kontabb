@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { NfsePdfService } from './nfse-pdf.service';
 
 const XML_NFSE = `<CompNfse><Nfse versao="2.02"><InfNfse Id="29108001203155128000112202600000019626090407576254">
@@ -24,6 +26,14 @@ describe('NfsePdfService', () => {
     expect(pageCount(pdf)).toBe(1);
   });
 
+  it('gera o espelho de uma NFS-e Nacional', async () => {
+    const xml = readFileSync(
+      resolve(__dirname, '__fixtures__/nacional/nfse-nacional-1.xml'),
+      'utf8',
+    );
+    const pdf = await service.generatePdf(xml);
+    expect(pdf.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+  });
   it('pagina descrições extensas sem perder o conteúdo', async () => {
     const description = `Início da descrição. ${'Detalhe do serviço prestado. '.repeat(500)} Fim da descrição.`;
     const xml = XML_NFSE.replace(

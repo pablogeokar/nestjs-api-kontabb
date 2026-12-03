@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { eq } from 'drizzle-orm';
 import PDFDocument from 'pdfkit';
 import { DatabaseService } from '../../database/database.service';
-import { clientes } from '../../database/schema';
+import { clientes, financeiroBaixas } from '../../database/schema';
 import { FinanceiroFaturasService } from './financeiro-faturas.service';
 
 const BRAND = '#1456A3';
@@ -297,6 +297,14 @@ export class FinanceiroDocumentosService {
     if (!baixa || ('estornado' in baixa && baixa.estornado)) {
       throw new NotFoundException('Recibo não encontrado.');
     }
+    // A observação não faz parte da visão da fatura para o cliente; é lida
+    // direto da baixa para constar no recibo.
+    const [registro] = await this.database.db
+      .select({ observacao: financeiroBaixas.observacao })
+      .from(financeiroBaixas)
+      .where(eq(financeiroBaixas.id, baixaId))
+      .limit(1);
+    const observacao = registro?.observacao?.trim() || null;
     return buildPdf((pdf) => {
       header(pdf, 'RECIBO DE PAGAMENTO', fatura.numero);
       footer(pdf);
@@ -355,6 +363,15 @@ export class FinanceiroDocumentosService {
       field(pdf, 'Fatura de referência', fatura.numero, 40, y, 230);
       field(pdf, 'Vencimento', date(fatura.dataVencimento), 310, y, 175);
       y += 64;
+      if (observacao) {
+        y = section(pdf, 'Observações', y);
+        pdf
+          .font('Helvetica')
+          .fontSize(9)
+          .fillColor(INK)
+          .text(observacao, 40, y, { width: 515, lineGap: 3, height: 90 });
+        y = pdf.y + 20;
+      }
       pdf
         .font('Helvetica')
         .fontSize(9)

@@ -1,0 +1,1 @@
+ALTER TABLE "clientes" ADD COLUMN "modulos_habilitados" jsonb DEFAULT '["OBRIGACOES","DEPARTAMENTO_PESSOAL","FISCAL","FINANCEIRO"]'::jsonb NOT NULL;

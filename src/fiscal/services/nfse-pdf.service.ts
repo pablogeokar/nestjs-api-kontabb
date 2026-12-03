@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
 import { parseNfseWebissXml, type ParsedNfseDados } from './nfse-webiss.parser';
+import {
+  isNfseNacionalXml,
+  parseNfseNacionalXml,
+} from './nfse-nacional.parser';
 import type { ParsedParticipanteFiscal } from './dfe-document.parser';
 
 type Pdf = PDFKit.PDFDocument;
@@ -21,7 +25,9 @@ const PALE = '#eef6f7';
 @Injectable()
 export class NfsePdfService {
   async generatePdf(xml: string): Promise<Buffer> {
-    const nota = parseNfseWebissXml(xml);
+    const nota = isNfseNacionalXml(xml)
+      ? parseNfseNacionalXml(xml)
+      : parseNfseWebissXml(xml);
     if (!nota?.nfseDados) {
       throw new Error('XML de NFS-e WebISS inválido ou não suportado.');
     }
@@ -179,7 +185,13 @@ function drawHeader(
     .font('Helvetica-Bold')
     .fontSize(8)
     .fillColor(ACCENT)
-    .text('DOCUMENTO DE SERVIÇO · WEBISS', LEFT + 14, 38);
+    .text(
+      nfse.provedor === 'NACIONAL'
+        ? 'DOCUMENTO DE SERVIÇO · NFS-E NACIONAL'
+        : 'DOCUMENTO DE SERVIÇO · WEBISS',
+      LEFT + 14,
+      38,
+    );
   document
     .font('Helvetica-Bold')
     .fontSize(18)
@@ -211,7 +223,7 @@ function drawHeader(
     .font('Helvetica-Bold')
     .fontSize(11)
     .fillColor(ACCENT)
-    .text(nfse.codigoVerificacao, 384, 96, { width: 163 });
+    .text(nfse.codigoVerificacao || '—', 384, 96, { width: 163 });
 
   document
     .moveTo(LEFT, 133)

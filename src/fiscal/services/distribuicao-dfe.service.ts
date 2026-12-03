@@ -582,6 +582,7 @@ export class DistribuicaoDfeService {
         razaoSocial: clientes.razaoSocial,
         cnpj: clientes.cnpj,
         inscricaoEstadual: clientes.inscricaoEstadual,
+        inscricaoMunicipal: clientes.inscricaoMunicipal,
         municipio: clientes.municipio,
         uf: clientes.uf,
         regimeTributario: clientes.regimeTributario,
@@ -600,6 +601,7 @@ export class DistribuicaoDfeService {
         razao_social: row.razaoSocial,
         cnpj: row.cnpj,
         inscricao_estadual: row.inscricaoEstadual,
+        inscricao_municipal: row.inscricaoMunicipal,
         municipio: row.municipio,
         uf: row.uf,
         regime_tributario: row.regimeTributario,
@@ -630,15 +632,19 @@ export class DistribuicaoDfeService {
     pagination: PaginationParams;
   }) {
     const conditions: SQL[] = [];
-
+    // Condições que definem o segmento (operação/tipo) ficam fora do filtro
+    // comum para que as contagens por segmento respeitem os demais filtros.
+    const segmentConditions: SQL[] = [];
     if (input.clienteId) {
       conditions.push(eq(documentosFiscais.clienteId, input.clienteId));
     }
     if (input.tipoDocumento) {
-      conditions.push(eq(documentosFiscais.tipoDocumento, input.tipoDocumento));
+      segmentConditions.push(
+        eq(documentosFiscais.tipoDocumento, input.tipoDocumento),
+      );
     }
     if (input.excluirTipoDocumento) {
-      conditions.push(
+      segmentConditions.push(
         ne(documentosFiscais.tipoDocumento, input.excluirTipoDocumento),
       );
     }
@@ -646,7 +652,7 @@ export class DistribuicaoDfeService {
       conditions.push(eq(documentosFiscais.situacao, input.situacao));
     }
     if (input.tipoOperacao) {
-      conditions.push(
+      segmentConditions.push(
         eq(documentosFiscais.tipoOperacaoEscriturada, input.tipoOperacao),
       );
     }
@@ -689,9 +695,15 @@ export class DistribuicaoDfeService {
       );
     }
 
-    const where = conditions.length > 0 ? and(...conditions) : undefined;
-
-    const [summaryResult, rows] = await Promise.all([
+    const where = and(...conditions, ...segmentConditions);
+    const commonWhere = conditions.length > 0 ? and(...conditions) : undefined;
+    // Respeita um tipo de documento escolhido (ex.: CT-e), exceto NFS-e, que
+    // pertence ao próprio segmento "Serviços Prestados".
+    const tipoEscolhido =
+      input.tipoDocumento && input.tipoDocumento !== 'NFSE'
+        ? sql`${documentosFiscais.tipoDocumento} = ${input.tipoDocumento}`
+        : sql`true`;
+    const [summaryResult, segmentResult, rows] = await Promise.all([
       this.database.db
         .select({
           count: sql<number>`count(*)`,
@@ -700,6 +712,14 @@ export class DistribuicaoDfeService {
         })
         .from(documentosFiscais)
         .where(where),
+      this.database.db
+        .select({
+          entrada: sql<number>`count(*) filter (where ${documentosFiscais.tipoOperacaoEscriturada} = 'ENTRADA' and ${tipoEscolhido})`,
+          saida: sql<number>`count(*) filter (where ${documentosFiscais.tipoOperacaoEscriturada} = 'SAIDA' and ${documentosFiscais.tipoDocumento} <> 'NFSE' and ${tipoEscolhido})`,
+          servicos: sql<number>`count(*) filter (where ${documentosFiscais.tipoOperacaoEscriturada} = 'SAIDA' and ${documentosFiscais.tipoDocumento} = 'NFSE')`,
+        })
+        .from(documentosFiscais)
+        .where(commonWhere),
       this.database.db
         .select({
           id: documentosFiscais.id,
@@ -714,29 +734,47 @@ export class DistribuicaoDfeService {
           emitenteRazaoSocial: documentosFiscais.emitenteRazaoSocial,
           emitenteUf: sql<
             string | null
-          >`NULLIF(UPPER(BTRIM(${documentosFiscais.emitenteDados} ->> 'uf')), '')`,
+          >`NULLIF(UPPER(BTRIM(${sql.raw('"documentos_fiscais"."emitente_dados"')} ->> 'uf')), '')`,
+          ufOrigem: sql<string | null>`COALESCE(
+            (
+              SELECT CASE LEFT(cte_origem.codigo_municipio_origem, 2) WHEN '11' THEN 'RO' WHEN '12' THEN 'AC' WHEN '13' THEN 'AM' WHEN '14' THEN 'RR' WHEN '15' THEN 'PA' WHEN '16' THEN 'AP' WHEN '17' THEN 'TO' WHEN '21' THEN 'MA' WHEN '22' THEN 'PI' WHEN '23' THEN 'CE' WHEN '24' THEN 'RN' WHEN '25' THEN 'PB' WHEN '26' THEN 'PE' WHEN '27' THEN 'AL' WHEN '28' THEN 'SE' WHEN '29' THEN 'BA' WHEN '31' THEN 'MG' WHEN '32' THEN 'ES' WHEN '33' THEN 'RJ' WHEN '35' THEN 'SP' WHEN '41' THEN 'PR' WHEN '42' THEN 'SC' WHEN '43' THEN 'RS' WHEN '50' THEN 'MS' WHEN '51' THEN 'MT' WHEN '52' THEN 'GO' WHEN '53' THEN 'DF' END
+              FROM documentos_fiscais_cte_escrituracao cte_origem
+              WHERE cte_origem.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
+            ),
+            NULLIF(UPPER(BTRIM(${sql.raw('"documentos_fiscais"."emitente_dados"')} ->> 'uf')), '')
+          )`,
           cfopsEscriturados: sql<string[]>`CASE
-            WHEN ${documentosFiscais.modelo} = '57' THEN COALESCE((
+            WHEN ${sql.raw('"documentos_fiscais"."modelo"')} = '57' THEN COALESCE((
               SELECT array_agg(DISTINCT cte_cfop.cfop ORDER BY cte_cfop.cfop)
               FROM documentos_fiscais_cte_escrituracao cte_cfop
-              WHERE cte_cfop.documento_fiscal_id = ${documentosFiscais.id}
+              WHERE cte_cfop.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), ARRAY[]::varchar[])
             ELSE COALESCE((
-              SELECT array_agg(DISTINCT item_cfop.cfop ORDER BY item_cfop.cfop)
-              FROM documentos_fiscais_itens item_cfop
-              WHERE item_cfop.documento_fiscal_id = ${documentosFiscais.id}
+              SELECT array_agg(DISTINCT item_cfop.cfop_exibicao ORDER BY item_cfop.cfop_exibicao)
+              FROM (
+                SELECT documento_fiscal_id,
+                  CASE
+                    WHEN cfop_revisao_necessaria
+                      AND tipo_operacao_escriturada = 'ENTRADA'
+                      AND LEFT(cfop, 1) IN ('5', '6', '7')
+                    THEN CASE LEFT(cfop, 1) WHEN '5' THEN '1' WHEN '6' THEN '2' ELSE '3' END || SUBSTRING(cfop FROM 2)
+                    ELSE cfop
+                  END AS cfop_exibicao
+                FROM documentos_fiscais_itens
+              ) item_cfop
+              WHERE item_cfop.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), ARRAY[]::varchar[])
           END`,
           cfopRevisaoPendente: sql<boolean>`CASE
-            WHEN ${documentosFiscais.modelo} = '57' THEN COALESCE((
+            WHEN ${sql.raw('"documentos_fiscais"."modelo"')} = '57' THEN COALESCE((
               SELECT bool_or(cte_revisao.cfop_revisao_necessaria)
               FROM documentos_fiscais_cte_escrituracao cte_revisao
-              WHERE cte_revisao.documento_fiscal_id = ${documentosFiscais.id}
+              WHERE cte_revisao.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), false)
             ELSE COALESCE((
               SELECT bool_or(item_revisao.cfop_revisao_necessaria)
               FROM documentos_fiscais_itens item_revisao
-              WHERE item_revisao.documento_fiscal_id = ${documentosFiscais.id}
+              WHERE item_revisao.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), false)
           END`,
           destinatarioCnpjCpf: documentosFiscais.destinatarioCnpjCpf,
@@ -777,6 +815,7 @@ export class DistribuicaoDfeService {
       emitente_cnpj_cpf: row.emitenteCnpjCpf,
       emitente_razao_social: row.emitenteRazaoSocial,
       emitente_uf: row.emitenteUf,
+      uf_origem: row.ufOrigem,
       cfops_escriturados: row.cfopsEscriturados,
       cfop_revisao_pendente: row.cfopRevisaoPendente,
       destinatario_cnpj_cpf: row.destinatarioCnpjCpf,
@@ -806,6 +845,11 @@ export class DistribuicaoDfeService {
         valor_total: summaryResult[0]?.valorTotal ?? '0.00',
         valor_total_autorizado:
           summaryResult[0]?.valorTotalAutorizado ?? '0.00',
+        por_segmento: {
+          ENTRADA: Number(segmentResult[0]?.entrada ?? 0),
+          SAIDA: Number(segmentResult[0]?.saida ?? 0),
+          SERVICOS_PRESTADOS: Number(segmentResult[0]?.servicos ?? 0),
+        },
       },
       data,
     };

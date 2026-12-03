@@ -94,6 +94,122 @@ export class MailService {
   }
 
   /**
+   * Avisa o cliente de que a fatura de prestação de serviços está disponível
+   * para consulta na Área do Cliente (sem anexos).
+   */
+  async sendFaturaDisponivelEmail(params: {
+    to: string | string[];
+    clientName: string;
+    numero: string;
+    competencia: string;
+    dataVencimento: string;
+    valorLiquido: string;
+  }): Promise<boolean> {
+    const {
+      to,
+      clientName,
+      numero,
+      competencia,
+      dataVencimento,
+      valorLiquido,
+    } = params;
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'fatura_disponivel',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const recipients = (Array.isArray(to) ? to : [to])
+      .map((email) => email.trim())
+      .filter(Boolean)
+      .map((email) => ({ email }));
+    if (recipients.length === 0) return false;
+    const vencimento = this.formatDueDate(dataVencimento);
+    const valor = this.formatCurrency(valorLiquido);
+    const link = `${this.portalUrl.replace(/\/+$/, '')}/cliente/financeiro`;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: recipients,
+      subject: `Fatura disponível · Competência ${competencia}`,
+      text: `Olá, ${clientName}\n\nA fatura de prestação de serviços contábeis está disponível para consulta na Área do Cliente.\n\nFatura: ${numero}\nCompetência: ${competencia}\nVencimento: ${vencimento}\nValor total: R$ ${valor}\n\nAcesse a Área do Cliente para consultar: ${link}\n\nAviso: Nunca enviamos documentos em anexo por e-mail.\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.buildFaturaDisponivelHtml({
+        clientName,
+        numero,
+        competencia,
+        vencimento,
+        valor,
+        link,
+      }),
+    };
+    return this.sendEmail(payload, 'fatura_disponivel');
+  }
+
+  /**
+   * Confirma o pagamento (total ou parcial) de uma fatura e informa que o
+   * recibo está disponível nos detalhes da fatura, no painel financeiro.
+   */
+  async sendPagamentoFaturaEmail(params: {
+    to: string | string[];
+    clientName: string;
+    numero: string;
+    competencia: string;
+    dataPagamento: string;
+    valorRecebido: string;
+    quitada: boolean;
+    saldoAberto: string;
+  }): Promise<boolean> {
+    const {
+      to,
+      clientName,
+      numero,
+      competencia,
+      dataPagamento,
+      valorRecebido,
+      quitada,
+      saldoAberto,
+    } = params;
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'pagamento_fatura',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const recipients = (Array.isArray(to) ? to : [to])
+      .map((email) => email.trim())
+      .filter(Boolean)
+      .map((email) => ({ email }));
+    if (recipients.length === 0) return false;
+    const data = this.formatDueDate(dataPagamento);
+    const recebido = this.formatCurrency(valorRecebido);
+    const saldo = this.formatCurrency(saldoAberto);
+    const link = `${this.portalUrl.replace(/\/+$/, '')}/cliente/financeiro`;
+    const situacao = quitada
+      ? 'Fatura quitada'
+      : `Pagamento parcial · saldo em aberto R$ ${saldo}`;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: recipients,
+      subject: quitada
+        ? `Pagamento confirmado · Fatura ${numero} quitada`
+        : `Pagamento parcial confirmado · Fatura ${numero}`,
+      text: `Olá, ${clientName}\n\nRecebemos o seu pagamento da fatura de prestação de serviços contábeis.\n\nFatura: ${numero}\nCompetência: ${competencia}\nData do pagamento: ${data}\nValor recebido: R$ ${recebido}\nSituação: ${situacao}\n\nO recibo está disponível no painel Financeiro: acesse os detalhes da fatura em ${link}\n\nAviso: Nunca enviamos documentos em anexo por e-mail.\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.buildPagamentoFaturaHtml({
+        clientName,
+        numero,
+        competencia,
+        data,
+        recebido,
+        situacao,
+        quitada,
+        link,
+      }),
+    };
+    return this.sendEmail(payload, 'pagamento_fatura');
+  }
+
+  /**
    * Send password reset email with a link containing the token.
    */
   async sendPasswordResetEmail(params: {
@@ -765,6 +881,77 @@ export class MailService {
     return this.layout.wrap(bodyContent);
   }
 
+  private buildFaturaDisponivelHtml(params: {
+    clientName: string;
+    numero: string;
+    competencia: string;
+    vencimento: string;
+    valor: string;
+    link: string;
+  }): string {
+    const { clientName, numero, competencia, vencimento, valor, link } = params;
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const bodyContent = `
+      <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Olá, ${esc(clientName)}</p>
+      <p style="color:#5F6B7A;line-height:1.6;">A fatura de prestação de serviços contábeis está disponível para consulta na Área do Cliente.</p>
+      <table width="100%" style="background:#f5f7fa;border:1px solid #e8ecf2;border-radius:12px;margin:20px 0;"><tr><td style="padding:24px;">
+        <span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Fatura</span><br>
+        <span style="font-size:16px;font-weight:700;color:#0B1F3A;">${esc(numero)}</span>
+        <table width="100%" style="margin-top:12px;"><tr>
+          <td width="33%"><span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Competência</span><br><span style="font-size:15px;font-weight:600;color:#0B1F3A;">${esc(competencia)}</span></td>
+          <td width="33%"><span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Vencimento</span><br><span style="font-size:15px;font-weight:600;color:#0B1F3A;">${esc(vencimento)}</span></td>
+          <td width="34%"><span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Valor total</span><br><span style="font-size:15px;font-weight:600;color:#0B1F3A;">R$ ${esc(valor)}</span></td>
+        </tr></table>
+      </td></tr></table>
+      <p style="text-align:center;">
+        <a href="${esc(link)}" style="display:inline-block;background:#1456A3;color:#fff;padding:14px 36px;border-radius:8px;text-decoration:none;font-weight:600;">Consultar fatura</a>
+      </p>
+    `;
+    return this.layout.wrap(bodyContent);
+  }
+  private buildPagamentoFaturaHtml(params: {
+    clientName: string;
+    numero: string;
+    competencia: string;
+    data: string;
+    recebido: string;
+    situacao: string;
+    quitada: boolean;
+    link: string;
+  }): string {
+    const {
+      clientName,
+      numero,
+      competencia,
+      data,
+      recebido,
+      situacao,
+      quitada,
+      link,
+    } = params;
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const cor = quitada ? '#15803d' : '#b45309';
+    const bodyContent = `
+      <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Olá, ${esc(clientName)}</p>
+      <p style="color:#5F6B7A;line-height:1.6;">Recebemos o seu pagamento da fatura de prestação de serviços contábeis. O recibo está disponível no painel Financeiro, nos detalhes da fatura.</p>
+      <table width="100%" style="background:#f5f7fa;border:1px solid #e8ecf2;border-radius:12px;margin:20px 0;"><tr><td style="padding:24px;">
+        <span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Fatura</span><br>
+        <span style="font-size:16px;font-weight:700;color:#0B1F3A;">${esc(numero)}</span>
+        <table width="100%" style="margin-top:12px;"><tr>
+          <td width="33%"><span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Competência</span><br><span style="font-size:15px;font-weight:600;color:#0B1F3A;">${esc(competencia)}</span></td>
+          <td width="33%"><span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Pagamento</span><br><span style="font-size:15px;font-weight:600;color:#0B1F3A;">${esc(data)}</span></td>
+          <td width="34%"><span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Valor recebido</span><br><span style="font-size:15px;font-weight:600;color:#0B1F3A;">R$ ${esc(recebido)}</span></td>
+        </tr></table>
+        <p style="margin:16px 0 0;font-size:14px;font-weight:700;color:${cor};">${esc(situacao)}</p>
+      </td></tr></table>
+      <p style="text-align:center;">
+        <a href="${esc(link)}" style="display:inline-block;background:#1456A3;color:#fff;padding:14px 36px;border-radius:8px;text-decoration:none;font-weight:600;">Ver fatura e recibo</a>
+      </p>
+    `;
+    return this.layout.wrap(bodyContent);
+  }
   private buildFolhaPagamentoHtml(params: {
     clientName: string;
     competencia: string;

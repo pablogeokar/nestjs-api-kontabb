@@ -41,6 +41,13 @@ export const clientes = pgTable(
     regimeCompetencia: boolean('regime_competencia').notNull().default(true),
     dataAberturaCnpj: date('data_abertura_cnpj'),
     apuraIcms: boolean('apura_icms').notNull().default(false),
+    // Módulos visíveis no painel do cliente (todos habilitados por padrão).
+    modulosHabilitados: jsonb('modulos_habilitados')
+      .$type<string[]>()
+      .notNull()
+      .default(
+        sql`'["OBRIGACOES","DEPARTAMENTO_PESSOAL","FISCAL","FINANCEIRO"]'::jsonb`,
+      ),
     inscricaoEstadual: text('inscricao_estadual'),
     inscricaoMunicipal: text('inscricao_municipal'),
     // Dados exigidos pela DeSTDA (e úteis a outras obrigações): código IBGE do

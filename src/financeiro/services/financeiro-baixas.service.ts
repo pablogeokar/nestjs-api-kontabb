@@ -2,16 +2,20 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
   eventosAuditoria,
+  clientes,
   financeiroBaixas,
   financeiroFaturas,
 } from '../../database/schema';
 import { AppLogger } from '../../common/logger.service';
 import { getBahiaDate } from '../../common/document-status';
+import { MailService } from '../../mail/mail.service';
+import { normalizarModulos } from '../../clientes/clientes.modulos';
 import {
   fromCents,
   isValidCivilDate,
@@ -29,6 +33,7 @@ export class FinanceiroBaixasService {
   constructor(
     private readonly database: DatabaseService,
     private readonly logger: AppLogger,
+    @Optional() private readonly mail?: MailService,
   ) {}
 
   /**
@@ -61,61 +66,72 @@ export class FinanceiroBaixasService {
       );
     }
 
-    const baixaId = await this.database.db.transaction(async (tx) => {
-      const [fatura] = await tx
-        .select()
-        .from(financeiroFaturas)
-        .where(eq(financeiroFaturas.id, faturaId))
-        .for('update')
-        .limit(1);
-      if (!fatura) throw new NotFoundException('Fatura não encontrada.');
-      if (fatura.status === 'CANCELADA') {
-        throw new BadRequestException('Fatura cancelada não aceita baixa.');
-      }
-      if (fatura.status === 'PAGA') {
-        throw new BadRequestException('Fatura já está paga.');
-      }
+    const { baixaId, quitada, saldoAposCents } =
+      await this.database.db.transaction(async (tx) => {
+        const [fatura] = await tx
+          .select()
+          .from(financeiroFaturas)
+          .where(eq(financeiroFaturas.id, faturaId))
+          .for('update')
+          .limit(1);
+        if (!fatura) throw new NotFoundException('Fatura não encontrada.');
+        if (fatura.status === 'CANCELADA') {
+          throw new BadRequestException('Fatura cancelada não aceita baixa.');
+        }
+        if (fatura.status === 'PAGA') {
+          throw new BadRequestException('Fatura já está paga.');
+        }
 
-      const { abatido } = await this.somarBaixasAtivas(tx, faturaId);
-      const saldo = toCents(fatura.valorLiquido) - abatido;
-      if (principal > saldo) {
-        throw new BadRequestException(
-          `O valor excede o saldo em aberto da fatura (${fromCents(Math.max(0, saldo))}).`,
-        );
-      }
+        const { abatido } = await this.somarBaixasAtivas(tx, faturaId);
+        const saldo = toCents(fatura.valorLiquido) - abatido;
+        if (principal > saldo) {
+          throw new BadRequestException(
+            `O valor excede o saldo em aberto da fatura (${fromCents(Math.max(0, saldo))}).`,
+          );
+        }
 
-      const [baixa] = await tx
-        .insert(financeiroBaixas)
-        .values({
-          faturaId,
-          valorRecebido: fromCents(recebido),
-          dataPagamento: dto.dataPagamento,
-          formaPagamento: dto.formaPagamento,
-          valorMulta: fromCents(multa),
-          valorJuros: fromCents(juros),
-          valorDesconto: fromCents(desconto),
-          comprovanteKey: dto.comprovanteKey ?? null,
-          comprovanteNome: dto.comprovanteNome ?? null,
-          observacao: dto.observacao?.trim() || null,
-          registradoPor: userId,
-        })
-        .returning({ id: financeiroBaixas.id });
+        const [baixa] = await tx
+          .insert(financeiroBaixas)
+          .values({
+            faturaId,
+            valorRecebido: fromCents(recebido),
+            dataPagamento: dto.dataPagamento,
+            formaPagamento: dto.formaPagamento,
+            valorMulta: fromCents(multa),
+            valorJuros: fromCents(juros),
+            valorDesconto: fromCents(desconto),
+            comprovanteKey: dto.comprovanteKey ?? null,
+            comprovanteNome: dto.comprovanteNome ?? null,
+            observacao: dto.observacao?.trim() || null,
+            registradoPor: userId,
+          })
+          .returning({ id: financeiroBaixas.id });
 
-      await this.recalcularFatura(tx, fatura, hoje);
+        const statusApos = await this.recalcularFatura(tx, fatura, hoje);
 
-      await tx.insert(eventosAuditoria).values({
-        atorUserId: userId,
-        acao: 'FINANCEIRO_BAIXA_REGISTRADA',
-        entidadeTipo: 'FINANCEIRO_FATURA',
-        entidadeId: faturaId,
-        dados: {
+        await tx.insert(eventosAuditoria).values({
+          atorUserId: userId,
+          acao: 'FINANCEIRO_BAIXA_REGISTRADA',
+          entidadeTipo: 'FINANCEIRO_FATURA',
+          entidadeId: faturaId,
+          dados: {
+            baixaId: baixa.id,
+            numero: fatura.numero,
+            valorRecebido: fromCents(recebido),
+            formaPagamento: dto.formaPagamento,
+          },
+        });
+        return {
           baixaId: baixa.id,
-          numero: fatura.numero,
-          valorRecebido: fromCents(recebido),
-          formaPagamento: dto.formaPagamento,
-        },
+          quitada: statusApos === 'PAGA',
+          saldoAposCents: Math.max(0, saldo - principal),
+        };
       });
-      return baixa.id;
+    void this.notificarPagamento(faturaId, {
+      dataPagamento: dto.dataPagamento,
+      valorRecebido: fromCents(recebido),
+      quitada,
+      saldoAberto: fromCents(saldoAposCents),
     });
 
     this.logger.info('financeiro_baixa_registrada', {
@@ -201,6 +217,60 @@ export class FinanceiroBaixasService {
       baixaId,
     });
     return this.obterFatura(faturaId);
+  }
+
+  /**
+   * Avisa o cliente do pagamento (total ou parcial) e de que o recibo está nos
+   * detalhes da fatura. Nunca lança: falha de envio não desfaz a baixa.
+   */
+  private async notificarPagamento(
+    faturaId: string,
+    pagamento: {
+      dataPagamento: string;
+      valorRecebido: string;
+      quitada: boolean;
+      saldoAberto: string;
+    },
+  ): Promise<void> {
+    if (!this.mail) return;
+    try {
+      const [fatura] = await this.database.db
+        .select({
+          numero: financeiroFaturas.numero,
+          competencia: financeiroFaturas.competencia,
+          razaoSocial: clientes.razaoSocial,
+          emails: clientes.emails,
+          suspenso: clientes.suspenso,
+          modulos: clientes.modulosHabilitados,
+        })
+        .from(financeiroFaturas)
+        .innerJoin(clientes, eq(clientes.id, financeiroFaturas.clienteId))
+        .where(eq(financeiroFaturas.id, faturaId))
+        .limit(1);
+      if (!fatura || fatura.suspenso) return;
+      if (!normalizarModulos(fatura.modulos).includes('FINANCEIRO')) return;
+      const emails = (fatura.emails ?? []).filter(Boolean);
+      if (emails.length === 0) return;
+      const enviado = await this.mail.sendPagamentoFaturaEmail({
+        to: emails,
+        clientName: fatura.razaoSocial,
+        numero: fatura.numero,
+        competencia: fatura.competencia,
+        ...pagamento,
+      });
+      this.logger.info('financeiro_pagamento_notificacao', {
+        operation: 'notificar_pagamento_fatura',
+        entityType: 'FINANCEIRO_FATURA',
+        entityId: faturaId,
+        result: enviado ? 'sent' : 'not_sent',
+      });
+    } catch (error) {
+      this.logger.error('financeiro_pagamento_notificacao_falhou', error, {
+        operation: 'notificar_pagamento_fatura',
+        entityType: 'FINANCEIRO_FATURA',
+        entityId: faturaId,
+      });
+    }
   }
 
   private async somarBaixasAtivas(tx: Tx, faturaId: string) {

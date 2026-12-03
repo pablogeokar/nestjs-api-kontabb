@@ -715,7 +715,7 @@ export class ImportacaoXmlFiscalService {
       dataEmissao: documento.dataEmissao,
       valorTotal: documento.valorTotal,
       ...spedMetadata,
-      codigoVerificacao: documento.nfseDados?.codigoVerificacao ?? null,
+      codigoVerificacao: documento.nfseDados?.codigoVerificacao || null,
       competenciaDeclarada: documento.nfseDados?.competencia ?? null,
       municipioIncidencia: documento.nfseDados?.municipioIncidencia ?? null,
       regimeEspecialTributacao:
@@ -788,6 +788,22 @@ export class ImportacaoXmlFiscalService {
               },
             );
           }
+          if (documento.nfseDados?.provedor === 'NACIONAL') {
+            // NFS-e Nacional substituta: a nota substituída deixa de compor a
+            // escrituração, em qualquer ordem de importação.
+            const [substituta] = await tx
+              .select({ id: documentosFiscais.id })
+              .from(documentosFiscais)
+              .where(
+                and(
+                  eq(documentosFiscais.clienteId, target.id),
+                  eq(documentosFiscais.tipoDocumento, 'NFSE'),
+                  sql`${documentosFiscais.nfseDados}->>'chaveSubstituida' = ${documento.chaveAcesso}`,
+                ),
+              )
+              .limit(1);
+            if (substituta) values.situacao = 'CANCELADA';
+          }
           if (existing) {
             const updateCondition =
               documento.situacao === 'CANCELADA'
@@ -821,6 +837,20 @@ export class ImportacaoXmlFiscalService {
 
           if (persisted.length > 0) {
             const documentoFiscalId = persisted[0].id;
+            const chaveSubstituida = documento.nfseDados?.chaveSubstituida;
+            if (chaveSubstituida) {
+              await tx
+                .update(documentosFiscais)
+                .set({ situacao: 'CANCELADA' })
+                .where(
+                  and(
+                    eq(documentosFiscais.clienteId, target.id),
+                    eq(documentosFiscais.tipoDocumento, 'NFSE'),
+                    eq(documentosFiscais.chaveAcesso, chaveSubstituida),
+                    ne(documentosFiscais.situacao, 'CANCELADA'),
+                  ),
+                );
+            }
             // F01: reconciliação idempotente por numeroItem+codigoProduto —
             // preserva os ids dos itens e as decisões humanas (cfop manual,
             // destinação confirmada) na reimportação. Não deleta em massa,
