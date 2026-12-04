@@ -9,6 +9,7 @@ import {
   vencimentoDas,
 } from './simples-nacional.service';
 import { SimplesCalculadorService } from './simples-calculador.service';
+import { consolidarReceitaMensal } from './simples-receita';
 import { SIMPLES_ANEXOS_SEED } from '../../database/seeds/simples-nacional.seed';
 import { assinaturaBeneficios, BENEFICIO_BA_2026 } from './simples-beneficios';
 
@@ -233,7 +234,7 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
     const row = {
       status: 'RASCUNHO',
       memoriaCalculo: {
-        motorVersao: 'simples-nacional@14',
+        motorVersao: 'simples-nacional@15',
         beneficiosAssinatura: assinaturaBeneficios([]),
       },
     };
@@ -367,7 +368,7 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
       status: 'RASCUNHO',
       rbt12: '573927.24',
       memoriaCalculo: {
-        motorVersao: 'simples-nacional@14',
+        motorVersao: 'simples-nacional@15',
         impedidoIcmsIss: false,
       },
     } as never);
@@ -1056,6 +1057,105 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
     expect(atividade.pendencias).toEqual([]);
   });
 
+  it('usa o CFOP ajustado manualmente na base do Simples e nos avisos de fechamento', async () => {
+    const service = new SimplesNacionalService(null!, null!, null!, null!);
+    const cte = (numero: string, cfopLinha: string, bruto: string) => ({
+      documentoId: `cte-${numero}`,
+      numeroDocumento: numero,
+      mes: '2026-11',
+      documentoTotal: bruto,
+      tipoDocumento: 'CTE',
+      cfop: cfopLinha,
+      // A consulta entrega aqui o CFOP efetivo (ajuste manual prevalece).
+      cfopXml: cfopLinha,
+      codigoMunicipioOrigem: '2919801',
+      revisaoNecessaria: false,
+      tpCte: '0',
+      bruto,
+      frete: null,
+      seguro: null,
+      outras: null,
+      desconto: null,
+      indTotal: '1',
+      itemListaServico: null,
+      cnae: null,
+      issRetido: false,
+      municipioIncidencia: null,
+      municipioPrestador: null,
+      csosn: null,
+      cstIcms: null,
+      cstPis: null,
+      cstCofins: null,
+    });
+    const carregar = (linhas: unknown[]) =>
+      Object.defineProperty(service, 'carregarLinhasReceitaPeriodo', {
+        value: jest.fn().mockResolvedValue(linhas),
+        configurable: true,
+      });
+    const periodo = [new Date('2026-11-01'), new Date('2026-11-30')] as const;
+    carregar([cte('144', '6932', '303.00'), cte('145', '6353', '250.00')]);
+    const antes = await service['carregarReceitasAtividade']('c', ...periodo);
+    expect(antes.pendencias).toEqual([
+      'CFOP 6932 do documento 144 sem classificação segura no Simples. Revise a operação antes de fechar.',
+    ]);
+    expect(
+      consolidarReceitaMensal([
+        cte('144', '6932', '303.00'),
+        cte('145', '6353', '250.00'),
+      ]),
+    ).toEqual([expect.objectContaining({ transportes: 25000n })]);
+    carregar([cte('144', '6353', '303.00'), cte('145', '6353', '250.00')]);
+    const depois = await service['carregarReceitasAtividade']('c', ...periodo);
+    expect(depois.pendencias).toEqual([]);
+    expect(
+      depois.grupos.reduce((total, grupo) => total + grupo.receita, 0n),
+    ).toBe(55300n);
+    expect(
+      consolidarReceitaMensal([
+        cte('144', '6353', '303.00'),
+        cte('145', '6353', '250.00'),
+      ]),
+    ).toEqual([expect.objectContaining({ transportes: 55300n })]);
+  });
+  it('consulta a receita pelo CFOP manual do item e pelo CFOP escriturado do CT-e', async () => {
+    const campos: Record<string, unknown>[] = [];
+    const cadeia: Record<string, unknown> = {};
+    for (const metodo of ['from', 'innerJoin', 'leftJoin', 'where'])
+      cadeia[metodo] = jest.fn().mockReturnValue(cadeia);
+    cadeia.then = (resolve: (valor: unknown[]) => void) => resolve([]);
+    const database = {
+      db: {
+        select: jest.fn((selecao: Record<string, unknown>) => {
+          campos.push(selecao);
+          return cadeia;
+        }),
+      },
+    };
+    const service = new SimplesNacionalService(
+      database as never,
+      null!,
+      null!,
+      null!,
+    );
+    await service['carregarLinhasReceitaPeriodo'](
+      'c',
+      '2026-11-01',
+      '2026-11-30',
+    );
+    const dialect = new PgDialect();
+    const render = (valor: unknown) => dialect.sqlToQuery(valor as SQL).sql;
+    const item = campos.find((selecao) => 'itemListaServico' in selecao)!;
+    const cteSelecao = campos.find(
+      (selecao) => !('itemListaServico' in selecao),
+    )!;
+    expect(render(item.cfopXml)).toContain('"cfop_manual"');
+    expect(render(item.cfopXml)).toMatch(
+      /then "documentos_fiscais_itens"\."cfop"/,
+    );
+    expect(render(cteSelecao.cfopXml)).toBe(
+      '"documentos_fiscais_cte_escrituracao"."cfop"',
+    );
+  });
   it('compensa anulação na mesma competência e exige revisão de CT-e especial', async () => {
     const service = new SimplesNacionalService(null!, null!, null!, null!);
     const base = {
