@@ -1,0 +1,2 @@
+ALTER TABLE "cancelamentos_fiscais_pendentes" ALTER COLUMN "cliente_id" DROP NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "uidx_cancelamentos_pendentes_chave_global" ON "cancelamentos_fiscais_pendentes" USING btree ("chave_acesso") WHERE "cancelamentos_fiscais_pendentes"."cliente_id" IS NULL;

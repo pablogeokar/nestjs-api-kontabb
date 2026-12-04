@@ -37,7 +37,8 @@ São importados somente documentos processados e com protocolo fiscal válido:
 - `nfeProc`, modelo 65: NFC-e;
 - `cteProc`, modelo 57: CT-e.
 
-Eventos, resumos, CT-e OS e outros modelos são descartados. XML malformado,
+Resumos, CT-e OS e outros modelos são descartados, assim como eventos que não
+sejam de cancelamento. XML malformado,
 sem protocolo válido, com DTD/entidade, chave inválida ou associação indevida
 ao cliente retorna erro individual sem interromper os demais arquivos do lote.
 
@@ -47,6 +48,35 @@ ativada quando o CNPJ/CPF do cliente coincide com o tomador resolvido por
 `toma3` ou `toma4`. A decisão e o motivo ficam disponíveis nas consultas de
 CT-e; remetente, expedidor, recebedor ou destinatário que não seja o tomador
 permanece fora da apuração.
+
+A chave do protocolo é lida de `protNFe`/`protCTe`. CT-e de subcontratação
+traz outro `chCTe` em `infCteSub`, que não identifica o documento.
+
+## Eventos de cancelamento (CT-e e NF-e)
+O evento de cancelamento (`procEventoCTe`/`procEventoNFe`, `tpEvento` 110111,
+chave em `chCTe`/`chNFe`) é reconhecido em vez de descartado. Ele só vale com
+retorno de registro da SEFAZ (`cStat` 135, 136 ou 155), chave de 44 dígitos com
+modelo coerente (57 para CT-e; 55 ou 65 para NF-e), CNPJ do evento igual ao
+emitente da chave, XML bem-formado e sem DTD/entidade. Outros eventos continuam
+ignorados. O XML do próprio documento segue com `cStat` 100, por isso o
+cancelamento só chega por este evento.
+
+Aplicação, em qualquer ordem e em requisições distintas:
+- O cancelamento é gravado em `cancelamentos_fiscais_pendentes`, único por
+  `(cliente_id, chave_acesso)`. Com cliente informado, o evento vale para ele.
+  Sem cliente informado (o tomador do CT-e não consta no evento), o evento é
+  gravado como pendente global (`cliente_id` nulo, único por `chave_acesso`) e
+  vale para qualquer empresa que importe o documento dessa chave; também é
+  aplicado às empresas cadastradas com o CNPJ do emitente da chave ou que já
+  possuem o documento.
+- Se o documento já existe (e não está resumido), é atualizado pelo fluxo normal
+  de importação para `CANCELADA`, com escrituração desativada
+  (`NAO_ESCRITURAVEL`) e valores zerados nos livros. A auditoria registra
+  `DOCUMENTO_FISCAL_CANCELADO`.
+- Se o documento chega depois, a importação consulta o cancelamento pendente (da empresa ou global) e
+  grava o documento já como `CANCELADA`.
+- Reimportar o mesmo evento retorna `DUPLICADO` e não repete a auditoria
+  `DOCUMENTO_FISCAL_CANCELAMENTO_EVENTO_IMPORTADO`.
 
 ## Idempotência e storage
 

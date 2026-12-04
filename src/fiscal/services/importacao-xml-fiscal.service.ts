@@ -12,6 +12,7 @@ import {
 import { AppLogger } from '../../common/logger.service';
 import { DatabaseService } from '../../database/database.service';
 import {
+  cancelamentosFiscaisPendentes,
   clientes,
   documentosFiscais,
   eventosAuditoria,
@@ -21,6 +22,7 @@ import { StorageService } from '../../storage/storage.service';
 import {
   parseManualFiscalXml,
   type ParsedDocumentoFiscal,
+  type ParsedEventoCancelamento,
 } from './dfe-document.parser';
 import { CfopService } from './cfop.service';
 import {
@@ -420,6 +422,9 @@ export class ImportacaoXmlFiscalService {
     if (parsed.status === 'INVALIDO') {
       return this.errorResult(arquivo, parsed.motivo);
     }
+    if (parsed.status === 'CANCELAMENTO') {
+      return this.processCancelamento(arquivo, parsed.evento, context);
+    }
 
     const documento = parsed.documento;
     let targets: ImportTarget[];
@@ -517,6 +522,244 @@ export class ImportacaoXmlFiscalService {
     };
   }
 
+  /**
+   * Evento de cancelamento (110111) de CT-e/NF-e. Registra o cancelamento por
+   * cliente + chave (aplicado quando o documento for importado) e, se o
+   * documento já existe, atualiza-o para CANCELADA pelo mesmo fluxo da
+   * importação (escrituração desativada, auditoria de cancelamento).
+   */
+  private async processCancelamento(
+    arquivo: string,
+    evento: ParsedEventoCancelamento,
+    context: {
+      actorUserId: string;
+      requestId: string;
+      fixedTarget: ImportTarget | null;
+    },
+  ): Promise<FiscalXmlFileResult> {
+    const base = {
+      arquivo,
+      tipo_documento: evento.tipoDocumento,
+      chave_acesso: evento.chaveAcesso,
+    };
+    let targets: ImportTarget[] = [];
+    let globalStatus: TargetStatus | null = null;
+    if (context.fixedTarget) {
+      targets = [context.fixedTarget];
+    } else {
+      // Sem cliente fixo o tomador (CT-e) não é identificável pelo evento:
+      // registra o cancelamento por chave, aplicado a qualquer cliente que
+      // importe o documento, e também aplica às empresas já conhecidas.
+      try {
+        globalStatus = await this.registrarCancelamentoPendente(
+          null,
+          evento,
+          context,
+        );
+        targets = await this.findClientesForCancelamento(evento);
+      } catch (error: unknown) {
+        this.logger.error('fiscal_xml_cancelamento_failed', error, {
+          requestId: context.requestId,
+          userId: context.actorUserId,
+          entityType: 'DOCUMENTO_FISCAL',
+          entityId: evento.chaveAcesso,
+          operation: 'importar_evento_cancelamento',
+        });
+        return this.errorResult(
+          arquivo,
+          'Não foi possível registrar o evento de cancelamento.',
+        );
+      }
+    }
+    if (targets.length === 0 && globalStatus) {
+      return {
+        ...base,
+        status: globalStatus,
+        mensagem:
+          globalStatus === 'IMPORTADO'
+            ? 'Cancelamento registrado; será aplicado quando o documento for importado.'
+            : 'Cancelamento já registrado anteriormente.',
+        importados: globalStatus === 'IMPORTADO' ? 1 : 0,
+        duplicados: globalStatus === 'IMPORTADO' ? 0 : 1,
+        erros: 0,
+        clientes: [],
+        revisoes: [],
+      };
+    }
+    const clientesResult: TargetResult[] = [];
+    for (const target of targets) {
+      try {
+        const status = await this.aplicarCancelamento(target, evento, context);
+        clientesResult.push({
+          cliente_id: target.id,
+          razao_social: target.razaoSocial,
+          status,
+          pendente_revisao: false,
+        });
+      } catch (error: unknown) {
+        this.logger.error('fiscal_xml_cancelamento_failed', error, {
+          requestId: context.requestId,
+          userId: context.actorUserId,
+          entityType: 'DOCUMENTO_FISCAL',
+          entityId: evento.chaveAcesso,
+          clienteId: target.id,
+          operation: 'importar_evento_cancelamento',
+        });
+        clientesResult.push({
+          cliente_id: target.id,
+          razao_social: target.razaoSocial,
+          status: 'ERRO',
+          pendente_revisao: false,
+        });
+      }
+    }
+    const importados = clientesResult.filter(
+      (item) => item.status === 'IMPORTADO',
+    ).length;
+    const duplicados = clientesResult.filter(
+      (item) => item.status === 'DUPLICADO',
+    ).length;
+    const erros = clientesResult.filter(
+      (item) => item.status === 'ERRO',
+    ).length;
+    return {
+      ...base,
+      status: erros > 0 ? 'ERRO' : importados > 0 ? 'IMPORTADO' : 'DUPLICADO',
+      mensagem: `Evento de cancelamento: ${this.buildResultMessage({ importados, duplicados, erros })}`,
+      importados,
+      duplicados,
+      erros,
+      clientes: clientesResult,
+      revisoes: [],
+    };
+  }
+
+  private async aplicarCancelamento(
+    target: ImportTarget,
+    evento: ParsedEventoCancelamento,
+    context: { actorUserId: string; requestId: string },
+  ): Promise<TargetStatus> {
+    const inserted =
+      (await this.registrarCancelamentoPendente(target, evento, context)) ===
+      'IMPORTADO';
+    const [existing] = await this.database.db
+      .select({
+        situacao: documentosFiscais.situacao,
+        xmlKey: documentosFiscais.xmlKey,
+      })
+      .from(documentosFiscais)
+      .where(
+        and(
+          eq(documentosFiscais.clienteId, target.id),
+          eq(documentosFiscais.chaveAcesso, evento.chaveAcesso),
+        ),
+      )
+      .limit(1);
+    // RESUMIDA ainda não tem XML completo: o pendente é aplicado quando o XML
+    // do documento chegar.
+    if (
+      existing &&
+      existing.situacao !== 'CANCELADA' &&
+      existing.situacao !== 'RESUMIDA'
+    ) {
+      const stored = await this.storage.download(existing.xmlKey);
+      const parsed = parseManualFiscalXml(stored.toString('utf8'));
+      if (parsed.status !== 'DOCUMENTO') {
+        throw new Error('XML armazenado do documento não pôde ser lido.');
+      }
+      const result = await this.persistirDocumento({
+        target,
+        documento: { ...parsed.documento, situacao: 'CANCELADA' },
+        actorUserId: context.actorUserId,
+        requestId: context.requestId,
+      });
+      return result.status;
+    }
+    return inserted ? 'IMPORTADO' : 'DUPLICADO';
+  }
+
+  /** Grava o pendente (cliente ou global) e audita; DUPLICADO se já existia. */
+  private async registrarCancelamentoPendente(
+    target: ImportTarget | null,
+    evento: ParsedEventoCancelamento,
+    context: { actorUserId: string; requestId: string },
+  ): Promise<TargetStatus> {
+    const inserted = await this.database.db
+      .insert(cancelamentosFiscaisPendentes)
+      .values({
+        clienteId: target?.id ?? null,
+        chaveAcesso: evento.chaveAcesso,
+        tipoDocumento: evento.tipoDocumento,
+        protocolo: evento.protocolo,
+        dataEvento: evento.dataEvento,
+      })
+      .onConflictDoNothing(
+        target
+          ? {
+              target: [
+                cancelamentosFiscaisPendentes.clienteId,
+                cancelamentosFiscaisPendentes.chaveAcesso,
+              ],
+            }
+          : {
+              target: cancelamentosFiscaisPendentes.chaveAcesso,
+              where: isNull(cancelamentosFiscaisPendentes.clienteId),
+            },
+      )
+      .returning({ id: cancelamentosFiscaisPendentes.id });
+    if (inserted.length === 0) return 'DUPLICADO';
+    await this.database.db
+      .insert(eventosAuditoria)
+      .values({
+        atorUserId: context.actorUserId,
+        acao: 'DOCUMENTO_FISCAL_CANCELAMENTO_EVENTO_IMPORTADO',
+        entidadeTipo: target ? 'CLIENTE' : 'DOCUMENTO_FISCAL',
+        entidadeId: target?.id ?? evento.chaveAcesso,
+        dados: {
+          origem: 'UPLOAD_MANUAL',
+          tipoDocumento: evento.tipoDocumento,
+          chaveAcesso: evento.chaveAcesso,
+          protocolo: evento.protocolo,
+          requestId: context.requestId,
+        },
+      })
+      .catch((error: unknown) => {
+        this.logger.error('fiscal_xml_cancelamento_audit_failed', error, {
+          requestId: context.requestId,
+          userId: context.actorUserId,
+          entityType: target ? 'CLIENTE' : 'DOCUMENTO_FISCAL',
+          entityId: target?.id ?? evento.chaveAcesso,
+          operation: 'registrar_auditoria_cancelamento',
+        });
+      });
+    return 'IMPORTADO';
+  }
+  /** Empresas do emitente (pela chave) e as que já possuem o documento. */
+  private async findClientesForCancelamento(
+    evento: ParsedEventoCancelamento,
+  ): Promise<ImportTarget[]> {
+    const columns = {
+      id: clientes.id,
+      cnpj: clientes.cnpj,
+      razaoSocial: clientes.razaoSocial,
+      regimeTributario: clientes.regimeTributario,
+      apuraIcms: clientes.apuraIcms,
+    };
+    const [doEmitente, comDocumento] = await Promise.all([
+      this.findClientesForDocument([evento.emitenteCnpj]),
+      this.database.db
+        .select(columns)
+        .from(documentosFiscais)
+        .innerJoin(clientes, eq(clientes.id, documentosFiscais.clienteId))
+        .where(eq(documentosFiscais.chaveAcesso, evento.chaveAcesso)),
+    ]);
+    const byId = new Map<string, ImportTarget>();
+    for (const item of [...doEmitente, ...comDocumento]) {
+      byId.set(item.id, item);
+    }
+    return [...byId.values()];
+  }
+
   private validateFile(file: Express.Multer.File): string | null {
     if (!file.originalname.toLowerCase().endsWith('.xml')) {
       return 'Apenas arquivos com extensão .xml são aceitos.';
@@ -599,7 +842,28 @@ export class ImportacaoXmlFiscalService {
     actorUserId: string;
     requestId: string;
   }): Promise<PersistDocumentResult> {
-    const { target, documento } = input;
+    const { target } = input;
+    let { documento } = input;
+    // Cancelamento importado antes do documento (evento 110111 pendente).
+    if (documento.situacao !== 'CANCELADA') {
+      const [pendente] = await this.database.db
+        .select({ id: cancelamentosFiscaisPendentes.id })
+        .from(cancelamentosFiscaisPendentes)
+        .where(
+          and(
+            or(
+              eq(cancelamentosFiscaisPendentes.clienteId, target.id),
+              isNull(cancelamentosFiscaisPendentes.clienteId),
+            ),
+            eq(
+              cancelamentosFiscaisPendentes.chaveAcesso,
+              documento.chaveAcesso,
+            ),
+          ),
+        )
+        .limit(1);
+      if (pendente) documento = { ...documento, situacao: 'CANCELADA' };
+    }
     const ctePreparada = documento.cteEscrituracao
       ? await this.fiscalCteService.prepararEscrituracao({
           clienteId: target.id,
