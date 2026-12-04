@@ -1,0 +1,1 @@
+ALTER TABLE "documentos_fiscais_cte_escrituracao" ADD COLUMN "cfop_manual" boolean DEFAULT false NOT NULL;

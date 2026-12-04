@@ -235,6 +235,7 @@ function makeCte(
     participanteUf: 'BA',
     cte: {
       id: 'cte-1',
+      cfopManual: false,
       documentoFiscalId: 'cte-documento-1',
       clienteId: 'cliente-1',
       escrituravel: true,

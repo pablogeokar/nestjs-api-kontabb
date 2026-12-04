@@ -40,6 +40,8 @@ export const documentosFiscaisCteEscrituracao = pgTable(
     cfopRevisaoNecessaria: boolean('cfop_revisao_necessaria')
       .notNull()
       .default(false),
+    // CFOP confirmado pelo usuário: o reprocessamento não o sobrescreve.
+    cfopManual: boolean('cfop_manual').notNull().default(false),
     revisaoNecessaria: boolean('revisao_necessaria').notNull().default(false),
     cstIcms: varchar('cst_icms', { length: 3 }),
     csosnIcms: varchar('csosn_icms', { length: 4 }),

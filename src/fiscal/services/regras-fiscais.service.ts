@@ -481,7 +481,8 @@ export class RegrasFiscaisService {
         )
         .limit(1);
       const registro = registros[0];
-      if (!registro) throw new NotFoundException(
+      if (!registro)
+        throw new NotFoundException(
           'Este CT-e ainda não possui escrituração calculada. Reprocesse a escrituração da empresa e tente novamente.',
         );
 
@@ -509,6 +510,7 @@ export class RegrasFiscaisService {
             .update(documentosFiscaisCteEscrituracao)
             .set({
               cfop: resolvido.catalogo.codigo,
+              cfopManual: true,
               cfopRevisaoNecessaria: false,
               revisaoNecessaria: outraRevisao,
               valorIcmsCreditavel:
@@ -548,6 +550,7 @@ export class RegrasFiscaisService {
             cfop_anterior: anterior,
             cfop: cte.cfop,
             cfop_xml: cte.cfopXml,
+            cfop_manual: cte.cfopManual,
             cfop_revisao_necessaria: cte.cfopRevisaoNecessaria,
             revisao_necessaria: cte.revisaoNecessaria,
             apropria_credito_icms: resolvido.efeitos.apropriaCreditoIcms,

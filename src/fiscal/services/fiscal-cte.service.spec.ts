@@ -124,6 +124,30 @@ describe('FiscalCteService', () => {
     }
   });
 
+  it('não exige revisão por tpServ 1–3 quando o cliente é o emitente (prestação própria)', () => {
+    for (const tpServ of ['0', '1', '2', '3']) {
+      expect(
+        decidirEscrituracaoCte({
+          ...baseDecision,
+          emitenteCnpjCpf: '12345678000195',
+          tomadorCnpjCpf: '98765432000110',
+          tpServ,
+        }),
+      ).toMatchObject({
+        papelCliente: 'PRESTADOR',
+        tipoOperacao: 'SAIDA',
+        revisaoNecessaria: false,
+      });
+    }
+  });
+  it('mantém revisão por tpServ 1–3 quando o cliente é tomador e não emitente', () => {
+    for (const tpServ of ['1', '2', '3']) {
+      expect(decidirEscrituracaoCte({ ...baseDecision, tpServ })).toMatchObject(
+        { papelCliente: 'TOMADOR', revisaoNecessaria: true },
+      );
+    }
+    expect(decidirEscrituracaoCte(baseDecision).revisaoNecessaria).toBe(false);
+  });
   it('registra cancelado e denegado sem crédito e com COD_SIT correto', () => {
     expect(
       decidirEscrituracaoCte({ ...baseDecision, situacao: 'CANCELADA' }),
@@ -307,6 +331,93 @@ describe('FiscalCteService', () => {
       expect.objectContaining({
         target: documentosFiscaisCteEscrituracao.documentoFiscalId,
       }),
+    );
+  });
+  describe('CFOP manual no reprocessamento', () => {
+    async function persistir(existente: unknown[]) {
+      const resolverCfopManual = jest.fn().mockResolvedValue({
+        catalogo: { codigo: '6353' },
+        efeitos: { apropriaCreditoIcms: true },
+      });
+      const service = new FiscalCteService(
+        {} as never,
+        {
+          resolverCfopEquivalenteDetalhado: jest.fn().mockResolvedValue({
+            cfop: '5353',
+            revisaoNecessaria: true,
+            origemResolucao: 'GLOBAL',
+          }),
+          resolverCfopManual,
+        } as never,
+      );
+      const preparada = await service.prepararEscrituracao({
+        clienteId: 'cliente-1',
+        clienteCnpjCpf: '12345678000195',
+        regimeTributario: 'LUCRO_REAL',
+        apuraIcms: true,
+        situacao: 'AUTORIZADA',
+        cte: { ...cteData('0'), tpServ: '1' },
+      });
+      const onConflictDoUpdate = jest.fn().mockResolvedValue(undefined);
+      const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+      const executor = {
+        select: jest.fn().mockReturnValue({
+          from: jest.fn().mockReturnValue({
+            where: jest.fn().mockReturnValue({
+              limit: jest
+                .fn()
+                .mockResolvedValueOnce(existente)
+                .mockResolvedValue([]),
+            }),
+          }),
+        }),
+        insert: jest.fn(() => ({ values })),
+        update: jest.fn().mockReturnValue({
+          set: jest.fn().mockReturnValue({
+            where: jest.fn().mockResolvedValue(undefined),
+          }),
+        }),
+      };
+      await service.persistirEscrituracao(executor as never, {
+        documentoFiscalId: 'documento-1',
+        clienteId: 'cliente-1',
+        chaveAcesso: '1'.repeat(44),
+        preparada,
+      });
+      const gravado = (values.mock.calls[0] as [Record<string, unknown>])[0];
+      const set = (
+        onConflictDoUpdate.mock.calls[0] as [{ set: Record<string, unknown> }]
+      )[0].set;
+      return { preparada, resolverCfopManual, gravado, set };
+    }
+    it('preserva o CFOP manual e recalcula os demais campos', async () => {
+      const r = await persistir([{ cfop: '6353', cfopManual: true }]);
+      expect(r.preparada.values.cfop).toBe('5353');
+      expect(r.resolverCfopManual).toHaveBeenCalled();
+      const { gravado } = r;
+      expect(gravado).toMatchObject({
+        cfop: '6353',
+        cfopRevisaoNecessaria: false,
+        tpServ: r.preparada.values.tpServ,
+        tomadorCnpjCpf: r.preparada.values.tomadorCnpjCpf,
+      });
+      expect(gravado.revisaoNecessaria).toBe(
+        r.preparada.revisaoSemCfop ?? false,
+      );
+      expect(gravado).not.toHaveProperty('cfopManual');
+      expect(r.set).toMatchObject({ cfop: '6353' });
+    });
+    it.each([[[]], [[{ cfop: '6353', cfopManual: false }]]])(
+      'grava o CFOP resolvido quando não é manual (%j)',
+      async (existente) => {
+        const r = await persistir(existente);
+        expect(r.resolverCfopManual).not.toHaveBeenCalled();
+        expect(r.gravado).toMatchObject({
+          cfop: '5353',
+          cfopRevisaoNecessaria: true,
+          revisaoNecessaria: true,
+        });
+      },
     );
   });
 });

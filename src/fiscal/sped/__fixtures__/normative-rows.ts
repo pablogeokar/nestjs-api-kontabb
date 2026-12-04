@@ -259,6 +259,7 @@ export function cteFixture(
     participanteUf: 'BA',
     cte: {
       id: 'cte-normativo',
+      cfopManual: false,
       documentoFiscalId: 'cte-doc-normativa',
       clienteId: 'cliente-normativo',
       escrituravel: true,
