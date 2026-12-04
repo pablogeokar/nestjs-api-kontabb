@@ -64,6 +64,20 @@
       "when": 1796253557090,
       "tag": "0008_clientes_modulos_habilitados",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796336723189,
+      "tag": "0009_cancelamentos_fiscais_pendentes",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796337129510,
+      "tag": "0010_cancelamentos_pendentes_globais",
+      "breakpoints": true
     }
   ]
 }

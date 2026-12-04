@@ -167,8 +167,17 @@ export interface ParsedResumoNfe {
   xmlContent: string;
 }
 
+export interface ParsedEventoCancelamento {
+  tipoDocumento: 'NFE' | 'CTE';
+  chaveAcesso: string;
+  emitenteCnpj: string;
+  protocolo: string | null;
+  dataEvento: Date | null;
+}
+
 export type ManualFiscalXmlParseResult =
   | { status: 'DOCUMENTO'; documento: ParsedDocumentoFiscal }
+  | { status: 'CANCELAMENTO'; evento: ParsedEventoCancelamento }
   | { status: 'IGNORADO'; motivo: string }
   | { status: 'INVALIDO'; motivo: string };
 
@@ -401,10 +410,103 @@ export function parseManualFiscalXml(xml: string): ManualFiscalXmlParseResult {
         };
   }
 
+  if (hasElement(normalized, 'procEventoCTe')) {
+    return parseEventoCancelamento(normalized, 'CTE');
+  }
+  if (hasElement(normalized, 'procEventoNFe')) {
+    return parseEventoCancelamento(normalized, 'NFE');
+  }
+
   return {
     status: 'IGNORADO',
     motivo:
       'XML descartado por não ser um documento processado de NF-e, NFC-e, CT-e ou uma NFS-e (Nacional ou WebISS/ABRASF).',
+  };
+}
+
+const EVENTO_CANCELAMENTO = '110111';
+// 135/136: evento registrado; 155: cancelamento homologado fora de prazo.
+const CSTAT_EVENTO_REGISTRADO = new Set(['135', '136', '155']);
+
+/**
+ * Reconhece o evento de cancelamento (tpEvento 110111) de CT-e/NF-e. Outros
+ * eventos continuam ignorados; evento sem retorno de registro da SEFAZ também
+ * é ignorado para não cancelar documento por evento não homologado.
+ */
+function parseEventoCancelamento(
+  xml: string,
+  tipo: 'NFE' | 'CTE',
+): ManualFiscalXmlParseResult {
+  const tagChave = tipo === 'CTE' ? 'chCTe' : 'chNFe';
+  const retorno = extractElement(
+    xml,
+    tipo === 'CTE' ? 'retEventoCTe' : 'retEvento',
+  );
+  const evento =
+    extractElement(xml, tipo === 'CTE' ? 'eventoCTe' : 'evento')?.content ?? '';
+  const infEvento = extractElement(evento, 'infEvento')?.content ?? '';
+  if (extractTagValue(infEvento, 'tpEvento') !== EVENTO_CANCELAMENTO) {
+    return {
+      status: 'IGNORADO',
+      motivo: 'Evento fiscal diferente de cancelamento descartado.',
+    };
+  }
+  const chaveAcesso = extractTagValue(infEvento, tagChave);
+  if (!/^\d{44}$/.test(chaveAcesso)) {
+    return {
+      status: 'INVALIDO',
+      motivo: 'O evento de cancelamento possui chave de acesso inválida.',
+    };
+  }
+  const modelo = chaveAcesso.substring(20, 22);
+  if (tipo === 'CTE' ? modelo !== '57' : modelo !== '55' && modelo !== '65') {
+    return {
+      status: 'INVALIDO',
+      motivo: 'A chave do evento não corresponde ao tipo de documento.',
+    };
+  }
+  const retInf = retorno
+    ? (extractElement(retorno.content, 'infEvento') ?? null)
+    : null;
+  const cStat = retInf ? extractTagValue(retInf.content, 'cStat') : '';
+  if (!CSTAT_EVENTO_REGISTRADO.has(cStat)) {
+    return {
+      status: 'IGNORADO',
+      motivo:
+        'Evento de cancelamento sem registro homologado pela SEFAZ descartado.',
+    };
+  }
+  const retChave = extractTagValue(retInf?.content ?? '', tagChave);
+  if (retChave && retChave !== chaveAcesso) {
+    return {
+      status: 'INVALIDO',
+      motivo: 'A chave do evento diverge da chave do retorno da SEFAZ.',
+    };
+  }
+  const emitenteCnpj = chaveAcesso.substring(6, 20);
+  const cnpjEvento = extractTagValue(infEvento, 'CNPJ');
+  if (cnpjEvento && cnpjEvento !== emitenteCnpj) {
+    return {
+      status: 'INVALIDO',
+      motivo: 'O CNPJ do evento diverge do emitente da chave de acesso.',
+    };
+  }
+  const dataRaw =
+    extractTagValue(retInf?.content ?? '', 'dhRegEvento') ||
+    extractTagValue(infEvento, 'dhEvento');
+  const data = dataRaw ? new Date(dataRaw) : null;
+  return {
+    status: 'CANCELAMENTO',
+    evento: {
+      tipoDocumento: tipo,
+      chaveAcesso,
+      emitenteCnpj,
+      protocolo:
+        extractTagValue(retInf?.content ?? '', 'nProt') ||
+        extractTagValue(infEvento, 'nProt') ||
+        null,
+      dataEvento: data && !Number.isNaN(data.getTime()) ? data : null,
+    },
   };
 }
 
@@ -517,8 +619,14 @@ function parseFiscalXml(
   if (!infElement) return null;
 
   const chaveId = readElementId(infElement.openingTag, idPrefix);
+  const protocolElement = extractElement(
+    xml,
+    tipoConsulta === 'NFE' ? 'protNFe' : 'protCTe',
+  )?.content;
+  // A chave do protocolo vem do protNFe/protCTe: um CT-e de subcontratação
+  // traz outro <chCTe> (infCteSub) antes dele, que não é a chave do documento.
   const chaveProtocolo = normalizeFiscalAccessKey(
-    extractTagValue(xml, chaveTag),
+    extractTagValue(protocolElement ?? '', chaveTag),
   );
   const chaveAcesso = chaveId || chaveProtocolo;
   if (
@@ -569,10 +677,6 @@ function parseFiscalXml(
   );
   if (!emitenteParticipante?.cnpjCpf) return null;
 
-  const protocolElement = extractElement(
-    xml,
-    tipoConsulta === 'NFE' ? 'protNFe' : 'protCTe',
-  )?.content;
   const protocolStatus = protocolElement
     ? extractTagValue(protocolElement, 'cStat')
     : '';

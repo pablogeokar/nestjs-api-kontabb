@@ -217,14 +217,18 @@ describe('ImportacaoXmlFiscalService', () => {
   });
 
   it('preserva itens e decisões de documento duplicado sem escrita ou novo upload', async () => {
-    const existingLimit = jest.fn().mockResolvedValue([
-      {
-        id: 'doc-1',
-        situacao: 'AUTORIZADA',
-        xmlKey: 'documento.xml',
-        danfeKey: null,
-      },
-    ]);
+    // 1ª consulta: cancelamento pendente (nenhum); 2ª: documento existente.
+    const existingLimit = jest
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        {
+          id: 'doc-1',
+          situacao: 'AUTORIZADA',
+          xmlKey: 'documento.xml',
+          danfeKey: null,
+        },
+      ]);
     const select = jest.fn().mockReturnValue({
       from: jest.fn().mockReturnValue({
         where: jest.fn().mockReturnValue({ limit: existingLimit }),

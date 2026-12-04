@@ -61,7 +61,10 @@ import type {
   SalvarSublimiteSimplesDto,
 } from '../dto/simples-nacional.dto';
 
-const SIMPLES_MOTOR_VERSAO = 'simples-nacional@14';
+const SIMPLES_MOTOR_VERSAO = 'simples-nacional@15';
+// CFOP que classifica a receita do item: o CFOP ajustado manualmente na tela
+// prevalece; sem ajuste manual vale o CFOP original do XML.
+const cfopApuracaoItem = sql`(case when ${documentosFiscaisItens.cfopManual} then ${documentosFiscaisItens.cfop} else coalesce(${documentosFiscaisItens.cfopXml}, ${documentosFiscaisItens.cfop}) end)`;
 const UFS_SIMPLES = new Set(
   'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(
     ' ',
@@ -1374,7 +1377,7 @@ export class SimplesNacionalService {
             eq(documentosFiscais.tipoOperacaoEscriturada, 'SAIDA'),
             eq(documentosFiscais.situacao, 'AUTORIZADA'),
             eq(documentosFiscaisItens.indTotal, '1'),
-            sql`(${documentosFiscais.tipoDocumento} = 'NFSE' OR coalesce(${documentosFiscaisItens.cfopXml}, ${documentosFiscaisItens.cfop}) ~ '^[567](10[1-9]|11[0-9]|12[0-5]|35[1-9]|360|40[1-5]|65[1-6])$')`,
+            sql`(${documentosFiscais.tipoDocumento} = 'NFSE' OR ${cfopApuracaoItem} ~ '^[567](10[1-9]|11[0-9]|12[0-5]|35[1-9]|360|40[1-5]|65[1-6])$')`,
           ),
         ),
       this.database.db
@@ -1401,7 +1404,7 @@ export class SimplesNacionalService {
               documentosFiscaisCteEscrituracao.tipoOperacaoEscriturada,
               'SAIDA',
             ),
-            sql`${documentosFiscaisCteEscrituracao.cfopXml} ~ '^[56](35[1-7]|360)$'`,
+            sql`${documentosFiscaisCteEscrituracao.cfop} ~ '^[56](35[1-7]|360)$'`,
             sql`${documentosFiscaisCteEscrituracao.tpCte} <> '2'`,
           ),
         ),
@@ -1704,9 +1707,7 @@ export class SimplesNacionalService {
         operacao: documentosFiscais.tipoOperacaoEscriturada,
         codigoProduto: documentosFiscaisItens.codigoProduto,
         indTotal: documentosFiscaisItens.indTotal,
-        cfop: sql<
-          string | null
-        >`coalesce(${documentosFiscaisItens.cfopXml}, ${documentosFiscaisItens.cfop})`,
+        cfop: sql<string | null>`${cfopApuracaoItem}`,
         csosn: documentosFiscaisItens.csosnIcms,
         cstPis: documentosFiscaisItens.cstPis,
         cstCofins: documentosFiscaisItens.cstCofins,
@@ -1885,7 +1886,7 @@ export class SimplesNacionalService {
           string | null
         >`NULLIF(${documentosFiscais.emitenteDados} ->> 'codMun', '')`,
         cfop: documentosFiscaisItens.cfop,
-        cfopXml: documentosFiscaisItens.cfopXml,
+        cfopXml: sql<string | null>`${cfopApuracaoItem}`,
         codigoMunicipioOrigem: sql<string | null>`null`,
         itemListaServico: documentosFiscaisItens.itemListaServico,
         cnae: documentosFiscaisItens.cnae,
@@ -1947,7 +1948,7 @@ export class SimplesNacionalService {
           chaveCteReferenciado:
             documentosFiscaisCteEscrituracao.chaveCteReferenciado,
           cfop: documentosFiscaisCteEscrituracao.cfop,
-          cfopXml: documentosFiscaisCteEscrituracao.cfopXml,
+          cfopXml: sql<string | null>`${documentosFiscaisCteEscrituracao.cfop}`,
           codigoMunicipioOrigem:
             documentosFiscaisCteEscrituracao.codigoMunicipioOrigem,
           revisaoNecessaria: documentosFiscaisCteEscrituracao.revisaoNecessaria,

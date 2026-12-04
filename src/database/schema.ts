@@ -27,6 +27,7 @@ export * from './schemas/relatorios_faturamento';
 export * from './schemas/documentos_fiscais_itens';
 export * from './schemas/documentos_fiscais_cte_escrituracao';
 export * from './schemas/eventos_fiscais';
+export * from './schemas/cancelamentos_fiscais_pendentes';
 export * from './schemas/sped_configuracoes';
 export * from './schemas/sped_participantes';
 export * from './schemas/sped_unidades';
