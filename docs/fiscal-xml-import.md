@@ -48,6 +48,11 @@ ativada quando o CNPJ/CPF do cliente coincide com o tomador resolvido por
 `toma3` ou `toma4`. A decisão e o motivo ficam disponíveis nas consultas de
 CT-e; remetente, expedidor, recebedor ou destinatário que não seja o tomador
 permanece fora da apuração.
+Quando o cliente é o emitente do CT-e (prestação própria, saída), `tpServ` 1, 2 e 3
+(subcontratação, redespacho) não gera revisão de escrituração. Como tomador, o
+`tpServ` 1–3 continua marcando revisão e bloqueia o crédito automático. A flag
+`revisao_necessaria` é gravada na importação/reprocessamento; CT-e já gravados
+antes desta regra precisam ser reprocessados.
 
 A chave do protocolo é lida de `protNFe`/`protCTe`. CT-e de subcontratação
 traz outro `chCTe` em `infCteSub`, que não identifica o documento.

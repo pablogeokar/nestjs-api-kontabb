@@ -313,6 +313,7 @@ describe('RegrasFiscaisService', () => {
         documentoFiscalId: 'doc-1',
         cfop: '1353',
         cfopXml: '1352',
+        cfopManual: true,
         cfopRevisaoNecessaria: false,
         revisaoNecessaria: false,
       },
@@ -326,9 +327,10 @@ describe('RegrasFiscaisService', () => {
         exigeDifalEntrada: false,
       },
     });
+    const set = jest.fn();
     const closing = createClosingMock();
     const service = new RegrasFiscaisService(
-      { db: cfopCteTxMock(cte, returning) } as never,
+      { db: cfopCteTxMock(cte, returning, set) } as never,
       {} as never,
       { resolverCfopManual } as never,
       closing as never,
@@ -340,7 +342,11 @@ describe('RegrasFiscaisService', () => {
     });
 
     expect(result.cfop).toBe('1353');
+    expect(result.cfop_manual).toBe(true);
     expect(result.cfop_anterior).toBe('1352');
+    expect(set).toHaveBeenCalledWith(
+      expect.objectContaining({ cfop: '1353', cfopManual: true }),
+    );
     const escopoEsperado = {
       clienteId: 'c1',
       obrigacao: 'EFD_ICMS_IPI',
@@ -442,7 +448,11 @@ function cfopItemTxMock(item: Record<string, unknown>, returning: jest.Mock) {
 // Mock de transação para `editarCfopCte`: o primeiro `select` lê o CT-e +
 // cliente + data fiscal (para o escopo); o `update` do CT-e usa `.returning()`
 // e o `update` do documento é aguardado como promise.
-function cfopCteTxMock(cte: Record<string, unknown>, returning: jest.Mock) {
+function cfopCteTxMock(
+  cte: Record<string, unknown>,
+  returning: jest.Mock,
+  set?: jest.Mock,
+) {
   const tx = {
     select: jest.fn().mockImplementation(() => ({
       from: () => ({
@@ -464,9 +474,12 @@ function cfopCteTxMock(cte: Record<string, unknown>, returning: jest.Mock) {
       }),
     })),
     update: jest.fn().mockImplementation(() => ({
-      set: () => ({
-        where: () => thenableWithReturning(returning),
-      }),
+      set: (values: unknown) => {
+        set?.(values);
+        return {
+          where: () => thenableWithReturning(returning),
+        };
+      },
     })),
   };
   return {

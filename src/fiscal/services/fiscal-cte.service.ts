@@ -56,6 +56,8 @@ export interface CteEscrituracaoPreparada {
     'id' | 'documentoFiscalId' | 'clienteId' | 'criadoEm' | 'atualizadoEm'
   >;
   escrituracaoStatus: EscrituracaoStatus;
+  /** Revisão por motivos que não dependem da resolução automática do CFOP. */
+  revisaoSemCfop?: boolean;
 }
 
 export interface CteFiscalFilters {
@@ -137,7 +139,8 @@ export function decidirEscrituracaoCte(input: {
       // Débito de ICMS sobre a prestação tributada (exceto Simples sem
       // apuração, anulação ou documento não autorizado).
       debitaIcms: documentoRegular && !simplesSemApuracao && !anulacao,
-      revisaoNecessaria: servicoExigeRevisao,
+      // Prestação própria (receita do cliente): tpServ 1–3 não exige revisão.
+      revisaoNecessaria: false,
     };
   }
 
@@ -227,6 +230,9 @@ export class FiscalCteService {
         : '0.00';
 
     return {
+      revisaoSemCfop:
+        decisao.revisaoNecessaria ||
+        (referenciaObrigatoria && !input.cte.chaveCteReferenciado),
       values: {
         escrituravel: decisao.escrituravel,
         motivoNaoEscrituravel: decisao.motivoNaoEscrituravel,
@@ -282,6 +288,39 @@ export class FiscalCteService {
     },
   ): Promise<{ escrituravel: boolean; status: EscrituracaoStatus }> {
     const values = { ...input.preparada.values };
+
+    const existente = await executor
+      .select({
+        cfop: documentosFiscaisCteEscrituracao.cfop,
+        cfopManual: documentosFiscaisCteEscrituracao.cfopManual,
+      })
+      .from(documentosFiscaisCteEscrituracao)
+      .where(
+        eq(
+          documentosFiscaisCteEscrituracao.documentoFiscalId,
+          input.documentoFiscalId,
+        ),
+      )
+      .limit(1);
+    if (existente[0]?.cfopManual) {
+      // CFOP manual preservado; demais decisões (tpServ, tomador...) seguem
+      // recalculadas. A revisão volta a considerar só os motivos não ligados
+      // à resolução automática do CFOP.
+      const manual = await this.cfopService.resolverCfopManual({
+        cfop: existente[0].cfop,
+        tipoOperacaoEscriturada: values.tipoOperacaoEscriturada as
+          'ENTRADA' | 'SAIDA',
+      });
+      const revisaoSemCfop =
+        input.preparada.revisaoSemCfop ??
+        (values.revisaoNecessaria && !values.cfopRevisaoNecessaria);
+      values.cfop = manual.catalogo.codigo;
+      values.cfopRevisaoNecessaria = false;
+      values.revisaoNecessaria = revisaoSemCfop;
+      if (!manual.efeitos.apropriaCreditoIcms) {
+        values.valorIcmsCreditavel = '0.00';
+      }
+    }
 
     if (
       values.tpCte === '2' &&
