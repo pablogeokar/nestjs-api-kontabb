@@ -1,0 +1,2 @@
+ALTER TABLE "documentos_fiscais_itens" ADD COLUMN "cfop_sugerido" varchar(4);--> statement-breakpoint
+ALTER TABLE "documentos_fiscais_itens" ADD COLUMN "cfop_motivos_revisao" text[] DEFAULT '{}'::text[] NOT NULL;

@@ -99,6 +99,13 @@
       "when": 1796500107483,
       "tag": "0013_itens_efeito_regra",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796503116158,
+      "tag": "0014_itens_contrato_motivos",
+      "breakpoints": true
     }
   ]
 }

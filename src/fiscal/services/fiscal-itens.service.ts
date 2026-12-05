@@ -1,4 +1,5 @@
 import { alias } from 'drizzle-orm/pg-core';
+import { situacaoDoItem } from './motivos-item-fiscal';
 import { descricaoCst } from './cst-catalogo';
 import { Injectable } from '@nestjs/common';
 import {
@@ -693,6 +694,13 @@ export class FiscalItensService {
           item.tipoOperacaoEscriturada as 'ENTRADA' | 'SAIDA',
         )
       : null;
+    const legado =
+      item.cfopRevisaoNecessaria &&
+      item.cfopMotivosRevisao.length === 0 &&
+      cfopConvertido !== item.cfopXml &&
+      item.cfopOrigemResolucao !== 'PENDENTE_CLASSIFICACAO' &&
+      !item.cfopManual;
+    const cfopSugerido = item.cfopSugerido ?? (legado ? cfopConvertido : null);
     return {
       id: item.id,
       documento_fiscal_id: item.documentoFiscalId,
@@ -706,13 +714,17 @@ export class FiscalItensService {
         cfop_xml: item.cfopXml,
         cfop: item.cfop,
         revisao_necessaria: item.cfopRevisaoNecessaria,
-        cfop_sugerido:
-          item.cfopRevisaoNecessaria &&
-          cfopConvertido !== item.cfopXml &&
-          item.cfopOrigemResolucao !== 'PENDENTE_CLASSIFICACAO' &&
-          !item.cfopManual
-            ? cfopConvertido
+        cfop_sugerido: cfopSugerido,
+        // PERSISTIDO: gravado pela decisão. DERIVADO_LEGADO: item anterior ao
+        // contrato de motivos, sugestão reconstruída por troca de prefixo até
+        // o próximo reprocessamento.
+        cfop_sugerido_origem: item.cfopSugerido
+          ? 'PERSISTIDO'
+          : cfopSugerido
+            ? 'DERIVADO_LEGADO'
             : null,
+        motivos_revisao: item.cfopMotivosRevisao,
+        situacao_item: situacaoDoItem(item),
         destinacao_mercadoria: item.destinacaoMercadoria,
         destinacao_efetiva:
           item.destinacaoMercadoria ??

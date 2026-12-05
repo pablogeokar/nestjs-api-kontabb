@@ -13,6 +13,7 @@ import {
 } from './politica-aptidao-documento';
 import type { DestinacaoMercadoria } from './fiscal-rule-engine.service';
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -23,6 +24,7 @@ import {
   clientes,
   documentosFiscais,
   documentosFiscaisItens,
+  regrasFiscais,
 } from '../../database/schema';
 import { StorageService } from '../../storage/storage.service';
 import { type ParsedDocumentoFiscal } from './dfe-document.parser';
@@ -34,6 +36,7 @@ import {
 import { marcarSentidoIndeterminado } from './cfop.service';
 import { FiscalCteService } from './fiscal-cte.service';
 import { efeitoRegraDoItem } from './efeito-regra-item';
+import { camposContratoItem, unirMotivos } from './motivos-item-fiscal';
 import { FiscalClosingService } from './fiscal-closing.service';
 import {
   adquirirLockDocumento,
@@ -154,6 +157,7 @@ export class EscrituracaoFiscalService {
         descricao: documentosFiscaisItens.descricao,
         destinacaoMercadoria: documentosFiscaisItens.destinacaoMercadoria,
         cfopManual: documentosFiscaisItens.cfopManual,
+        regraAplicadaId: documentosFiscaisItens.regraAplicadaId,
         revisao: sql<string>`${documentosFiscaisItens.atualizadoEm}::text`,
         cstIcms: documentosFiscaisItens.cstIcms,
         csosnIcms: documentosFiscaisItens.csosnIcms,
@@ -173,6 +177,28 @@ export class EscrituracaoFiscalService {
       current.push(item);
       itensPorDocumento.set(item.documentoFiscalId, current);
     }
+    // Regras que decidiram itens em execuções anteriores e hoje estão inativas
+    // ou removidas: o item não pode mudar de decisão sem que isso fique visível.
+    const idsDeRegra = [
+      ...new Set(
+        itens.flatMap((i) => (i.regraAplicadaId ? [i.regraAplicadaId] : [])),
+      ),
+    ];
+    const regrasAtivas = new Set<string>(
+      idsDeRegra.length
+        ? (
+            await this.database.db
+              .select({ id: regrasFiscais.id })
+              .from(regrasFiscais)
+              .where(
+                and(
+                  inArray(regrasFiscais.id, idsDeRegra),
+                  eq(regrasFiscais.ativo, true),
+                ),
+              )
+          ).map((r) => r.id)
+        : [],
+    );
     const perfilCache: PerfilClassificacaoCache = new Map();
     const resolucaoCache = new Map<string, CfopResolvido>();
     const itensRecalculados = new Map<string, CfopResolvido>();
@@ -318,18 +344,35 @@ export class EscrituracaoFiscalService {
               origemResolucao: 'MANUAL',
               motivoResolucao:
                 'O CFOP manual precisa ser revisto porque a operação é uma saída para a empresa.',
+              motivosRevisao: ['DECISAO_MANUAL_INCOMPATIVEL'],
             };
           } else {
-            const manual = await this.cfopService.resolverCfopManual({
-              cfop: item.cfop,
-              tipoOperacaoEscriturada: tipoOperacao,
-            });
-            resolvido = {
-              cfop: manual.catalogo.codigo,
-              revisaoNecessaria: false,
-              origemResolucao: 'MANUAL',
-              motivoResolucao: 'CFOP manual preservado no reprocessamento.',
-            };
+            try {
+              const manual = await this.cfopService.resolverCfopManual({
+                cfop: item.cfop,
+                tipoOperacaoEscriturada: tipoOperacao,
+              });
+              resolvido = {
+                cfop: manual.catalogo.codigo,
+                revisaoNecessaria: false,
+                origemResolucao: 'MANUAL',
+                motivoResolucao: 'CFOP manual preservado no reprocessamento.',
+              };
+            } catch (erro) {
+              // Código inativo ou de outro sentido: a decisão humana é mantida
+              // como está, o item vai para revisão e o resto do lote segue.
+              if (!(erro instanceof BadRequestException)) throw erro;
+              const inativo = erro.message.includes('inativo');
+              resolvido = {
+                cfop: item.cfop,
+                revisaoNecessaria: true,
+                origemResolucao: 'MANUAL',
+                motivoResolucao: `A decisão manual já não serve ao contexto: ${erro.message}`,
+                motivosRevisao: [
+                  inativo ? 'REGRA_INATIVA' : 'DECISAO_MANUAL_INCOMPATIVEL',
+                ],
+              };
+            }
           }
         }
         if (!resolvido) {
@@ -359,10 +402,14 @@ export class EscrituracaoFiscalService {
           id: item.id,
           revisao: item.revisao,
           cfopXml,
-          resolvido:
-            sentido.indeterminado && !item.cfopManual
-              ? marcarSentidoIndeterminado(resolvido, sentido.motivo)
-              : resolvido,
+          resolvido: this.aplicarMarcasDeContexto(resolvido, {
+            sentido,
+            manual: item.cfopManual,
+            regraAnteriorInativa:
+              Boolean(item.regraAplicadaId) &&
+              !regrasAtivas.has(item.regraAplicadaId!) &&
+              resolvido.regraAplicadaId !== item.regraAplicadaId,
+          }),
           cstIcms: parsedItem?.cstIcms ?? item.cstIcms,
           csosnIcms: parsedItem?.csosnIcms ?? item.csosnIcms,
           cstPis: parsedItem?.cstPis ?? item.cstPis,
@@ -428,6 +475,7 @@ export class EscrituracaoFiscalService {
               cfopOrigemResolucao: item.resolvido.origemResolucao,
               ...efeitoRegraDoItem(item.resolvido),
               cfopMotivoResolucao: item.resolvido.motivoResolucao ?? null,
+              ...camposContratoItem(item.resolvido),
               cstIcms: item.resolvido.cstIcmsEscriturado
                 ? item.resolvido.cstIcmsEscriturado
                 : item.resolvido.csosnEscriturado
@@ -596,6 +644,33 @@ export class EscrituracaoFiscalService {
       throw new ConflictException(
         `${alterados} documento(s) foram alterados durante o reprocessamento. Nada foi gravado; execute novamente.`,
       );
+  }
+  /**
+   * Marcas que dependem do contexto do documento e não entram no cache de
+   * resolução: sentido indeterminado e regra anterior que deixou de valer.
+   * Decisões manuais seguem a própria política e não são rebaixadas aqui.
+   */
+  private aplicarMarcasDeContexto(
+    resolvido: CfopResolvido,
+    contexto: {
+      sentido: ReturnType<CfopService['analisarSentidoOperacao']>;
+      manual: boolean;
+      regraAnteriorInativa: boolean;
+    },
+  ): CfopResolvido {
+    if (contexto.manual) return resolvido;
+    let atual = resolvido;
+    if (contexto.regraAnteriorInativa)
+      atual = {
+        ...atual,
+        revisaoNecessaria: true,
+        motivoResolucao:
+          `A regra que decidiu este item foi inativada ou removida. ${atual.motivoResolucao ?? ''}`.trim(),
+        motivosRevisao: unirMotivos(atual.motivosRevisao, ['REGRA_INATIVA']),
+      };
+    if (contexto.sentido.indeterminado)
+      atual = marcarSentidoIndeterminado(atual, contexto.sentido.motivo);
+    return atual;
   }
   private async lerXml(
     documento: DocumentoReprocessado,

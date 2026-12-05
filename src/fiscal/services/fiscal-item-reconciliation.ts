@@ -55,6 +55,8 @@ const CAMPOS_DECISAO_MANUAL = [
   'cfop',
   'cfopOrigemResolucao',
   'cfopMotivoResolucao',
+  'cfopSugerido',
+  'cfopMotivosRevisao',
   'regraAplicadaId',
   'regraApropriaCreditoIcms',
   'regraApropriaCreditoIpi',
@@ -148,6 +150,9 @@ export function montarPatchAtualizacao(
   if (mantemCfopManualNaSaida(item, existente)) {
     const incompativel = !/^[567]/.test(existente.cfop ?? '');
     patch.cfopRevisaoNecessaria = incompativel;
+    patch.cfopMotivosRevisao = incompativel
+      ? ['DECISAO_MANUAL_INCOMPATIVEL']
+      : [];
     if (incompativel) {
       patch.cfopMotivoResolucao =
         'O CFOP manual precisa ser revisto porque a operação é uma saída para a empresa.';

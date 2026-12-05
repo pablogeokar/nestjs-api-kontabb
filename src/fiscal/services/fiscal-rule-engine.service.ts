@@ -4,6 +4,7 @@ import { DatabaseService } from '../../database/database.service';
 import { cfopEquivalencias, cfops, regrasFiscais } from '../../database/schema';
 import type { AbrangenciaCfop, TipoOperacaoEscriturada } from './cfop.service';
 import { cfopVedaCreditoIcms } from './decisao-credito';
+import type { MotivoItemFiscal } from './motivos-item-fiscal';
 import {
   convertDirection,
   ehVendaStComRetencaoAnterior,
@@ -73,6 +74,8 @@ export interface RuleEvaluationResult {
   motivoResolucao: string;
   regraAplicadaId?: string;
   cfopSugerido?: string;
+  /** Causa estruturada de a decisão não ser definitiva. */
+  motivosRevisao?: MotivoItemFiscal[];
 }
 
 type CfopRow = typeof cfops.$inferSelect;
@@ -140,12 +143,13 @@ export class FiscalRuleEngineService {
           pendente(
             cfopXml,
             'Destinação manual incompatível com a operação ou catálogo.',
+            'DECISAO_MANUAL_INCOMPATIVEL',
           )),
         classificacao,
       };
     }
 
-    const regra = await this.findMatchingRule(input, cfopXml);
+    const { regra, conflito } = await this.buscarRegra(input, cfopXml);
     if (regra) {
       const destino = await this.getCfop(regra.cfopDestino);
       if (
@@ -157,9 +161,18 @@ export class FiscalRuleEngineService {
         return pendente(
           cfopXml,
           'Regra fiscal aponta para CFOP inexistente, inativo ou incompatível.',
+          'REGRA_INATIVA',
         );
       }
-      return this.buildFromRule(regra, destino);
+      const resultado = this.buildFromRule(regra, destino);
+      return conflito
+        ? {
+            ...resultado,
+            pendenteClassificacao: true,
+            motivoResolucao: `${resultado.motivoResolucao} Há outra regra de mesma prioridade com resultado diferente; revise as regras.`,
+            motivosRevisao: ['REGRA_CONFLITANTE'],
+          }
+        : resultado;
     }
 
     // Não converter devoluções, transferências, remessas, combustíveis ou serviços
@@ -195,6 +208,7 @@ export class FiscalRuleEngineService {
           return pendente(
             cfopXml,
             'Equivalência cadastrada aponta para CFOP inativo ou incompatível.',
+            'REGRA_INATIVA',
           );
         }
         return this.buildFromCatalog(
@@ -223,6 +237,7 @@ export class FiscalRuleEngineService {
               ...pendente(
                 cfopXml,
                 'Regra contextual aponta para CFOP inválido.',
+                'REGRA_INATIVA',
               ),
               classificacao,
             };
@@ -240,6 +255,7 @@ export class FiscalRuleEngineService {
             pendente(
               cfopXml,
               'CFOP da destinação não disponível no catálogo.',
+              'CFOP_DESTINO_NAO_CADASTRADO',
             )),
           classificacao,
         };
@@ -251,7 +267,7 @@ export class FiscalRuleEngineService {
       );
       if (equivalenciaSt) return equivalenciaSt;
       return {
-        ...pendente(cfopXml, classificacao.justificativa),
+        ...pendente(cfopXml, classificacao.justificativa, 'DESTINACAO_AMBIGUA'),
         classificacao,
       };
     }
@@ -297,6 +313,7 @@ export class FiscalRuleEngineService {
       origemResolucao: 'PENDENTE_CLASSIFICACAO',
       motivoResolucao:
         'Nenhuma regra ou equivalência encontrada. Item requer classificação manual.',
+      motivosRevisao: ['CLASSIFICACAO_PENDENTE'],
       cfopSugerido: convertido !== cfopXml ? convertido : undefined,
     };
   }
@@ -323,6 +340,12 @@ export class FiscalRuleEngineService {
     input: RuleEvaluationInput,
     cfopXml: string,
   ): Promise<RegraRow | null> {
+    return (await this.buscarRegra(input, cfopXml)).regra;
+  }
+  private async buscarRegra(
+    input: RuleEvaluationInput,
+    cfopXml: string,
+  ): Promise<{ regra: RegraRow | null; conflito: boolean }> {
     // Busca candidatas do cliente e globais; ordena por escopo (cliente antes
     // de global) e prioridade (menor número = maior prioridade).
     const escopo: SQL = or(
@@ -344,9 +367,36 @@ export class FiscalRuleEngineService {
       .sort((a, b) => a.prioridade - b.prioridade);
 
     for (const regra of [...cliente, ...global]) {
-      if (this.ruleMatches(regra, input, cfopXml)) return regra;
+      if (this.ruleMatches(regra, input, cfopXml))
+        return {
+          regra,
+          conflito: this.temConflitoDeRegras(regra, candidatas, input, cfopXml),
+        };
     }
-    return null;
+    return { regra: null, conflito: false };
+  }
+  /**
+   * Regras do mesmo escopo (cliente ou global) e mesma prioridade, que também
+   * casam com o item, mas chegam a um resultado diferente da escolhida. Sem
+   * este aviso o desempate seria silencioso, por UUID.
+   */
+  private temConflitoDeRegras(
+    escolhida: RegraRow,
+    candidatas: RegraRow[],
+    input: RuleEvaluationInput,
+    cfopXml: string,
+  ): boolean {
+    return candidatas.some(
+      (outra) =>
+        outra.id !== escolhida.id &&
+        outra.clienteId === escolhida.clienteId &&
+        outra.prioridade === escolhida.prioridade &&
+        this.ruleMatches(outra, input, cfopXml) &&
+        (outra.cfopDestino !== escolhida.cfopDestino ||
+          outra.cstIcmsDestino !== escolhida.cstIcmsDestino ||
+          outra.csosnDestino !== escolhida.csosnDestino ||
+          outra.apropriaCreditoIcms !== escolhida.apropriaCreditoIcms),
+    );
   }
 
   private ruleMatches(
@@ -636,13 +686,18 @@ function temSt(input: RuleEvaluationInput): boolean {
     /^[1256](401|403|405|406|407)$/.test(input.cfopXml)
   );
 }
-function pendente(cfop: string, motivo: string): RuleEvaluationResult {
+function pendente(
+  cfop: string,
+  motivo: string,
+  codigo: MotivoItemFiscal = 'CLASSIFICACAO_PENDENTE',
+): RuleEvaluationResult {
   return {
     cfopEscriturado: cfop,
     pendenteClassificacao: true,
     bloqueiaFallback: true,
     origemResolucao: 'PENDENTE_CLASSIFICACAO',
     motivoResolucao: motivo,
+    motivosRevisao: [codigo],
     apropriaCreditoIcms: false,
     apropriaCreditoIpi: false,
     exigeCiap: false,

@@ -53,6 +53,33 @@ describe('CfopService', () => {
     },
   );
 
+  it('devolução sem compra referenciada é REFERENCIA_PENDENTE e com compra sem destinação é DESTINACAO_AMBIGUA', async () => {
+    const semCompra = await createServiceWithQueryResults(
+      [[], []],
+      null,
+    ).resolverCfopEquivalenteDetalhado({
+      clienteId: 'cliente-1',
+      tipoOperacaoEscriturada: 'SAIDA',
+      cfopXml: '1202',
+    });
+    expect(semCompra).toMatchObject({
+      revisaoNecessaria: true,
+      motivosRevisao: ['REFERENCIA_PENDENTE'],
+    });
+    const comCompra = await createServiceWithQueryResults(
+      [[], []],
+      null,
+    ).resolverCfopEquivalenteDetalhado({
+      clienteId: 'cliente-1',
+      tipoOperacaoEscriturada: 'SAIDA',
+      cfopXml: '1202',
+      compraReferenciada: { cfop: '1949', destinacaoSugerida: null },
+    });
+    expect(comCompra).toMatchObject({
+      revisaoNecessaria: true,
+      motivosRevisao: ['DESTINACAO_AMBIGUA'],
+    });
+  });
   it.each([
     ['1201', '1102', '5202'],
     ['1202', '1101', '5201'],
@@ -281,6 +308,7 @@ describe('CfopService', () => {
       revisaoNecessaria: true,
       origemResolucao: 'FALLBACK',
       motivoRevisao: 'CFOP_DESTINO_NAO_CADASTRADO',
+      motivosRevisao: ['CFOP_DESTINO_NAO_CADASTRADO'],
       cfopSugerido: '2999',
     });
   });

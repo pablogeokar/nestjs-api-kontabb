@@ -55,6 +55,13 @@ export const documentosFiscaisItens = pgTable(
     cfopManual: boolean('cfop_manual').notNull().default(false),
     cfopOrigemResolucao: varchar('cfop_origem_resolucao', { length: 30 }),
     cfopMotivoResolucao: text('cfop_motivo_resolucao'),
+    // Contrato de revisão do item: sugestão persistida (com a evidência de que
+    // foi calculada) e motivos estáveis (ver fiscal/services/motivos-item-fiscal.ts).
+    cfopSugerido: varchar('cfop_sugerido', { length: 4 }),
+    cfopMotivosRevisao: text('cfop_motivos_revisao')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     // Efeito tributário da REGRA FISCAL explícita que decidiu o CFOP do item.
     // Só é preenchido quando a origem é regra de cliente/global; `NULL` significa
     // "sem regra explícita" e os consumidores seguem CFOP + CST/CSOSN. Um valor

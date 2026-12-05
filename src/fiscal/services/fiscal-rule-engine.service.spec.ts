@@ -475,3 +475,96 @@ describe('vedação de crédito por CFOP compartilhada simulador ↔ apuração 
     expect(result.apropriaCreditoIcms).toBe(true);
   });
 });
+
+describe('motivos estruturados do motor de regras', () => {
+  const regraBase = {
+    clienteId: 'c1',
+    ativo: true,
+    prioridade: 10,
+    tipoOperacaoOrigem: null,
+    cfopOrigem: '5102',
+    ncm: null,
+    cstIcmsOrigem: null,
+    csosnOrigem: null,
+    fornecedorCnpjCpf: null,
+    ufOrigem: null,
+    destinacaoMercadoria: null,
+    cstIcmsDestino: null,
+    csosnDestino: null,
+    cstPisDestino: null,
+    cstCofinsDestino: null,
+    apropriaCreditoIcms: true,
+    apropriaCreditoIpi: false,
+    exigeCiap: false,
+    exigeDifalEntrada: false,
+    nomeRegra: 'r',
+  };
+  const catalogo = (codigo: string) => ({
+    codigo,
+    ativo: true,
+    categoriaFiscal: 'REVENDA',
+    geraCreditoIcmsPadrao: true,
+  });
+  const entrada = {
+    clienteId: 'c1',
+    tipoOperacaoEscriturada: 'ENTRADA' as const,
+    cfopXml: '5102',
+  };
+
+  it('regras de mesma prioridade e escopo com resultados diferentes viram REGRA_CONFLITANTE', async () => {
+    const engine = createEngine([
+      [
+        { ...regraBase, id: 'a', cfopDestino: '1102' },
+        { ...regraBase, id: 'b', cfopDestino: '1556' },
+      ],
+      [catalogo('1102')],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r.pendenteClassificacao).toBe(true);
+    expect(r.motivosRevisao).toEqual(['REGRA_CONFLITANTE']);
+    expect(r.cfopEscriturado).toBe('1102');
+  });
+
+  it('prioridades diferentes não são conflito: a de maior prioridade decide', async () => {
+    const engine = createEngine([
+      [
+        { ...regraBase, id: 'a', cfopDestino: '1102' },
+        { ...regraBase, id: 'b', cfopDestino: '1556', prioridade: 20 },
+      ],
+      [catalogo('1102')],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r.pendenteClassificacao).toBe(false);
+    expect(r.motivosRevisao).toBeUndefined();
+  });
+
+  it('regras idênticas no resultado não conflitam', async () => {
+    const engine = createEngine([
+      [
+        { ...regraBase, id: 'a', cfopDestino: '1102' },
+        { ...regraBase, id: 'b', cfopDestino: '1102' },
+      ],
+      [catalogo('1102')],
+    ]);
+    expect((await engine.evaluate(entrada)).pendenteClassificacao).toBe(false);
+  });
+
+  it('regra que aponta para CFOP inativo vira REGRA_INATIVA', async () => {
+    const engine = createEngine([
+      [{ ...regraBase, id: 'a', cfopDestino: '1102' }],
+      [{ ...catalogo('1102'), ativo: false }],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r.pendenteClassificacao).toBe(true);
+    expect(r.motivosRevisao).toEqual(['REGRA_INATIVA']);
+  });
+
+  it('sem regra nem equivalência segura vira CLASSIFICACAO_PENDENTE', async () => {
+    const engine = createEngine([[], [], [], []]);
+    const r = await engine.evaluate({ ...entrada, cfopXml: '5949' });
+    expect(r.pendenteClassificacao).toBe(true);
+    expect(r.motivosRevisao).toEqual(
+      expect.arrayContaining(['CLASSIFICACAO_PENDENTE']),
+    );
+  });
+});

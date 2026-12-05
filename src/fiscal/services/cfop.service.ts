@@ -5,6 +5,11 @@ import {
 } from './classificacao-destinacao.service';
 import { efeitoRegraDoItem } from './efeito-regra-item';
 import {
+  camposContratoItem,
+  type MotivoItemFiscal,
+  unirMotivos,
+} from './motivos-item-fiscal';
+import {
   BadRequestException,
   ConflictException,
   Injectable,
@@ -89,6 +94,8 @@ export interface CfopResolvido {
     | 'CFOP_SAIDA_PENDENTE'
     | 'SENTIDO_INDETERMINADO';
   cfopSugerido?: string;
+  /** Causas estruturadas da revisão (contrato estável de motivos). */
+  motivosRevisao?: MotivoItemFiscal[];
   // Efeitos tributários resolvidos pelo motor de regras (opcionais para
   // compatibilidade com chamadas legadas que só resolvem o código).
   apropriaCreditoIcms?: boolean;
@@ -123,6 +130,9 @@ export function marcarSentidoIndeterminado(
     revisaoNecessaria: true,
     // Um motivo de revisão mais específico já existente é mantido.
     motivoRevisao: resolvido.motivoRevisao ?? 'SENTIDO_INDETERMINADO',
+    motivosRevisao: unirMotivos(resolvido.motivosRevisao, [
+      'SENTIDO_INDETERMINADO',
+    ]),
     motivoResolucao:
       `Sentido da operação indeterminado (${motivo}). ${resolvido.motivoResolucao ?? ''}`.trim(),
   };
@@ -303,6 +313,7 @@ export class CfopService {
         cfopOrigemResolucao: resolvido.origemResolucao,
         cfopMotivoResolucao: resolvido.motivoResolucao ?? null,
         ...efeitoRegraDoItem(resolvido),
+        ...camposContratoItem(resolvido),
         // Precedência dos códigos: regra do cliente > regra global > XML.
         ...(resolvido.cstIcmsEscriturado
           ? {
@@ -488,6 +499,21 @@ export class CfopService {
         classificacao: avaliacao.classificacao,
         motivoResolucao: avaliacao.motivoResolucao,
         revisaoNecessaria: avaliacao.pendenteClassificacao,
+        ...(avaliacao.pendenteClassificacao
+          ? {
+              motivosRevisao: unirMotivos(
+                avaliacao.motivosRevisao,
+                pendenciaDeSaida ? ['CFOP_SAIDA_PENDENTE'] : undefined,
+                pendenciaDeCompraSt ? ['DESTINACAO_AMBIGUA'] : undefined,
+                !avaliacao.motivosRevisao?.length &&
+                  !pendenciaDeSaida &&
+                  !pendenciaDeCompraSt
+                  ? ['CLASSIFICACAO_PENDENTE']
+                  : undefined,
+              ),
+              cfopSugerido: avaliacao.cfopSugerido,
+            }
+          : {}),
         ...(pendenciaDeSaida
           ? { motivoRevisao: 'CFOP_SAIDA_PENDENTE' as const }
           : {}),
@@ -617,6 +643,11 @@ export class CfopService {
         convertido === cfopXml
           ? 'CFOP_NAO_CADASTRADO'
           : 'CFOP_DESTINO_NAO_CADASTRADO',
+      motivosRevisao: [
+        convertido === cfopXml
+          ? 'CFOP_NAO_CADASTRADO'
+          : 'CFOP_DESTINO_NAO_CADASTRADO',
+      ],
       cfopSugerido: convertido,
     };
   }
@@ -662,6 +693,13 @@ export class CfopService {
       motivoRevisao: cfopConfirmado
         ? 'CFOP_DESTINO_NAO_CADASTRADO'
         : 'CFOP_SAIDA_PENDENTE',
+      // Devolução: sem compra localizada é referência pendente; com compra, mas
+      // sem destinação conclusiva, a destinação é ambígua.
+      motivosRevisao: cfopConfirmado
+        ? ['CFOP_DESTINO_NAO_CADASTRADO']
+        : devolucao
+          ? [compra ? 'DESTINACAO_AMBIGUA' : 'REFERENCIA_PENDENTE']
+          : ['CFOP_SAIDA_PENDENTE'],
       motivoResolucao: cfopConfirmado
         ? `CFOP ${cfopConfirmado} da devolução indisponível no catálogo.`
         : devolucao

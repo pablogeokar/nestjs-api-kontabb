@@ -5,6 +5,10 @@ import {
 import { adquirirLockDocumento } from './fiscal-lock-protocol';
 import { efeitoRegraDoItem, SEM_EFEITO_DE_REGRA } from './efeito-regra-item';
 import {
+  camposContratoItem,
+  SEM_PENDENCIA_DE_ITEM,
+} from './motivos-item-fiscal';
+import {
   aptidaoParaUpdate,
   decidirAptidaoDocumento,
 } from './politica-aptidao-documento';
@@ -313,6 +317,7 @@ export class RegrasFiscaisService {
               cfopManual: false,
               cfopOrigemResolucao: resolvido.origemResolucao,
               ...efeitoRegraDoItem(resolvido),
+              ...camposContratoItem(resolvido),
               cfopMotivoResolucao: resolvido.motivoResolucao ?? null,
               cfop: resolvido.cfop,
               ...(resolvido.cstIcmsEscriturado
@@ -468,6 +473,7 @@ export class RegrasFiscaisService {
               cfopOrigemResolucao: 'MANUAL',
               // A decisão humana substitui o efeito de qualquer regra anterior.
               ...SEM_EFEITO_DE_REGRA,
+              ...SEM_PENDENCIA_DE_ITEM,
               cfopMotivoResolucao: 'CFOP confirmado pelo responsável fiscal.',
               cfopRevisaoNecessaria: false,
               atualizadoEm: sql`clock_timestamp()`,

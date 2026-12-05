@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import {
   documentosFiscais,
   documentosFiscaisItens,
@@ -717,6 +718,70 @@ describe('preservação de decisões no reprocessamento', () => {
     expect(updates[0]).not.toHaveProperty('destinacaoMercadoria');
     expect(updates[0]).not.toHaveProperty('destinacaoInferida');
   });
+  it('CFOP manual inativo não derruba o lote: item vai para revisão com REGRA_INATIVA', async () => {
+    const { service, cfop, updates } = reprocessFixture({
+      cfopManual: true,
+      cfop: '1556',
+    });
+    cfop.resolverCfopManual = jest
+      .fn()
+      .mockRejectedValue(
+        new BadRequestException('O CFOP informado está inativo no catálogo.'),
+      );
+    await expect(
+      service.reprocessar({ clienteId: 'c1' }),
+    ).resolves.toMatchObject({ itensParaRevisao: 1 });
+    expect(updates[0]).toMatchObject({
+      cfop: '1556',
+      cfopOrigemResolucao: 'MANUAL',
+      cfopRevisaoNecessaria: true,
+      cfopMotivosRevisao: ['REGRA_INATIVA'],
+      cfopSugerido: null,
+    });
+  });
+  it('CFOP manual de outro sentido vira DECISAO_MANUAL_INCOMPATIVEL e preserva o código', async () => {
+    const { service, cfop, updates } = reprocessFixture({
+      cfopManual: true,
+      cfop: '1556',
+    });
+    cfop.resolverCfopManual = jest
+      .fn()
+      .mockRejectedValue(
+        new BadRequestException(
+          'O CFOP 1556 é de entrada e não corresponde ao sentido escriturado.',
+        ),
+      );
+    await service.reprocessar({ clienteId: 'c1' });
+    expect(updates[0]).toMatchObject({
+      cfop: '1556',
+      cfopMotivosRevisao: ['DECISAO_MANUAL_INCOMPATIVEL'],
+    });
+  });
+  it('regra que decidiu o item e foi inativada marca REGRA_INATIVA e revisão', async () => {
+    const { service, updates } = reprocessFixture({
+      regraAplicadaId: 'regra-antiga',
+    });
+    await service.reprocessar({ clienteId: 'c1' });
+    expect(updates[0]).toMatchObject({
+      cfopRevisaoNecessaria: true,
+      cfopMotivosRevisao: ['REGRA_INATIVA'],
+    });
+  });
+  it('grava a sugestão e os motivos estruturados da resolução pendente', async () => {
+    const { service, cfop, updates } = reprocessFixture({});
+    cfop.resolverCfopEquivalenteDetalhado.mockResolvedValue({
+      cfop: '1949',
+      revisaoNecessaria: true,
+      origemResolucao: 'PENDENTE_CLASSIFICACAO',
+      cfopSugerido: '1403',
+      motivosRevisao: ['DESTINACAO_AMBIGUA'],
+    });
+    await service.reprocessar({ clienteId: 'c1' });
+    expect(updates[0]).toMatchObject({
+      cfopSugerido: '1403',
+      cfopMotivosRevisao: ['DESTINACAO_AMBIGUA'],
+    });
+  });
   it('envia destinação manual e fornecedor à resolução e não sobrescreve o campo manual', async () => {
     const { service, cfop, updates } = reprocessFixture({
       destinacaoMercadoria: 'USO_CONSUMO',
@@ -776,6 +841,8 @@ function reprocessFixture(
       ...(compraReferenciada ? [compraReferenciada.item] : []),
     ],
   ];
+  // Consulta de regras ativas, feita só quando algum item já foi decidido por regra.
+  if (override.regraAplicadaId) queue.push([]);
   let index = 0;
   const select = jest.fn(() => ({
     from: () => ({
