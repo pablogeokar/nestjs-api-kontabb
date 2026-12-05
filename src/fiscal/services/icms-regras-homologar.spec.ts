@@ -156,6 +156,9 @@ describe('IcmsRegrasService.salvar — revisão homologada é imutável', () => 
         {
           ...input,
           fonte: 'RICMS-BA',
+          // A URL é validada antes da imutabilidade; a fixture a informa para
+          // que o teste exercite o bloqueio da revisão homologada.
+          fonteUrl: 'https://exemplo.gov.br/norma',
           enquadramentos: [enquadramento],
         } as never,
         'u1',
