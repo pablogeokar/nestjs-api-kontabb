@@ -49,6 +49,7 @@ import {
 import type { PaginationParams } from '../../common/types';
 import { CfopService } from './cfop.service';
 import { FiscalCteService } from './fiscal-cte.service';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 import type { RegimeTributario } from '../../clientes/clientes.types';
 import { fiscalXmlObjectKey } from '../fiscal-xml-object-key';
@@ -1815,6 +1816,8 @@ export class DistribuicaoDfeService {
           clienteId,
           itens: escrituracao.itens,
         });
+        if (parsed.tipoDocumento !== 'CTE')
+          await reavaliarDocumentoPosReconciliacao(tx, existing[0].id);
         if (ctePreparada) {
           await this.fiscalCteService.persistirEscrituracao(tx, {
             documentoFiscalId: existing[0].id,
@@ -1940,6 +1943,8 @@ export class DistribuicaoDfeService {
         clienteId,
         itens: escrituracao.itens,
       });
+      if (parsed.tipoDocumento !== 'CTE')
+        await reavaliarDocumentoPosReconciliacao(tx, documentoFiscalId);
       if (ctePreparada) {
         await this.fiscalCteService.persistirEscrituracao(tx, {
           documentoFiscalId,

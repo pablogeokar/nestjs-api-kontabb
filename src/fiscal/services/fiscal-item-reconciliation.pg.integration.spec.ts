@@ -4,6 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from '../../database/schema';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 
 /**
@@ -46,6 +47,7 @@ suite('reconciliação de itens com PostgreSQL isolado', () => {
 
   async function criarDocumento(
     itens: Array<{ numeroItem: number; codigoProduto: string }>,
+    docOver: Record<string, unknown> = {},
   ) {
     const id = randomUUID();
     await db.insert(schema.documentosFiscais).values({
@@ -61,6 +63,12 @@ suite('reconciliação de itens com PostgreSQL isolado', () => {
       dataEmissao: new Date('2026-10-05T12:00:00'),
       valorTotal: '100',
       xmlKey: 'x',
+      situacao: 'AUTORIZADA',
+      escriturado: true,
+      escrituracaoStatus: 'ESCRITURADO',
+      integridadeConferida: true,
+      integridadeStatus: 'OK',
+      ...docOver,
     } as never);
     const rows = itens.map((item) => ({
       id: randomUUID(),
@@ -202,6 +210,78 @@ suite('reconciliação de itens com PostgreSQL isolado', () => {
     expect(historico).toHaveLength(0);
   });
 
+  it('troca de posições preserva ids e decisões manuais sem colidir com o índice único', async () => {
+    const { id, rows } = await criarDocumento([
+      { numeroItem: 1, codigoProduto: 'A' },
+      { numeroItem: 2, codigoProduto: 'B' },
+    ]);
+    await db
+      .update(schema.documentosFiscaisItens)
+      .set({ cfopManual: true, destinacaoMercadoria: 'REVENDA' })
+      .where(eq(schema.documentosFiscaisItens.id, rows[0].id));
+    const resultado = await db.transaction((tx) =>
+      reconciliarItensDocumento(tx, {
+        documentoFiscalId: id,
+        clienteId,
+        itens: [
+          itemNovo({ numeroItem: 1, codigoProduto: 'B' }),
+          itemNovo({ numeroItem: 2, codigoProduto: 'A' }),
+        ],
+      }),
+    );
+    expect(resultado).toMatchObject({
+      movidos: 2,
+      inseridos: 0,
+      arquivados: 0,
+    });
+    const correntes = await itensDoDocumento(id);
+    const a = correntes.find((i) => i.codigoProduto === 'A')!;
+    const b = correntes.find((i) => i.codigoProduto === 'B')!;
+    expect(a).toMatchObject({
+      id: rows[0].id,
+      numeroItem: 2,
+      cfopManual: true,
+      destinacaoMercadoria: 'REVENDA',
+    });
+    expect(b).toMatchObject({ id: rows[1].id, numeroItem: 1 });
+  });
+
+  it('item com CIAP mantém o vínculo ao mudar de posição', async () => {
+    const { id, rows } = await criarDocumento([
+      { numeroItem: 1, codigoProduto: 'A' },
+      { numeroItem: 2, codigoProduto: 'B' },
+    ]);
+    await db.insert(schema.ciapAtivoPermanente).values({
+      clienteId,
+      documentoFiscalItemId: rows[0].id,
+      codigoBem: `M-${id.slice(0, 8)}`,
+      identificacaoBem: 'Bem',
+      dataEntrada: '2026-10-05',
+      valorIcmsTotal: '100',
+      saldoCredorRestante: '100',
+    } as never);
+    await db.transaction((tx) =>
+      reconciliarItensDocumento(tx, {
+        documentoFiscalId: id,
+        clienteId,
+        itens: [
+          itemNovo({ numeroItem: 1, codigoProduto: 'B' }),
+          itemNovo({ numeroItem: 2, codigoProduto: 'A' }),
+        ],
+      }),
+    );
+    const [bem] = await db
+      .select()
+      .from(schema.ciapAtivoPermanente)
+      .where(eq(schema.ciapAtivoPermanente.documentoFiscalItemId, rows[0].id));
+    expect(bem).toBeDefined();
+    const [item] = await db
+      .select()
+      .from(schema.documentosFiscaisItens)
+      .where(eq(schema.documentosFiscaisItens.id, rows[0].id));
+    expect(item.numeroItem).toBe(2);
+  });
+
   it('item vinculado ao CIAP não é removido: fica em revisão', async () => {
     const { id, rows } = await criarDocumento([
       { numeroItem: 1, codigoProduto: 'A' },
@@ -262,5 +342,88 @@ suite('reconciliação de itens com PostgreSQL isolado', () => {
         and(eq(schema.documentosFiscaisItensHistorico.documentoFiscalId, id)),
       );
     expect(historico).toHaveLength(0);
+  });
+
+  describe('reavaliação do documento depois da reconciliação', () => {
+    async function documento(id: string) {
+      const [d] = await db
+        .select()
+        .from(schema.documentosFiscais)
+        .where(eq(schema.documentosFiscais.id, id));
+      return d;
+    }
+
+    it('item removido do XML fecha a contagem e mantém o documento apto', async () => {
+      const { id } = await criarDocumento(
+        [
+          { numeroItem: 1, codigoProduto: 'A' },
+          { numeroItem: 2, codigoProduto: 'B' },
+        ],
+        { quantidadeItensDeclaradaXml: 1 },
+      );
+      await db.transaction(async (tx) => {
+        await reconciliarItensDocumento(tx, {
+          documentoFiscalId: id,
+          clienteId,
+          itens: [itemNovo({ numeroItem: 1, codigoProduto: 'A' })],
+        });
+        const r = await reavaliarDocumentoPosReconciliacao(tx, id);
+        expect(r).toMatchObject({
+          itensPersistidos: 1,
+          divergenciaDeItens: false,
+        });
+      });
+      expect(await documento(id)).toMatchObject({
+        integridadeStatus: 'OK',
+        escrituracaoStatus: 'ESCRITURADO',
+      });
+    });
+
+    it('item fantasma mantido por CIAP diverge da quantidade declarada e bloqueia a aptidão', async () => {
+      const { id, rows } = await criarDocumento(
+        [
+          { numeroItem: 1, codigoProduto: 'A' },
+          { numeroItem: 2, codigoProduto: 'B' },
+        ],
+        { quantidadeItensDeclaradaXml: 1 },
+      );
+      await db.insert(schema.ciapAtivoPermanente).values({
+        clienteId,
+        documentoFiscalItemId: rows[1].id,
+        codigoBem: `R-${id.slice(0, 8)}`,
+        identificacaoBem: 'Bem',
+        dataEntrada: '2026-10-05',
+        valorIcmsTotal: '100',
+        saldoCredorRestante: '100',
+      } as never);
+      await db.transaction(async (tx) => {
+        await reconciliarItensDocumento(tx, {
+          documentoFiscalId: id,
+          clienteId,
+          itens: [itemNovo({ numeroItem: 1, codigoProduto: 'A' })],
+        });
+        await reavaliarDocumentoPosReconciliacao(tx, id);
+      });
+      const d = await documento(id);
+      expect(d).toMatchObject({
+        integridadeStatus: 'DIVERGENTE',
+        escrituracaoStatus: 'PENDENTE_REVISAO',
+      });
+      expect(JSON.stringify(d.integridadeDetalhes)).toContain(
+        'ITENS_PERSISTIDOS_DIVERGENTES',
+      );
+    });
+
+    it('manifestação bloqueante prevalece sobre itens resolvidos', async () => {
+      const { id } = await criarDocumento(
+        [{ numeroItem: 1, codigoProduto: 'A' }],
+        { manifestacaoStatus: 'NAO_REALIZADA', quantidadeItensDeclaradaXml: 1 },
+      );
+      await db.transaction((tx) => reavaliarDocumentoPosReconciliacao(tx, id));
+      expect(await documento(id)).toMatchObject({
+        escriturado: false,
+        escrituracaoStatus: 'NAO_ESCRITURAVEL',
+      });
+    });
   });
 });

@@ -34,6 +34,7 @@ import {
   adquirirLockDocumento,
   resolverEscopoFechamentoDocumento,
 } from './fiscal-lock-protocol';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 import type { RegimeTributario } from '../../clientes/clientes.types';
 import {
@@ -1130,6 +1131,10 @@ export class ImportacaoXmlFiscalService {
               clienteId: target.id,
               itens: escrituracao.itens,
             });
+            // A aptidão calculada antes da reconciliação vem dos itens recém
+            // resolvidos; a final depende dos itens que de fato permaneceram.
+            if (documento.tipoDocumento === 'NFE')
+              await reavaliarDocumentoPosReconciliacao(tx, documentoFiscalId);
             if (ctePreparada) {
               const ctePersistida =
                 await this.fiscalCteService.persistirEscrituracao(tx, {

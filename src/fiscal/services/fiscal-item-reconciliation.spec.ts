@@ -141,6 +141,64 @@ describe('planejarReconciliacao (F01)', () => {
     expect(plano.ausentes[0].id).toBe('item-1');
   });
 
+  it('reordenação do mesmo produto vira movimentação com posições temporárias livres', () => {
+    const plano = planejarReconciliacao(
+      [
+        { numeroItem: 1, codigoProduto: 'PROD-B', cfop: '5102' },
+        { numeroItem: 2, codigoProduto: 'PROD-A', cfop: '5102' },
+      ],
+      [
+        {
+          id: 'item-1',
+          numeroItem: 1,
+          codigoProduto: 'PROD-A',
+          cfopManual: true,
+        },
+        {
+          id: 'item-2',
+          numeroItem: 2,
+          codigoProduto: 'PROD-B',
+          cfopManual: false,
+        },
+      ],
+    );
+    expect(plano.inserir).toHaveLength(0);
+    expect(plano.ausentes).toHaveLength(0);
+    expect(plano.arquivar).toHaveLength(0);
+    expect(plano.atualizar.map((a) => a.existente.id).sort()).toEqual([
+      'item-1',
+      'item-2',
+    ]);
+    expect(plano.movidos).toHaveLength(2);
+    const temporarios = plano.movidos.map((m) => m.temporario);
+    expect(new Set(temporarios).size).toBe(2);
+    expect(temporarios.every((n) => n > 2)).toBe(true);
+  });
+  it('produto repetido no documento não é movido por ser ambíguo', () => {
+    const plano = planejarReconciliacao(
+      [
+        { numeroItem: 2, codigoProduto: 'PROD-A', cfop: '5102' },
+        { numeroItem: 3, codigoProduto: 'PROD-A', cfop: '5102' },
+      ],
+      [
+        {
+          id: 'item-1',
+          numeroItem: 1,
+          codigoProduto: 'PROD-A',
+          cfopManual: false,
+        },
+        {
+          id: 'item-2',
+          numeroItem: 5,
+          codigoProduto: 'PROD-A',
+          cfopManual: false,
+        },
+      ],
+    );
+    expect(plano.movidos).toHaveLength(0);
+    expect(plano.inserir).toHaveLength(2);
+    expect(plano.ausentes).toHaveLength(2);
+  });
   it('reimportação idêntica não marca nada como ausente', () => {
     const plano = planejarReconciliacao(
       [

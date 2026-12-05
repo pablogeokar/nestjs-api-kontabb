@@ -66,6 +66,8 @@ const CAMPOS_DECISAO_MANUAL = [
 
 // Colunas que nunca vêm do XML reimportado e representam decisão/identidade;
 // removidas do patch de atualização em qualquer caso.
+// Limite do CHECK `chk_item_numero` (1..990) em documentos_fiscais_itens.
+const MAX_NUMERO_ITEM = 990;
 const CAMPOS_PROTEGIDOS = new Set<string>([
   'id',
   'documentoFiscalId',
@@ -95,6 +97,7 @@ interface ExistingItem {
 export interface ReconciliacaoResultado {
   atualizados: number;
   inseridos: number;
+  movidos: number;
   ausentes: number;
   arquivados: number;
   /** Itens ausentes mantidos por vínculo de CIAP, marcados para revisão. */
@@ -174,6 +177,12 @@ export function planejarReconciliacao<T extends ItemInsert>(
   inserir: T[];
   ausentes: ExistingItem[];
   arquivar: Array<{ existente: ExistingItem; motivo: MotivoArquivamentoItem }>;
+  /**
+   * Itens que mudaram de posição mantendo o produto. Também constam em
+   * `atualizar`; `temporario` é a posição livre usada na fase intermediária
+   * para que trocas de posição não colidam com `uidx_item_doc_num`.
+   */
+  movidos: Array<{ existente: ExistingItem; temporario: number }>;
 } {
   const existentesPorChave = new Map<string, ExistingItem>();
   for (const e of existentes) {
@@ -202,10 +211,59 @@ export function planejarReconciliacao<T extends ItemInsert>(
     }
   }
 
-  const ausentes = existentes.filter((e) => {
+  let ausentes = existentes.filter((e) => {
     const chave = chaveIdentidadeItem(e);
     return chave === null || !chavesNovas.has(chave);
   });
+  // Segunda passada: o mesmo produto em outra posição é reordenação, não
+  // item novo + item removido. Só quando o par é inequívoco (um item sobrando
+  // de cada lado para o código) e há posições livres para a troca em duas fases.
+  const movidos: Array<{ existente: ExistingItem; temporario: number }> = [];
+  const candidatos: Array<{ existente: ExistingItem; item: T }> = [];
+  const existentesPorProduto = new Map<string, ExistingItem[]>();
+  for (const e of ausentes)
+    existentesPorProduto.set(e.codigoProduto, [
+      ...(existentesPorProduto.get(e.codigoProduto) ?? []),
+      e,
+    ]);
+  const novosPorProduto = new Map<string, T[]>();
+  for (const item of inserir)
+    if (item.codigoProduto && typeof item.numeroItem === 'number')
+      novosPorProduto.set(item.codigoProduto, [
+        ...(novosPorProduto.get(item.codigoProduto) ?? []),
+        item,
+      ]);
+  for (const [produto, antigos] of existentesPorProduto) {
+    const novosDoProduto = novosPorProduto.get(produto) ?? [];
+    if (antigos.length === 1 && novosDoProduto.length === 1)
+      candidatos.push({ existente: antigos[0], item: novosDoProduto[0] });
+  }
+  if (candidatos.length > 0) {
+    const usadas = new Set<number>([
+      ...existentes.map((e) => e.numeroItem),
+      ...novos
+        .map((item) => item.numeroItem)
+        .filter((n): n is number => typeof n === 'number'),
+    ]);
+    const livres: number[] = [];
+    for (
+      let n = 1;
+      n <= MAX_NUMERO_ITEM && livres.length < candidatos.length;
+      n++
+    )
+      if (!usadas.has(n)) livres.push(n);
+    if (livres.length >= candidatos.length) {
+      for (const [indice, { existente, item }] of candidatos.entries()) {
+        atualizar.push({ existente, item });
+        movidos.push({ existente, temporario: livres[indice] });
+      }
+      const movidosIds = new Set(candidatos.map((c) => c.existente.id));
+      const itensMovidos = new Set<T>(candidatos.map((c) => c.item));
+      ausentes = ausentes.filter((e) => !movidosIds.has(e.id));
+      for (let i = inserir.length - 1; i >= 0; i--)
+        if (itensMovidos.has(inserir[i])) inserir.splice(i, 1);
+    }
+  }
 
   const posicoesNovas = new Set(
     inserir
@@ -218,7 +276,7 @@ export function planejarReconciliacao<T extends ItemInsert>(
       ? ('POSICAO_REUSADA' as const)
       : ('AUSENTE_NO_XML' as const),
   }));
-  return { atualizar, inserir, ausentes, arquivar };
+  return { atualizar, inserir, ausentes, arquivar, movidos };
 }
 
 /**
@@ -249,10 +307,8 @@ export async function reconciliarItensDocumento<T extends ItemInsert>(
       eq(documentosFiscaisItens.documentoFiscalId, params.documentoFiscalId),
     );
 
-  const { atualizar, inserir, ausentes, arquivar } = planejarReconciliacao(
-    params.itens,
-    existentes,
-  );
+  const { atualizar, inserir, ausentes, arquivar, movidos } =
+    planejarReconciliacao(params.itens, existentes);
 
   const arquivamento = await arquivador(tx, {
     documentoFiscalId: params.documentoFiscalId,
@@ -289,6 +345,13 @@ export async function reconciliarItensDocumento<T extends ItemInsert>(
       })
       .where(eq(documentosFiscais.id, params.documentoFiscalId));
   }
+  // Fase 1 da movimentação: libera as posições de origem. Nenhum item mantido
+  // ocupa uma posição temporária, e as posições finais só são gravadas na fase 2.
+  for (const { existente, temporario } of movidos)
+    await tx
+      .update(documentosFiscaisItens)
+      .set({ numeroItem: temporario })
+      .where(eq(documentosFiscaisItens.id, existente.id));
   for (const { existente, item } of atualizar) {
     const patch = montarPatchAtualizacao(item, existente);
     patch.atualizadoEm = new Date();
@@ -333,6 +396,7 @@ export async function reconciliarItensDocumento<T extends ItemInsert>(
   return {
     atualizados: atualizar.length,
     inseridos: inserir.length,
+    movidos: movidos.length,
     ausentes: ausentes.length,
     arquivados: arquivamento.arquivados,
     bloqueadosCiap: arquivamento.bloqueadosCiap.length,
