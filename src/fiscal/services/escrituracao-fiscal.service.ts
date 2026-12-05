@@ -85,6 +85,33 @@ export const XML_PARSE_BATCH_SIZE = 8;
  * divididos por período até existir execução assíncrona persistida.
  */
 export const LIMITE_DOCUMENTOS_PREVIA = 400;
+/** Prazo de cada leitura de XML no storage durante o reprocessamento. */
+const PRAZO_LEITURA_XML_MS = 10_000;
+
+export function comPrazo<T>(promessa: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const prazo = new Promise<never>((_, rejeitar) => {
+    timer = setTimeout(
+      () => rejeitar(new Error('Prazo de leitura do XML esgotado.')),
+      ms,
+    );
+  });
+  return Promise.race([promessa, prazo]).finally(() => clearTimeout(timer));
+}
+
+function formatarDia(data: Date) {
+  return data.toISOString().slice(0, 10).split('-').reverse().join('/');
+}
+
+/** Descreve o período recebido, para que o usuário confira o que foi filtrado. */
+function descreverRecorte(filtro: FiltroReprocessamento) {
+  if (filtro.documentoId) return 'do documento selecionado';
+  if (filtro.dataInicio && filtro.dataFim)
+    return `de ${formatarDia(filtro.dataInicio)} a ${formatarDia(filtro.dataFim)}`;
+  if (filtro.dataInicio) return `a partir de ${formatarDia(filtro.dataInicio)}`;
+  if (filtro.dataFim) return `até ${formatarDia(filtro.dataFim)}`;
+  return 'sem período (todas as datas)';
+}
 type PlanoComDados = Extract<
   Awaited<ReturnType<EscrituracaoFiscalService['montarPlano']>>,
   { vazio: false }
@@ -196,7 +223,7 @@ export class EscrituracaoFiscalService {
       .where(and(...conditions));
     if (limiteDocumentos !== undefined && documentos.length > limiteDocumentos)
       throw new UnprocessableEntityException(
-        `O recorte tem ${documentos.length} documentos e o máximo por prévia é ${limiteDocumentos}. Escolha um período menor, por exemplo um mês.`,
+        `O recorte ${descreverRecorte(input)} tem ${documentos.length} documentos e o máximo por prévia é ${limiteDocumentos}. Escolha um período menor, por exemplo um mês.`,
       );
 
     if (documentos.length === 0) {
@@ -794,8 +821,10 @@ export class EscrituracaoFiscalService {
   private async lerXml(
     documento: DocumentoReprocessado,
   ): Promise<LeituraXmlArmazenado> {
+    // Um storage lento ou um bucket sem o objeto não pode prender a prévia
+    // inteira: cada leitura tem prazo e, vencido, conta como indisponível.
     const leitura = await lerXmlArmazenado(documento, (key) =>
-      this.storage.download(key),
+      comPrazo(this.storage.download(key), PRAZO_LEITURA_XML_MS),
     );
     // CT-e só aceita XML de CT-e; qualquer outro documento é conteúdo inválido.
     if (

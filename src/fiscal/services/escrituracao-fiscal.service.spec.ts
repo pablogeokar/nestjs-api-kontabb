@@ -4,6 +4,7 @@ import {
   documentosFiscaisItens,
 } from '../../database/schema';
 import {
+  comPrazo,
   EscrituracaoFiscalService,
   XML_PARSE_BATCH_SIZE,
 } from './escrituracao-fiscal.service';
@@ -916,3 +917,19 @@ function reprocessFixture(
     updates,
   };
 }
+
+describe('comPrazo (leitura de XML no reprocessamento)', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('leitura que não responde vira erro no prazo, e o lote segue como XML indisponível', async () => {
+    jest.useFakeTimers();
+    const nunca = new Promise<Buffer>(() => undefined);
+    const leitura = comPrazo(nunca, 10_000);
+    jest.advanceTimersByTime(10_000);
+    await expect(leitura).rejects.toThrow('Prazo de leitura do XML esgotado.');
+  });
+
+  it('leitura dentro do prazo devolve o conteúdo', async () => {
+    await expect(comPrazo(Promise.resolve('ok'), 10_000)).resolves.toBe('ok');
+  });
+});

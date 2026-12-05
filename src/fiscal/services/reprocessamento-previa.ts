@@ -257,9 +257,11 @@ export function resumirPlano(
       contagens.documentos_com_identidade_divergente += 1;
     const aptidaoMuda =
       aptidao.escrituracaoStatus !== preparado.documento.escrituracaoStatus;
-    if (itensAlterados.length > 0 || aptidaoMuda || estado !== 'LIDO') {
-      if (itensAlterados.length > 0 || aptidaoMuda)
-        contagens.documentos_alterados += 1;
+    // Só documentos que mudam entram na lista. XML indisponível sem mudança
+    // aparece apenas na contagem: num bucket sem os arquivos, listar todos
+    // esconderia as mudanças reais.
+    if (itensAlterados.length > 0 || aptidaoMuda) {
+      contagens.documentos_alterados += 1;
       documentosMudados.push({
         ordem: preparado.documento.chaveAcesso,
         linha: {

@@ -504,8 +504,15 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
       const servico = criarReprocessador(download);
       servico.limiteDocumentosPrevia = 1;
       await expect(servico.previa({ clienteId })).rejects.toThrow(
-        'máximo por prévia é 1',
+        'sem período (todas as datas)',
       );
+      await expect(
+        servico.previa({
+          clienteId,
+          dataInicio: new Date('2026-10-01'),
+          dataFim: new Date('2026-10-31T23:59:59.999Z'),
+        }),
+      ).rejects.toThrow('de 01/10/2026 a 31/10/2026');
       await expect(
         servico.reprocessar({
           clienteId,
@@ -520,6 +527,40 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
       await expect(
         servico.reprocessar({ clienteId, documentoId: docs[1].id }),
       ).resolves.toMatchObject({ documentosProcessados: 1 });
+    });
+
+    it('o período filtra a data de emissão: fora dele não há documentos analisados', async () => {
+      await criarDocumento();
+      const servico = criarReprocessador(xmlIndisponivel);
+      const fora = await servico.previa({
+        clienteId,
+        dataInicio: new Date('2026-09-01'),
+        dataFim: new Date('2026-09-30T23:59:59.999Z'),
+      });
+      expect(fora.contagens.documentos_analisados).toBe(0);
+      const dentro = await servico.previa({
+        clienteId,
+        dataInicio: new Date('2026-10-01'),
+        dataFim: new Date('2026-10-31T23:59:59.999Z'),
+      });
+      expect(dentro.contagens.documentos_analisados).toBeGreaterThan(0);
+    });
+
+    it('XML ausente sem mudança fica só na contagem, fora da lista', async () => {
+      const doc = await criarDocumento();
+      // Primeiro aplica, para que não haja mais mudança no item.
+      await criarReprocessador(xmlIndisponivel).reprocessar({
+        clienteId,
+        documentoId: doc.id,
+      });
+      const servico = criarReprocessador(xmlIndisponivel);
+      const previa = await servico.previa({ clienteId, documentoId: doc.id });
+      expect(previa.contagens).toMatchObject({
+        documentos_com_xml_indisponivel: 1,
+        itens_alterados: 0,
+        documentos_alterados: 0,
+      });
+      expect(previa.documentos.total).toBe(0);
     });
 
     it('a paginação por documento é estável e informa o total', async () => {
