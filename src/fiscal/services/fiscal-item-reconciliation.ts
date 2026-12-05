@@ -1,6 +1,9 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { DatabaseService } from '../../database/database.service';
-import { documentosFiscaisItens } from '../../database/schema';
+import {
+  documentosFiscais,
+  documentosFiscaisItens,
+} from '../../database/schema';
 
 type DatabaseExecutor =
   | DatabaseService['db']
@@ -31,9 +34,10 @@ type DatabaseExecutor =
  * Colunas NUNCA sobrescritas (decisão humana / identidade):
  *  - id, criadoEm (identidade e origem)
  *  - cfopManual, destinacaoMercadoria, destinacaoOrigem (override humano)
- *  - quando cfopManual é true: cfop, cfopOrigemResolucao, cfopMotivoResolucao,
+ *  - quando cfopManual é true: cfop, cfopOrigemResolucao,
  *    destinacaoInferida, destinacaoConfianca, destinacaoJustificativa,
  *    cstIcms, csosnIcms, cstPis, cstCofins (a decisão manual prevalece).
+ *  - o motivo da decisão manual só é atualizado quando o sentido exige revisão.
  */
 
 // Colunas que representam a decisão humana derivada de uma classificação/CFOP
@@ -65,13 +69,18 @@ const CAMPOS_PROTEGIDOS = new Set<string>([
 
 // Aceita qualquer objeto de item de escrituração (o shape concreto varia entre
 // os canais). Só exige a identidade estável `numeroItem` + `codigoProduto`.
-type ItemInsert = { numeroItem?: number; codigoProduto?: string };
+type ItemInsert = {
+  numeroItem?: number;
+  codigoProduto?: string;
+  tipoOperacaoEscriturada?: string;
+};
 
 interface ExistingItem {
   id: string;
   numeroItem: number;
   codigoProduto: string;
   cfopManual: boolean;
+  cfop?: string;
 }
 
 export interface ReconciliacaoResultado {
@@ -101,7 +110,7 @@ export function chaveIdentidadeItem(item: {
  */
 export function montarPatchAtualizacao(
   item: ItemInsert,
-  existente: Pick<ExistingItem, 'cfopManual'>,
+  existente: Pick<ExistingItem, 'cfopManual' | 'cfop'>,
 ): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   for (const [chave, valor] of Object.entries(
@@ -116,7 +125,26 @@ export function montarPatchAtualizacao(
     }
     patch[chave] = valor;
   }
+  if (mantemCfopManualNaSaida(item, existente)) {
+    const incompativel = !/^[567]/.test(existente.cfop ?? '');
+    patch.cfopRevisaoNecessaria = incompativel;
+    if (incompativel) {
+      patch.cfopMotivoResolucao =
+        'O CFOP manual precisa ser revisto porque a operação é uma saída para a empresa.';
+    }
+  }
   return patch;
+}
+
+function mantemCfopManualNaSaida(
+  item: ItemInsert,
+  existente: Pick<ExistingItem, 'cfopManual' | 'cfop'>,
+) {
+  return (
+    existente.cfopManual &&
+    item.tipoOperacaoEscriturada === 'SAIDA' &&
+    Boolean(existente.cfop)
+  );
 }
 
 /**
@@ -189,6 +217,7 @@ export async function reconciliarItensDocumento<T extends ItemInsert>(
       numeroItem: documentosFiscaisItens.numeroItem,
       codigoProduto: documentosFiscaisItens.codigoProduto,
       cfopManual: documentosFiscaisItens.cfopManual,
+      cfop: documentosFiscaisItens.cfop,
     })
     .from(documentosFiscaisItens)
     .where(
@@ -216,6 +245,29 @@ export async function reconciliarItensDocumento<T extends ItemInsert>(
       clienteId: params.clienteId,
     })) as (typeof documentosFiscaisItens.$inferInsert)[];
     await tx.insert(documentosFiscaisItens).values(lote);
+  }
+
+  if (
+    atualizar.some(({ existente, item }) =>
+      mantemCfopManualNaSaida(item, existente),
+    )
+  ) {
+    await tx
+      .update(documentosFiscais)
+      .set({
+        escrituracaoStatus: sql`CASE
+        WHEN ${documentosFiscais.integridadeStatus} <> 'OK' OR EXISTS (
+          SELECT 1 FROM ${documentosFiscaisItens}
+          WHERE ${documentosFiscaisItens.documentoFiscalId} = ${documentosFiscais.id}
+            AND ${documentosFiscaisItens.cfopRevisaoNecessaria}
+        ) THEN 'PENDENTE_REVISAO' ELSE 'ESCRITURADO' END`,
+      })
+      .where(
+        and(
+          eq(documentosFiscais.id, params.documentoFiscalId),
+          eq(documentosFiscais.escriturado, true),
+        ),
+      );
   }
 
   // Itens ausentes NUNCA são deletados nesta fase (F01): mantê-los preserva as

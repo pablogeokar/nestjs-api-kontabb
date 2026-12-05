@@ -4,6 +4,10 @@ import { DatabaseService } from '../../database/database.service';
 import { cfopEquivalencias, cfops, regrasFiscais } from '../../database/schema';
 import type { AbrangenciaCfop, TipoOperacaoEscriturada } from './cfop.service';
 import { cfopVedaCreditoIcms } from './decisao-credito';
+import {
+  convertDirection,
+  ehVendaStComRetencaoAnterior,
+} from './documento-fiscal-operacao';
 
 import {
   ClassificacaoDestinacaoService,
@@ -166,7 +170,7 @@ export class FiscalRuleEngineService {
       compraClassificavel(cfopXml)
     ) {
       // Equivalência específica do cliente é uma decisão explícita. Equivalências
-      // globais legadas não devem anular a nova evidência de destinação.
+      // globais legadas não devem anular a evidência de destinação.
       const equivalencias = await this.database.db
         .select()
         .from(cfopEquivalencias)
@@ -240,6 +244,12 @@ export class FiscalRuleEngineService {
           classificacao,
         };
       }
+      const equivalenciaSt = await this.resolverRevendaStPorEquivalencia(
+        input,
+        cfopXml,
+        classificacao,
+      );
+      if (equivalenciaSt) return equivalenciaSt;
       return {
         ...pendente(cfopXml, classificacao.justificativa),
         classificacao,
@@ -260,8 +270,12 @@ export class FiscalRuleEngineService {
       );
     }
 
-    // 5. Algoritmo de troca de direção quando o destino existir no catálogo.
-    const convertido = convertDirection(cfopXml, input.tipoOperacaoEscriturada);
+    // A natureza da saída do cliente depende da operação original. Um CFOP
+    // de entrada de terceiros não permite espelhar os três últimos dígitos.
+    const convertido =
+      input.tipoOperacaoEscriturada === 'SAIDA'
+        ? cfopXml
+        : convertDirection(cfopXml, input.tipoOperacaoEscriturada);
     if (convertido !== cfopXml && (await this.isCfopAtivo(convertido))) {
       const row = await this.getCfop(convertido);
       return this.buildFromCatalog(
@@ -438,6 +452,56 @@ export class FiscalRuleEngineService {
     );
   }
 
+  private async resolverRevendaStPorEquivalencia(
+    input: RuleEvaluationInput,
+    cfopXml: string,
+    classificacao: DestinacaoInferida,
+  ): Promise<RuleEvaluationResult | null> {
+    // A equivalência cadastrada precisa concordar com o perfil de revenda
+    // sem conflito e com a situação tributária do item no XML.
+    if (
+      !ehVendaStComRetencaoAnterior(cfopXml) ||
+      classificacao.origem !== 'NCM_PERFIL' ||
+      classificacao.destinacao !== 'REVENDA' ||
+      classificacao.confianca < 0.65 ||
+      (normalizeCst(input.cstIcmsXml).slice(-2) !== '60' &&
+        normalizeCst(input.csosnXml) !== '500')
+    )
+      return null;
+
+    const alvo = destinacaoParaCfop(
+      'REVENDA',
+      abrangenciaFromCodigo(cfopXml),
+      true,
+    );
+    if (!alvo) return null;
+    const [equivalencia] = await this.database.db
+      .select({ id: cfopEquivalencias.id })
+      .from(cfopEquivalencias)
+      .where(
+        and(
+          isNull(cfopEquivalencias.clienteId),
+          eq(cfopEquivalencias.ativo, true),
+          eq(cfopEquivalencias.tipoOperacao, 'SAIDA_PARA_ENTRADA'),
+          eq(cfopEquivalencias.cfopOrigem, cfopXml),
+          eq(cfopEquivalencias.cfopDestino, alvo),
+        ),
+      )
+      .limit(1);
+    if (!equivalencia) return null;
+    const destino = await this.getCfop(alvo);
+    if (!destino?.ativo) return null;
+    return {
+      ...this.buildFromCatalog(
+        alvo,
+        destino,
+        'EQUIVALENCIA',
+        `Equivalência global ${cfopXml} → ${alvo} aplicada para revenda com ICMS-ST retido.`,
+      ),
+      classificacao,
+    };
+  }
+
   private buildFromCatalog(
     codigo: string,
     row: CfopRow | null,
@@ -544,18 +608,6 @@ function abrangenciaFromCodigo(codigo: string): AbrangenciaCfop {
   return 'EXTERIOR';
 }
 
-function convertDirection(
-  cfop: string,
-  tipoOperacao: TipoOperacaoEscriturada,
-): string {
-  const mappings =
-    tipoOperacao === 'ENTRADA'
-      ? { '5': '1', '6': '2', '7': '3' }
-      : { '1': '5', '2': '6', '3': '7' };
-  const prefix = mappings[cfop[0] as keyof typeof mappings];
-  return prefix ? `${prefix}${cfop.slice(1)}` : cfop;
-}
-
 function fallbackCfop(
   sourcePrefix: string,
   tipoOperacao: TipoOperacaoEscriturada,
@@ -571,12 +623,16 @@ function fallbackCfop(
 }
 
 export function compraClassificavel(cfop: string): boolean {
-  return /^[123567](101|102|401|403|405|406|407|551|556)$/.test(cfop);
+  return (
+    ehVendaStComRetencaoAnterior(cfop) ||
+    /^[123567](101|102|401|403|405|406|407|551|556)$/.test(cfop)
+  );
 }
 function temSt(input: RuleEvaluationInput): boolean {
   return (
     ['10', '30', '60', '70'].includes((input.cstIcmsXml ?? '').slice(-2)) ||
     ['201', '202', '203', '500'].includes(input.csosnXml ?? '') ||
+    ehVendaStComRetencaoAnterior(input.cfopXml) ||
     /^[1256](401|403|405|406|407)$/.test(input.cfopXml)
   );
 }

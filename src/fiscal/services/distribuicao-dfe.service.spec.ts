@@ -480,20 +480,24 @@ describe('DistribuicaoDfeService', () => {
     const limit = jest.fn().mockReturnValue({ offset });
     const orderBy = jest.fn().mockReturnValue({ limit });
     const rowsWhere = jest.fn().mockReturnValue({ orderBy });
+    let cfopsEscriturados: SQL | undefined;
     let selectCall = 0;
-    const select = jest.fn().mockImplementation(() => {
-      selectCall += 1;
-      return {
-        from: jest.fn().mockReturnValue({
-          where:
-            selectCall === 1
-              ? countWhere
-              : selectCall === 2
-                ? segmentsWhere
-                : rowsWhere,
-        }),
-      };
-    });
+    const select = jest
+      .fn()
+      .mockImplementation((selection: Record<string, SQL>) => {
+        cfopsEscriturados ??= selection.cfopsEscriturados;
+        selectCall += 1;
+        return {
+          from: jest.fn().mockReturnValue({
+            where:
+              selectCall === 1
+                ? countWhere
+                : selectCall === 2
+                  ? segmentsWhere
+                  : rowsWhere,
+          }),
+        };
+      });
     const service = new DistribuicaoDfeService(
       { db: { select } } as never,
       {} as never,
@@ -516,6 +520,12 @@ describe('DistribuicaoDfeService', () => {
     });
 
     const dialect = new PgDialect();
+    expect(cfopsEscriturados).toBeDefined();
+    const cfopQuery = dialect.sqlToQuery(cfopsEscriturados!).sql;
+    expect(cfopQuery).toContain(
+      'array_agg(DISTINCT item_cfop.cfop ORDER BY item_cfop.cfop)',
+    );
+    expect(cfopQuery).not.toContain('SUBSTRING');
     for (const whereMock of [countWhere, rowsWhere]) {
       const calls = whereMock.mock.calls as Array<[SQL | undefined]>;
       const condition = calls[0]?.[0];

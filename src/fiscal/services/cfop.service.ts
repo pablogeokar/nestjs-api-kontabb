@@ -16,21 +16,54 @@ import {
   desc,
   eq,
   ilike,
+  inArray,
   isNull,
   or,
   type SQL,
 } from 'drizzle-orm';
 import type { PaginationParams } from '../../common/types';
 import { DatabaseService } from '../../database/database.service';
-import { cfopEquivalencias, cfops, clientes } from '../../database/schema';
+import {
+  cfopEquivalencias,
+  cfops,
+  clientes,
+  documentosFiscais,
+  documentosFiscaisItens,
+} from '../../database/schema';
 import {
   FiscalRuleEngineService,
   type DestinacaoMercadoria,
 } from './fiscal-rule-engine.service';
+import {
+  convertDirection,
+  ehCfopDevolucaoVenda,
+  ehVendaStComRetencaoAnterior,
+} from './documento-fiscal-operacao';
 
 export type TipoOperacaoEscriturada = 'ENTRADA' | 'SAIDA';
 export type TipoEquivalencia = 'SAIDA_PARA_ENTRADA' | 'ENTRADA_PARA_SAIDA';
 export type AbrangenciaCfop = 'ESTADUAL' | 'INTERESTADUAL' | 'EXTERIOR';
+
+interface CompraReferenciada {
+  cfop: string | null;
+  destinacaoSugerida: string | null;
+}
+
+type ReferenciasDocumento =
+  typeof documentosFiscais.$inferSelect.documentosReferenciados;
+
+const CFOP_DEVOLUCAO_POR_COMPRA: Readonly<Record<string, string>> = {
+  '101': '201',
+  '102': '202',
+  '126': '210',
+  '128': '210',
+  '401': '410',
+  '403': '411',
+  '406': '412',
+  '407': '413',
+  '551': '553',
+  '556': '556',
+};
 
 export interface CfopResolvido {
   classificacao?: DestinacaoInferida;
@@ -49,7 +82,10 @@ export interface CfopResolvido {
     | 'REGRA_CLIENTE'
     | 'REGRA_GLOBAL'
     | 'DESTINACAO_NCM';
-  motivoRevisao?: 'CFOP_NAO_CADASTRADO' | 'CFOP_DESTINO_NAO_CADASTRADO';
+  motivoRevisao?:
+    | 'CFOP_NAO_CADASTRADO'
+    | 'CFOP_DESTINO_NAO_CADASTRADO'
+    | 'CFOP_SAIDA_PENDENTE';
   cfopSugerido?: string;
   // Efeitos tributários resolvidos pelo motor de regras (opcionais para
   // compatibilidade com chamadas legadas que só resolvem o código).
@@ -69,7 +105,7 @@ export interface CfopItemRevisao {
   descricao: string | null;
   cfopXml: string;
   cfopAplicado: string;
-  cfopSugerido: string;
+  cfopSugerido: string | null;
   motivo: NonNullable<CfopResolvido['motivoRevisao']>;
 }
 
@@ -103,11 +139,17 @@ export class CfopService {
     clienteCnpjCpf: string,
     emitenteCnpjCpf: string,
     tpNfXml: string,
+    destinatarioCnpjCpf?: string,
   ): TipoOperacaoEscriturada {
     const cliente = normalizeTaxId(clienteCnpjCpf);
     const emitente = normalizeTaxId(emitenteCnpjCpf);
-    if (!cliente || !emitente || emitente !== cliente) return 'ENTRADA';
-    return tpNfXml === '0' ? 'ENTRADA' : 'SAIDA';
+    if (cliente && emitente === cliente) {
+      return tpNfXml === '0' ? 'ENTRADA' : 'SAIDA';
+    }
+    const destinatario = normalizeTaxId(destinatarioCnpjCpf ?? '');
+    return cliente && emitente && destinatario === cliente && tpNfXml === '0'
+      ? 'SAIDA'
+      : 'ENTRADA';
   }
 
   async prepararItensEscrituracao<
@@ -126,15 +168,22 @@ export class CfopService {
     clienteId: string;
     clienteCnpjCpf: string;
     emitenteCnpjCpf: string;
+    destinatarioCnpjCpf?: string;
     emitenteUf?: string | null;
     tpNfXml: string;
+    documentosReferenciados?: ReferenciasDocumento;
     itens: T[];
   }) {
     const tipoOperacaoEscriturada = this.determinarTipoOperacaoEscriturada(
       params.clienteCnpjCpf,
       params.emitenteCnpjCpf,
       params.tpNfXml,
+      params.destinatarioCnpjCpf,
     );
+    const compras =
+      tipoOperacaoEscriturada === 'SAIDA' && params.tpNfXml === '0'
+        ? await this.carregarCompraReferenciada(params)
+        : null;
     const perfilCache: PerfilClassificacaoCache = new Map();
     const revisoes: CfopItemRevisao[] = [];
     const resolvidos = new Map<string, CfopResolvido>();
@@ -170,20 +219,17 @@ export class CfopService {
           emitenteUf: params.emitenteUf,
           cstIcmsXml: item.cstIcms,
           csosnXml: item.csosnIcms,
+          compraReferenciada: compras?.get(item.codigoProduto ?? ''),
         });
         resolvidos.set(cacheKey, resolvido);
       }
-      if (
-        resolvido.revisaoNecessaria &&
-        resolvido.motivoRevisao &&
-        resolvido.cfopSugerido
-      ) {
+      if (resolvido.revisaoNecessaria && resolvido.motivoRevisao) {
         revisoes.push({
           numeroItem: item.numeroItem ?? index + 1,
           descricao: item.descricao ?? null,
           cfopXml: item.cfop,
           cfopAplicado: resolvido.cfop,
-          cfopSugerido: resolvido.cfopSugerido,
+          cfopSugerido: resolvido.cfopSugerido ?? null,
           motivo: resolvido.motivoRevisao,
         });
       }
@@ -224,6 +270,85 @@ export class CfopService {
     };
   }
 
+  async carregarCompraReferenciada(params: {
+    clienteId: string;
+    clienteCnpjCpf: string;
+    emitenteCnpjCpf: string;
+    documentosReferenciados?: ReferenciasDocumento;
+    itensRecalculados?: ReadonlyMap<string, CfopResolvido>;
+  }) {
+    const chaves = [
+      ...new Set(
+        params.documentosReferenciados?.flatMap(({ tipo, chaveAcesso }) =>
+          tipo === 'NFE' && chaveAcesso ? [chaveAcesso] : [],
+        ),
+      ),
+    ];
+    if (chaves.length === 0) return null;
+    const itens = await this.database.db
+      .select({
+        id: documentosFiscaisItens.id,
+        chaveAcesso: documentosFiscais.chaveAcesso,
+        codigoProduto: documentosFiscaisItens.codigoProduto,
+        cfop: documentosFiscaisItens.cfop,
+        revisao: documentosFiscaisItens.cfopRevisaoNecessaria,
+        destinacaoInferida: documentosFiscaisItens.destinacaoInferida,
+      })
+      .from(documentosFiscais)
+      .innerJoin(
+        documentosFiscaisItens,
+        and(
+          eq(documentosFiscaisItens.documentoFiscalId, documentosFiscais.id),
+          eq(documentosFiscaisItens.clienteId, params.clienteId),
+        ),
+      )
+      .where(
+        and(
+          eq(documentosFiscais.clienteId, params.clienteId),
+          inArray(documentosFiscais.chaveAcesso, chaves),
+          eq(documentosFiscais.modelo, '55'),
+          eq(documentosFiscais.situacao, 'AUTORIZADA'),
+          eq(documentosFiscais.escriturado, true),
+          eq(documentosFiscais.tpNfXml, '1'),
+          eq(documentosFiscais.tipoOperacaoEscriturada, 'ENTRADA'),
+          eq(documentosFiscaisItens.tipoOperacaoEscriturada, 'ENTRADA'),
+          eq(
+            documentosFiscais.emitenteCnpjCpf,
+            normalizeTaxId(params.emitenteCnpjCpf),
+          ),
+          eq(
+            documentosFiscais.destinatarioCnpjCpf,
+            normalizeTaxId(params.clienteCnpjCpf),
+          ),
+        ),
+      );
+    if (new Set(itens.map((item) => item.chaveAcesso)).size !== chaves.length)
+      return null;
+    const compras = new Map<string, CompraReferenciada | null>();
+    for (const item of itens) {
+      if (!item.codigoProduto) continue;
+      const recalculado = params.itensRecalculados?.get(item.id);
+      const revisao = recalculado?.revisaoNecessaria ?? item.revisao;
+      const destinacaoSugerida = recalculado
+        ? (recalculado.classificacao?.destinacao ?? null)
+        : item.destinacaoInferida;
+      const compra = {
+        cfop: revisao ? null : (recalculado?.cfop ?? item.cfop),
+        destinacaoSugerida: revisao ? destinacaoSugerida : null,
+      };
+      const anterior = compras.get(item.codigoProduto);
+      if (anterior === undefined) {
+        compras.set(item.codigoProduto, compra);
+      } else if (
+        anterior?.cfop !== compra.cfop ||
+        anterior?.destinacaoSugerida !== compra.destinacaoSugerida
+      ) {
+        compras.set(item.codigoProduto, null);
+      }
+    }
+    return compras;
+  }
+
   async resolverCfopEquivalente(params: {
     clienteId: string;
     cfopXml: string;
@@ -248,6 +373,7 @@ export class CfopService {
     emitenteUf?: string | null;
     cstIcmsXml?: string | null;
     csosnXml?: string | null;
+    compraReferenciada?: CompraReferenciada | null;
   }): Promise<CfopResolvido> {
     // Nova esteira: consulta o motor de regras (regras do cliente/global +
     // destinação econômica). Só recorre à cascata legada quando o motor não
@@ -276,11 +402,31 @@ export class CfopService {
       avaliacao.origemResolucao === 'REGRA_GLOBAL' ||
       avaliacao.origemResolucao === 'DESTINACAO_NCM'
     ) {
+      const pendenciaDeSaida =
+        params.tipoOperacaoEscriturada === 'SAIDA' &&
+        avaliacao.pendenteClassificacao &&
+        !this.isDirectionCompatible(
+          avaliacao.cfopEscriturado,
+          params.tipoOperacaoEscriturada,
+        );
+      const pendenciaDeCompraSt =
+        params.tipoOperacaoEscriturada === 'ENTRADA' &&
+        avaliacao.pendenteClassificacao &&
+        ehVendaStComRetencaoAnterior(normalizeCfop(params.cfopXml));
       return {
-        cfop: avaliacao.cfopEscriturado,
+        cfop:
+          pendenciaDeSaida || pendenciaDeCompraSt
+            ? fallbackCfop(
+                normalizeCfop(params.cfopXml)[0],
+                params.tipoOperacaoEscriturada,
+              )
+            : avaliacao.cfopEscriturado,
         classificacao: avaliacao.classificacao,
         motivoResolucao: avaliacao.motivoResolucao,
         revisaoNecessaria: avaliacao.pendenteClassificacao,
+        ...(pendenciaDeSaida
+          ? { motivoRevisao: 'CFOP_SAIDA_PENDENTE' as const }
+          : {}),
         origemResolucao:
           avaliacao.origemResolucao as CfopResolvido['origemResolucao'],
         apropriaCreditoIcms: avaliacao.apropriaCreditoIcms,
@@ -326,6 +472,7 @@ export class CfopService {
     clienteId: string;
     cfopXml: string;
     tipoOperacaoEscriturada: TipoOperacaoEscriturada;
+    compraReferenciada?: CompraReferenciada | null;
   }): Promise<CfopResolvido> {
     const cfopXml = normalizeCfop(params.cfopXml);
     const primeiroDigito = cfopXml[0];
@@ -351,7 +498,12 @@ export class CfopService {
       cfopOrigem: cfopXml,
       tipoOperacao: tipoEquivalencia,
     });
-    if (customizada && (await this.isCfopAtivo(customizada))) {
+    if (
+      customizada &&
+      this.isDirectionCompatible(customizada, params.tipoOperacaoEscriturada) &&
+      abrangenciaFromCodigo(customizada) === abrangenciaFromCodigo(cfopXml) &&
+      (await this.isCfopAtivo(customizada))
+    ) {
       return {
         cfop: customizada,
         revisaoNecessaria: false,
@@ -364,12 +516,21 @@ export class CfopService {
       cfopOrigem: cfopXml,
       tipoOperacao: tipoEquivalencia,
     });
-    if (global && (await this.isCfopAtivo(global))) {
+    if (
+      global &&
+      this.isDirectionCompatible(global, params.tipoOperacaoEscriturada) &&
+      abrangenciaFromCodigo(global) === abrangenciaFromCodigo(cfopXml) &&
+      (await this.isCfopAtivo(global))
+    ) {
       return {
         cfop: global,
         revisaoNecessaria: false,
         origemResolucao: 'GLOBAL',
       };
+    }
+
+    if (params.tipoOperacaoEscriturada === 'SAIDA' && !jaTemSentidoCorreto) {
+      return this.resolverSaidaDeTerceiro(cfopXml, params.compraReferenciada);
     }
 
     const convertido = convertDirection(
@@ -393,6 +554,56 @@ export class CfopService {
           ? 'CFOP_NAO_CADASTRADO'
           : 'CFOP_DESTINO_NAO_CADASTRADO',
       cfopSugerido: convertido,
+    };
+  }
+
+  private async resolverSaidaDeTerceiro(
+    cfopXml: string,
+    compra?: CompraReferenciada | null,
+  ): Promise<CfopResolvido> {
+    const devolucao = ehCfopDevolucaoVenda(cfopXml);
+    const prefixo = cfopXml[0] === '2' ? '6' : '5';
+    const cfopCompra = compra?.cfop;
+    const sufixo =
+      cfopCompra?.[0] === cfopXml[0]
+        ? CFOP_DEVOLUCAO_POR_COMPRA[cfopCompra.slice(1)]
+        : undefined;
+    const cfopConfirmado =
+      devolucao && sufixo ? `${prefixo}${sufixo}` : undefined;
+    if (cfopConfirmado) {
+      const efeitos = await this.ruleEngine.evaluateManualCfop(cfopConfirmado);
+      if (efeitos) {
+        return {
+          cfop: cfopConfirmado,
+          revisaoNecessaria: false,
+          origemResolucao: 'EQUIVALENCIA',
+          motivoResolucao: `CFOP de devolução determinado pela compra referenciada (${cfopCompra}).`,
+          apropriaCreditoIcms: efeitos.apropriaCreditoIcms,
+          apropriaCreditoIpi: efeitos.apropriaCreditoIpi,
+          exigeCiap: efeitos.exigeCiap,
+          exigeDifalEntrada: efeitos.exigeDifalEntrada,
+        };
+      }
+    }
+
+    const sugestaoRevenda =
+      devolucao && compra?.destinacaoSugerida === 'REVENDA'
+        ? `${prefixo}${cfopXml.slice(1, 3) === '41' ? '411' : '202'}`
+        : undefined;
+    const cfopSugerido = cfopConfirmado ?? sugestaoRevenda;
+    return {
+      cfop: fallbackCfop(cfopXml[0], 'SAIDA'),
+      revisaoNecessaria: true,
+      origemResolucao: 'PENDENTE_CLASSIFICACAO',
+      motivoRevisao: cfopConfirmado
+        ? 'CFOP_DESTINO_NAO_CADASTRADO'
+        : 'CFOP_SAIDA_PENDENTE',
+      motivoResolucao: cfopConfirmado
+        ? `CFOP ${cfopConfirmado} da devolução indisponível no catálogo.`
+        : devolucao
+          ? `Confirme a destinação da compra referenciada para classificar a devolução.${cfopSugerido ? ` Sugestão para revenda: ${cfopSugerido}.` : ''}`
+          : 'A saída pela perspectiva do cliente requer uma equivalência fiscal ou um CFOP definido manualmente.',
+      cfopSugerido,
     };
   }
 
@@ -732,29 +943,18 @@ function abrangenciaFromCodigo(codigo: string): AbrangenciaCfop {
   return 'EXTERIOR';
 }
 
-export function convertDirection(
-  cfop: string,
-  tipoOperacao: TipoOperacaoEscriturada,
-) {
-  const mappings =
-    tipoOperacao === 'ENTRADA'
-      ? { '5': '1', '6': '2', '7': '3' }
-      : { '1': '5', '2': '6', '3': '7' };
-  const prefix = mappings[cfop[0] as keyof typeof mappings];
-  return prefix ? `${prefix}${cfop.slice(1)}` : cfop;
-}
-
 function fallbackCfop(
   sourcePrefix: string,
   tipoOperacao: TipoOperacaoEscriturada,
 ) {
+  const abrangencia = abrangenciaFromCodigo(sourcePrefix);
   if (tipoOperacao === 'ENTRADA') {
-    if (sourcePrefix === '6') return '2949';
-    if (sourcePrefix === '7') return '3949';
+    if (abrangencia === 'INTERESTADUAL') return '2949';
+    if (abrangencia === 'EXTERIOR') return '3949';
     return '1949';
   }
-  if (sourcePrefix === '2') return '6949';
-  if (sourcePrefix === '3') return '7949';
+  if (abrangencia === 'INTERESTADUAL') return '6949';
+  if (abrangencia === 'EXTERIOR') return '7949';
   return '5949';
 }
 

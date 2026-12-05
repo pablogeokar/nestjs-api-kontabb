@@ -1,5 +1,8 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { drizzle } from 'drizzle-orm/postgres-js';
+import { documentosFiscais } from '../../database/schema';
+import { devolucaoCompraDocumentoSql } from './documento-fiscal-operacao';
 import {
   FiscalItensService,
   projectC190FromItens,
@@ -12,6 +15,17 @@ import {
 import { fromScaledInteger } from '../sped/sped-decimal';
 
 describe('FiscalItensService', () => {
+  it('correlaciona a devolução ao ID do documento, e não ao ID do item', () => {
+    const query = drizzle
+      .mock()
+      .select({ devolucao: devolucaoCompraDocumentoSql() })
+      .from(documentosFiscais)
+      .toSQL();
+    expect(query.sql).toContain(
+      '"documento_fiscal_id" = "documentos_fiscais"."id"',
+    );
+  });
+
   it('serializa filtros de período com os encoders dos timestamps', () => {
     const service = new FiscalItensService({} as never);
     const dataInicio = new Date('2026-08-01T03:00:00.000Z');
@@ -308,6 +322,10 @@ describe('FiscalItensService', () => {
     expect(selection).toHaveProperty('contraparte_uf');
     expect(contraparte).toContain('emitente_razao_social');
     expect(contraparte).toContain('destinatario_razao_social');
+    expect(contraparte).toContain('tp_nf_xml');
+    const devolucao = dialect.sqlToQuery(selection.devolucao_compra);
+    expect(devolucao.sql).toContain('cfop_xml');
+    expect(devolucao.sql).toContain('cfop_revisao_necessaria');
     expect(selection).toHaveProperty('cfop');
     expect(selection).toHaveProperty('valor_contabil');
     expect(selection).toHaveProperty('isentas_nao_tributadas');

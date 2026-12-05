@@ -37,6 +37,8 @@ interface DocumentoReprocessado {
   chaveAcesso: string;
   emitenteCnpjCpf: string;
   emitenteDados: Record<string, unknown> | null;
+  destinatarioCnpjCpf: string;
+  documentosReferenciados: typeof documentosFiscais.$inferSelect.documentosReferenciados;
   modelo: string;
   situacao: string;
   tpNfXml: string | null;
@@ -56,6 +58,7 @@ export class EscrituracaoFiscalService {
 
   async reprocessar(input: {
     clienteId: string;
+    documentoId?: string;
     dataInicio?: Date;
     dataFim?: Date;
   }) {
@@ -75,6 +78,9 @@ export class EscrituracaoFiscalService {
     const conditions: SQL[] = [
       eq(documentosFiscais.clienteId, input.clienteId),
     ];
+    if (input.documentoId) {
+      conditions.push(eq(documentosFiscais.id, input.documentoId));
+    }
     if (input.dataInicio) {
       conditions.push(gte(documentosFiscais.dataEmissao, input.dataInicio));
     }
@@ -87,6 +93,8 @@ export class EscrituracaoFiscalService {
         chaveAcesso: documentosFiscais.chaveAcesso,
         emitenteCnpjCpf: documentosFiscais.emitenteCnpjCpf,
         emitenteDados: documentosFiscais.emitenteDados,
+        destinatarioCnpjCpf: documentosFiscais.destinatarioCnpjCpf,
+        documentosReferenciados: documentosFiscais.documentosReferenciados,
         modelo: documentosFiscais.modelo,
         situacao: documentosFiscais.situacao,
         tpNfXml: documentosFiscais.tpNfXml,
@@ -141,6 +149,7 @@ export class EscrituracaoFiscalService {
     }
     const perfilCache: PerfilClassificacaoCache = new Map();
     const resolucaoCache = new Map<string, CfopResolvido>();
+    const itensRecalculados = new Map<string, CfopResolvido>();
     const documentosPreparados: Array<{
       documento: DocumentoReprocessado;
       tpNfXml: '0' | '1';
@@ -185,8 +194,20 @@ export class EscrituracaoFiscalService {
       );
     }
 
-    for (const [indice, documento] of documentos.entries()) {
+    const lotes = documentos.map((documento, indice) => {
       const parsed = parsedDocumentos[indice] ?? null;
+      const tpNfXml = isTpNf(documento.tpNfXml)
+        ? documento.tpNfXml
+        : (parsed?.tpNfXml ?? '1');
+      return { documento, parsed, tpNfXml };
+    });
+    // As compras com tpNF=1 precisam ter a classificação calculada antes das
+    // devoluções com tpNF=0 que as referenciam, dentro da mesma execução.
+    const ordem = [
+      ...lotes.filter(({ tpNfXml }) => tpNfXml === '1'),
+      ...lotes.filter(({ tpNfXml }) => tpNfXml === '0'),
+    ];
+    for (const { documento, parsed, tpNfXml } of ordem) {
       if (documento.modelo === '57') {
         if (!parsed?.cteEscrituracao) {
           ctesComFalha += 1;
@@ -209,17 +230,26 @@ export class EscrituracaoFiscalService {
         });
         continue;
       }
-      const tpNfXml = isTpNf(documento.tpNfXml)
-        ? documento.tpNfXml
-        : (parsed?.tpNfXml ?? '1');
       const tipoOperacao = this.cfopService.determinarTipoOperacaoEscriturada(
         cliente.cnpj,
         documento.emitenteCnpjCpf,
         tpNfXml,
+        documento.modelo === '55'
+          ? (parsed?.destinatarioCnpjCpf ?? documento.destinatarioCnpjCpf)
+          : undefined,
       );
-      const parsedCfops = new Map(
-        (parsed?.itens ?? []).map((item) => [item.numeroItem, item.cfop]),
-      );
+      const compras =
+        tipoOperacao === 'SAIDA' && tpNfXml === '0'
+          ? await this.cfopService.carregarCompraReferenciada({
+              clienteId: input.clienteId,
+              clienteCnpjCpf: cliente.cnpj,
+              emitenteCnpjCpf: documento.emitenteCnpjCpf,
+              documentosReferenciados:
+                parsed?.documentosReferenciados ??
+                documento.documentosReferenciados,
+              itensRecalculados,
+            })
+          : null;
       const parsedItens = new Map(
         (parsed?.itens ?? []).map((item) => [item.numeroItem, item]),
       );
@@ -228,10 +258,12 @@ export class EscrituracaoFiscalService {
         [];
       for (const item of itensPorDocumento.get(documento.id) ?? []) {
         const parsedItem = parsedItens.get(item.numeroItem);
-        const cfopXml =
-          item.cfopXml ?? parsedCfops.get(item.numeroItem) ?? item.cfop;
+        const cfopXml = item.cfopXml ?? parsedItem?.cfop ?? item.cfop;
         const cstIcmsXml = parsedItem?.cstIcms ?? item.cstIcms;
         const csosnXml = parsedItem?.csosnIcms ?? item.csosnIcms;
+        const compraReferenciada = compras?.get(
+          parsedItem?.codigoProduto ?? item.codigoProduto,
+        );
         const cacheKey = JSON.stringify([
           input.clienteId,
           documento.emitenteCnpjCpf,
@@ -244,19 +276,34 @@ export class EscrituracaoFiscalService {
           cstIcmsXml ?? '',
           csosnXml ?? '',
           emitenteUf ?? '',
+          compraReferenciada,
         ]);
         let resolvido = resolucaoCache.get(cacheKey);
         if (item.cfopManual) {
-          const manual = await this.cfopService.resolverCfopManual({
-            cfop: item.cfop,
-            tipoOperacaoEscriturada: tipoOperacao,
-          });
-          resolvido = {
-            cfop: manual.catalogo.codigo,
-            revisaoNecessaria: false,
-            origemResolucao: 'MANUAL',
-            motivoResolucao: 'CFOP manual preservado no reprocessamento.',
-          };
+          if (
+            tipoOperacao === 'SAIDA' &&
+            tpNfXml === '0' &&
+            /^[123]/.test(item.cfop)
+          ) {
+            resolvido = {
+              cfop: item.cfop,
+              revisaoNecessaria: true,
+              origemResolucao: 'MANUAL',
+              motivoResolucao:
+                'O CFOP manual precisa ser revisto porque a operação é uma saída para a empresa.',
+            };
+          } else {
+            const manual = await this.cfopService.resolverCfopManual({
+              cfop: item.cfop,
+              tipoOperacaoEscriturada: tipoOperacao,
+            });
+            resolvido = {
+              cfop: manual.catalogo.codigo,
+              revisaoNecessaria: false,
+              origemResolucao: 'MANUAL',
+              motivoResolucao: 'CFOP manual preservado no reprocessamento.',
+            };
+          }
         }
         if (!resolvido) {
           resolvido = await this.cfopService.resolverCfopEquivalenteDetalhado({
@@ -274,8 +321,12 @@ export class EscrituracaoFiscalService {
             emitenteUf,
             cstIcmsXml,
             csosnXml,
+            compraReferenciada,
           });
           resolucaoCache.set(cacheKey, resolvido);
+        }
+        if (tpNfXml === '1' && tipoOperacao === 'ENTRADA') {
+          itensRecalculados.set(item.id, resolvido);
         }
         itensPreparados.push({
           id: item.id,

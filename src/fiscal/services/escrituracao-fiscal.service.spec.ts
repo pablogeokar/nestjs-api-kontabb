@@ -194,6 +194,130 @@ describe('EscrituracaoFiscalService', () => {
 });
 
 describe('preservação de decisões no reprocessamento', () => {
+  it('calcula a compra com ST antes da devolução mesmo quando a devolução vem primeiro no lote', async () => {
+    const chave = '1'.repeat(44);
+    const { service, cfop, updates } = reprocessFixture(
+      { cfop: '5949', cfopXml: '1411' },
+      true,
+      {
+        tpNfXml: '0',
+        destinatarioCnpjCpf: 'cliente',
+        documentosReferenciados: [{ tipo: 'NFE', chaveAcesso: chave }],
+      },
+      {
+        documento: {
+          id: 'doc-compra',
+          modelo: '55',
+          tpNfXml: '1',
+          emitenteCnpjCpf: 'fornecedor-a',
+          situacao: 'AUTORIZADA',
+        },
+        item: {
+          id: 'item-compra',
+          documentoFiscalId: 'doc-compra',
+          cfop: '5405',
+          cfopXml: '5405',
+          codigoProduto: 'A',
+          numeroItem: 1,
+        },
+      },
+    );
+    cfop.determinarTipoOperacaoEscriturada.mockImplementation(
+      (_cliente, _emitente, tpNfXml) => (tpNfXml === '0' ? 'SAIDA' : 'ENTRADA'),
+    );
+    cfop.resolverCfopEquivalenteDetalhado
+      .mockResolvedValueOnce({
+        cfop: '1403',
+        revisaoNecessaria: false,
+        origemResolucao: 'REGRA_CLIENTE',
+      })
+      .mockResolvedValueOnce({
+        cfop: '5411',
+        revisaoNecessaria: false,
+        origemResolucao: 'EQUIVALENCIA',
+      });
+    cfop.carregarCompraReferenciada.mockImplementation(
+      ({ itensRecalculados }) => {
+        const compra = itensRecalculados.get('item-compra');
+        expect(compra).toMatchObject({
+          cfop: '1403',
+          revisaoNecessaria: false,
+        });
+        return Promise.resolve(
+          new Map([['A', { cfop: compra.cfop, destinacaoSugerida: null }]]),
+        );
+      },
+    );
+
+    await expect(
+      service.reprocessar({ clienteId: 'c1' }),
+    ).resolves.toMatchObject({
+      documentosProcessados: 2,
+      itensAtualizados: 2,
+      itensParaRevisao: 0,
+    });
+    expect(cfop.resolverCfopEquivalenteDetalhado).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cfopXml: '1411',
+        tipoOperacaoEscriturada: 'SAIDA',
+        compraReferenciada: { cfop: '1403', destinacaoSugerida: null },
+      }),
+    );
+    expect(updates[2]).toMatchObject({
+      cfop: '5411',
+      cfopXml: '1411',
+      cfopRevisaoNecessaria: false,
+    });
+  });
+
+  it('reclassifica a devolução de compra com os dados persistidos quando o XML está indisponível', async () => {
+    const referencias = [{ tipo: 'NFE', chaveAcesso: '1'.repeat(44) }];
+    const { service, cfop, updates } = reprocessFixture(
+      { cfop: '1202', cfopXml: '1202' },
+      true,
+      {
+        tpNfXml: '0',
+        destinatarioCnpjCpf: 'cliente',
+        documentosReferenciados: referencias,
+      },
+    );
+    cfop.determinarTipoOperacaoEscriturada.mockReturnValue('SAIDA');
+    cfop.carregarCompraReferenciada.mockResolvedValue(
+      new Map([['A', { cfop: '1102', destinacaoSugerida: null }]]),
+    );
+    cfop.resolverCfopEquivalenteDetalhado.mockResolvedValue({
+      cfop: '5202',
+      revisaoNecessaria: false,
+      origemResolucao: 'EQUIVALENCIA',
+    });
+    await service.reprocessar({ clienteId: 'c1' });
+    expect(cfop.determinarTipoOperacaoEscriturada).toHaveBeenCalledWith(
+      'cliente',
+      'fornecedor-a',
+      '0',
+      'cliente',
+    );
+    expect(cfop.carregarCompraReferenciada).toHaveBeenCalledWith(
+      expect.objectContaining({ documentosReferenciados: referencias }),
+    );
+    expect(cfop.resolverCfopEquivalenteDetalhado).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tipoOperacaoEscriturada: 'SAIDA',
+        cfopXml: '1202',
+        compraReferenciada: { cfop: '1102', destinacaoSugerida: null },
+      }),
+    );
+    expect(updates[0]).toMatchObject({
+      cfop: '5202',
+      cfopXml: '1202',
+      tipoOperacaoEscriturada: 'SAIDA',
+    });
+    expect(updates[1]).toMatchObject({
+      tipoOperacaoEscriturada: 'SAIDA',
+      escrituracaoStatus: 'PENDENTE_REVISAO',
+    });
+  });
+
   it('preserva CFOP manual sem chamar a classificação automática', async () => {
     const { service, cfop, updates } = reprocessFixture({
       cfopManual: true,
@@ -233,6 +357,11 @@ describe('preservação de decisões no reprocessamento', () => {
 function reprocessFixture(
   override: Record<string, unknown>,
   updateSucceeds = true,
+  documentoOverride: Record<string, unknown> = {},
+  compraReferenciada?: {
+    documento: Record<string, unknown>;
+    item: Record<string, unknown>;
+  },
 ) {
   const queue = [
     [{ id: 'c1', cnpj: 'cliente' }],
@@ -244,7 +373,9 @@ function reprocessFixture(
         situacao: 'AUTORIZADA',
         tpNfXml: '1',
         xmlKey: 'xml',
+        ...documentoOverride,
       },
+      ...(compraReferenciada ? [compraReferenciada.documento] : []),
     ],
     [
       {
@@ -257,6 +388,7 @@ function reprocessFixture(
         revisao: '2026-09-01 12:00:00.123456',
         ...override,
       },
+      ...(compraReferenciada ? [compraReferenciada.item] : []),
     ],
   ];
   let index = 0;
@@ -286,6 +418,7 @@ function reprocessFixture(
   };
   const cfop = {
     determinarTipoOperacaoEscriturada: jest.fn().mockReturnValue('ENTRADA'),
+    carregarCompraReferenciada: jest.fn(),
     resolverCfopEquivalenteDetalhado: jest.fn().mockResolvedValue({
       cfop: '1556',
       revisaoNecessaria: false,

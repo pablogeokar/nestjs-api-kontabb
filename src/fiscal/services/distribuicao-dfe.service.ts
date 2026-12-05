@@ -55,6 +55,7 @@ import {
   documentoNfePrecisaRevisao,
 } from './documento-fiscal-sped-metadata';
 import { normalizeFiscalTaxId } from './fiscal-identifier';
+import { devolucaoCompraDocumentoSql } from './documento-fiscal-operacao';
 
 export interface FiscalSyncResult {
   status:
@@ -750,18 +751,8 @@ export class DistribuicaoDfeService {
               WHERE cte_cfop.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), ARRAY[]::varchar[])
             ELSE COALESCE((
-              SELECT array_agg(DISTINCT item_cfop.cfop_exibicao ORDER BY item_cfop.cfop_exibicao)
-              FROM (
-                SELECT documento_fiscal_id,
-                  CASE
-                    WHEN cfop_revisao_necessaria
-                      AND tipo_operacao_escriturada = 'ENTRADA'
-                      AND LEFT(cfop, 1) IN ('5', '6', '7')
-                    THEN CASE LEFT(cfop, 1) WHEN '5' THEN '1' WHEN '6' THEN '2' ELSE '3' END || SUBSTRING(cfop FROM 2)
-                    ELSE cfop
-                  END AS cfop_exibicao
-                FROM documentos_fiscais_itens
-              ) item_cfop
+              SELECT array_agg(DISTINCT item_cfop.cfop ORDER BY item_cfop.cfop)
+              FROM documentos_fiscais_itens item_cfop
               WHERE item_cfop.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), ARRAY[]::varchar[])
           END`,
@@ -777,6 +768,7 @@ export class DistribuicaoDfeService {
               WHERE item_revisao.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), false)
           END`,
+          devolucaoCompra: devolucaoCompraDocumentoSql(),
           destinatarioCnpjCpf: documentosFiscais.destinatarioCnpjCpf,
           destinatarioRazaoSocial: documentosFiscais.destinatarioRazaoSocial,
           codigoVerificacao: documentosFiscais.codigoVerificacao,
@@ -818,6 +810,7 @@ export class DistribuicaoDfeService {
       uf_origem: row.ufOrigem,
       cfops_escriturados: row.cfopsEscriturados,
       cfop_revisao_pendente: row.cfopRevisaoPendente,
+      devolucao_compra: row.devolucaoCompra,
       destinatario_cnpj_cpf: row.destinatarioCnpjCpf,
       destinatario_razao_social: row.destinatarioRazaoSocial,
       codigo_verificacao: row.codigoVerificacao,
@@ -1670,8 +1663,10 @@ export class DistribuicaoDfeService {
             clienteId,
             clienteCnpjCpf: cnpj,
             emitenteCnpjCpf: parsed.emitenteCnpjCpf,
+            destinatarioCnpjCpf: parsed.destinatarioCnpjCpf,
             emitenteUf: parsed.emitente.uf || null,
             tpNfXml: parsed.tpNfXml,
+            documentosReferenciados: parsed.documentosReferenciados,
             itens: parsed.itens,
           });
     const spedMetadata = buildDocumentoFiscalSpedMetadata(parsed);

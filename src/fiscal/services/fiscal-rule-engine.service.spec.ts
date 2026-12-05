@@ -1,4 +1,5 @@
 import { FiscalRuleEngineService } from './fiscal-rule-engine.service';
+import type { DestinacaoInferida } from './classificacao-destinacao.service';
 import {
   CFOP_FINAIS_VEDA_CREDITO,
   cfopVedaCreditoIcms,
@@ -8,7 +9,7 @@ import {
 // Ordem esperada das consultas no evaluate():
 //   1) findMatchingRule  -> lista de regras (order by prioridade)
 //   2..n) isCfopAtivo / getCfop -> conforme o caminho tomado
-function createEngine(queue: unknown[][]) {
+function createEngine(queue: unknown[][], classificacao?: DestinacaoInferida) {
   const q = [...queue];
   const select = jest.fn().mockImplementation(() => {
     const result = q.shift() ?? [];
@@ -23,7 +24,11 @@ function createEngine(queue: unknown[][]) {
     };
     return chain;
   });
-  return new FiscalRuleEngineService({ db: { select } } as never);
+  return new FiscalRuleEngineService(
+    { db: { select } } as never,
+    classificacao &&
+      ({ classificar: jest.fn().mockResolvedValue(classificacao) } as never),
+  );
 }
 
 describe('FiscalRuleEngineService', () => {
@@ -172,10 +177,91 @@ describe('FiscalRuleEngineService', () => {
 });
 
 describe('resolução contextual segura', () => {
+  const perfilRevenda: DestinacaoInferida = {
+    destinacao: 'REVENDA',
+    confianca: 0.65,
+    origem: 'NCM_PERFIL',
+    justificativa: 'Perfil comercial',
+    requerConfirmacao: true,
+  };
+
+  it.each([
+    ['5405', '60', undefined, '1403'],
+    ['6404', undefined, '500', '2403'],
+  ])(
+    'aplica a equivalência ativa de %s em revenda com retenção anterior',
+    async (cfopXml, cstIcmsXml, csosnXml, cfop) => {
+      const engine = createEngine(
+        [
+          [],
+          [],
+          [{ id: 'global-st' }],
+          [
+            {
+              codigo: cfop,
+              ativo: true,
+              categoriaFiscal: 'COMPRA_REVENDA',
+              geraCreditoIcmsPadrao: true,
+            },
+          ],
+        ],
+        perfilRevenda,
+      );
+      const result = await engine.evaluate({
+        clienteId: 'c1',
+        tipoOperacaoEscriturada: 'ENTRADA',
+        cfopXml,
+        cstIcmsXml,
+        csosnXml,
+      });
+      expect(result).toMatchObject({
+        cfopEscriturado: cfop,
+        origemResolucao: 'EQUIVALENCIA',
+        pendenteClassificacao: false,
+        apropriaCreditoIcms: false,
+      });
+    },
+  );
+
+  it.each([
+    { classificacao: perfilRevenda, cst: '60', equivalencia: [] },
+    {
+      classificacao: { ...perfilRevenda, confianca: 0.45 },
+      cst: '60',
+      equivalencia: [{ id: 'global-st' }],
+    },
+    {
+      classificacao: perfilRevenda,
+      cst: '00',
+      equivalencia: [{ id: 'global-st' }],
+    },
+    {
+      classificacao: { ...perfilRevenda, destinacao: null },
+      cst: '60',
+      equivalencia: [{ id: 'global-st' }],
+    },
+  ])(
+    'mantém a revisão de 5405 quando faltam evidências concordantes',
+    async ({ classificacao, cst, equivalencia }) => {
+      const engine = createEngine(
+        [[], [], equivalencia, [{ codigo: '1403', ativo: true }]],
+        classificacao,
+      );
+      const result = await engine.evaluate({
+        clienteId: 'c1',
+        tipoOperacaoEscriturada: 'ENTRADA',
+        cfopXml: '5405',
+        cstIcmsXml: cst,
+      });
+      expect(result.pendenteClassificacao).toBe(true);
+    },
+  );
+
   it.each([
     ['REVENDA', '5102', '60', '1403'],
     ['INDUSTRIALIZACAO', '6101', '10', '2401'],
     ['USO_CONSUMO', '5102', '30', '1407'],
+    ['USO_CONSUMO', '5405', '60', '1407'],
     ['ATIVO_IMOBILIZADO', '6102', '70', '2406'],
     ['REVENDA', '7102', '00', '3102'],
     ['INDUSTRIALIZACAO', '7101', '00', '3101'],
