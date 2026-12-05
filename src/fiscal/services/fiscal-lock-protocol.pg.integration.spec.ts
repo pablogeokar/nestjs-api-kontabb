@@ -118,7 +118,10 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
     return { id, chaveAcesso };
   }
 
-  function criarReprocessador(download: () => Promise<Buffer>) {
+  function criarReprocessador(
+    download: () => Promise<Buffer>,
+    cfopResolvido: () => string = () => '1102',
+  ) {
     const cfopService = {
       determinarTipoOperacaoEscriturada: () => 'ENTRADA',
       analisarSentidoOperacao: () => ({
@@ -127,7 +130,7 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
       }),
       resolverCfopEquivalenteDetalhado: () =>
         Promise.resolve({
-          cfop: '1102',
+          cfop: cfopResolvido(),
           revisaoNecessaria: false,
           origemResolucao: 'GLOBAL',
         }),
@@ -363,5 +366,168 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
         conferencia_anterior_preservada: false,
       },
     ]);
+  });
+
+  describe('prévia do reprocessamento', () => {
+    const xmlIndisponivel = () => Promise.reject(new Error('XML indisponível'));
+    const lerDoc = async (id: string) => {
+      const [d] = await db
+        .select()
+        .from(schema.documentosFiscais)
+        .where(eq(schema.documentosFiscais.id, id));
+      const [i] = await db
+        .select()
+        .from(schema.documentosFiscaisItens)
+        .where(eq(schema.documentosFiscaisItens.documentoFiscalId, id));
+      return { d, i };
+    };
+
+    it('não grava nada e descreve a mudança por documento e item, com a chave mascarada', async () => {
+      const doc = await criarDocumento();
+      const antes = await lerDoc(doc.id);
+      const servico = criarReprocessador(xmlIndisponivel);
+      const previa = await servico.previa({ clienteId, documentoId: doc.id });
+      const depois = await lerDoc(doc.id);
+      expect(depois.d.atualizadoEm).toEqual(antes.d.atualizadoEm);
+      expect(depois.i).toEqual(antes.i);
+      expect(previa.versao).toMatch(/^[a-f0-9]{32}$/);
+      expect(previa.filtro.data_filtrada).toBe('EMISSAO');
+      expect(previa.contagens).toMatchObject({
+        documentos_analisados: 1,
+        itens_analisados: 1,
+        itens_alterados: 1,
+        itens_inalterados: 0,
+        documentos_com_xml_indisponivel: 1,
+      });
+      expect(previa.mudancas_por_tipo).toMatchObject({ CFOP: 1 });
+      const [linha] = previa.documentos.itens as Array<{
+        chave_mascarada: string;
+        itens: Array<Record<string, unknown>>;
+      }>;
+      expect(linha.chave_mascarada).not.toContain(doc.chaveAcesso);
+      expect(linha.chave_mascarada).toMatch(/^[a-f0-9]{6}…[a-f0-9]{4}$/);
+      expect(linha.itens[0]).toMatchObject({
+        numero_item: 1,
+        cfop_antes: '5102',
+        cfop_depois: '1102',
+      });
+      expect(JSON.stringify(previa)).not.toContain(doc.chaveAcesso);
+    });
+
+    it('aplica com a versão da prévia e recusa quando os dados mudaram depois dela', async () => {
+      const doc = await criarDocumento();
+      const servico = criarReprocessador(xmlIndisponivel);
+      const previa = await servico.previa({ clienteId, documentoId: doc.id });
+      // Alteração concorrente de um item depois da prévia.
+      await db
+        .update(schema.documentosFiscaisItens)
+        .set({
+          descricao: 'Produto editado',
+          atualizadoEm: sql`clock_timestamp()`,
+        })
+        .where(eq(schema.documentosFiscaisItens.documentoFiscalId, doc.id));
+      await expect(
+        servico.reprocessar({
+          clienteId,
+          documentoId: doc.id,
+          versaoPrevia: previa.versao,
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect((await lerDoc(doc.id)).i.cfop).toBe('5102');
+      // Nova prévia, nova versão: agora aplica.
+      const nova = await servico.previa({ clienteId, documentoId: doc.id });
+      expect(nova.versao).not.toBe(previa.versao);
+      await servico.reprocessar({
+        clienteId,
+        documentoId: doc.id,
+        versaoPrevia: nova.versao,
+      });
+      expect((await lerDoc(doc.id)).i.cfop).toBe('1102');
+    });
+
+    it('mudança de regra depois da prévia também invalida a versão, sem mexer nos dados', async () => {
+      const doc = await criarDocumento();
+      let cfop = '1102';
+      const servico = criarReprocessador(xmlIndisponivel, () => cfop);
+      const previa = await servico.previa({ clienteId, documentoId: doc.id });
+      cfop = '1403'; // uma regra passou a decidir de outro modo
+      await expect(
+        servico.reprocessar({
+          clienteId,
+          documentoId: doc.id,
+          versaoPrevia: previa.versao,
+        }),
+      ).rejects.toThrow('Os dados mudaram desde a prévia');
+      expect((await lerDoc(doc.id)).i.cfop).toBe('5102');
+    });
+
+    it('documento com manifestação bloqueante conta como bloqueado e continua bloqueado depois de aplicar', async () => {
+      const doc = await criarDocumento({
+        manifestacaoStatus: 'NAO_REALIZADA',
+        escriturado: false,
+        escrituracaoStatus: 'NAO_ESCRITURAVEL',
+      });
+      const servico = criarReprocessador(xmlIndisponivel);
+      const previa = await servico.previa({ clienteId, documentoId: doc.id });
+      expect(previa.contagens.documentos_bloqueados).toBe(1);
+      await servico.reprocessar({
+        clienteId,
+        documentoId: doc.id,
+        versaoPrevia: previa.versao,
+      });
+      expect((await lerDoc(doc.id)).d).toMatchObject({
+        escriturado: false,
+        escrituracaoStatus: 'NAO_ESCRITURAVEL',
+      });
+    });
+
+    it('recusa intervalo invertido e data inválida antes de ler o banco', async () => {
+      const servico = criarReprocessador(xmlIndisponivel);
+      await expect(
+        servico.previa({
+          clienteId,
+          dataInicio: new Date('2026-10-31'),
+          dataFim: new Date('2026-10-01'),
+        }),
+      ).rejects.toThrow('posterior');
+      await expect(
+        servico.reprocessar({ clienteId, dataInicio: new Date('x') }),
+      ).rejects.toThrow('inválida');
+    });
+
+    it('a paginação por documento é estável e informa o total', async () => {
+      const docs = await Promise.all([
+        criarDocumento(),
+        criarDocumento(),
+        criarDocumento(),
+      ]);
+      const servico = criarReprocessador(xmlIndisponivel);
+      const filtro = {
+        clienteId,
+        dataInicio: new Date('2026-10-05T00:00:00'),
+        dataFim: new Date('2026-10-05T23:59:59'),
+      };
+      const completa = await servico.previa({ ...filtro, tamanhoPagina: 100 });
+      const p1 = await servico.previa({
+        ...filtro,
+        pagina: 1,
+        tamanhoPagina: 2,
+      });
+      const p2 = await servico.previa({
+        ...filtro,
+        pagina: 2,
+        tamanhoPagina: 2,
+      });
+      expect(completa.documentos.total).toBeGreaterThanOrEqual(docs.length);
+      const ids = (x: typeof p1) =>
+        (x.documentos.itens as Array<{ documento_id: string }>).map(
+          (d) => d.documento_id,
+        );
+      expect(ids(p1)).toHaveLength(2);
+      expect(ids(p1).filter((id) => ids(p2).includes(id))).toEqual([]);
+      expect([...ids(p1), ...ids(p2)]).toEqual(
+        ids(completa).slice(0, ids(p1).length + ids(p2).length),
+      );
+    });
   });
 });

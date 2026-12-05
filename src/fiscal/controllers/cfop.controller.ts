@@ -32,6 +32,7 @@ import {
   CreateCfopDto,
   CreateCfopEquivalenciaDto,
   QueryCfopEquivalenciasDto,
+  PreviaReprocessamentoDto,
   QueryCfopsDto,
   ReprocessarEscrituracaoDto,
   UpdateCfopDto,
@@ -192,6 +193,25 @@ export class AdminEscrituracaoFiscalController {
         clienteId: body.clienteId,
         dataInicio: parseFiscalStartDate(body.dataInicio),
         dataFim: parseFiscalEndDate(body.dataFim),
+        versaoPrevia: body.versaoPrevia,
+      }),
+    };
+  }
+  @Post('reprocessar-escrituracao/previa')
+  @AdminOnly()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Prévia somente leitura do reprocessamento: o que mudaria, por documento e item',
+  })
+  async previa(@Body() body: PreviaReprocessamentoDto) {
+    return {
+      data: await this.escrituracao.previa({
+        clienteId: body.clienteId,
+        dataInicio: parseFiscalStartDate(body.dataInicio),
+        dataFim: parseFiscalEndDate(body.dataFim),
+        pagina: body.pagina,
+        tamanhoPagina: body.tamanhoPagina,
       }),
     };
   }

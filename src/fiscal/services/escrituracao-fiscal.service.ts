@@ -34,6 +34,13 @@ import {
   type TipoOperacaoEscriturada,
 } from './cfop.service';
 import { marcarSentidoIndeterminado } from './cfop.service';
+import {
+  documentoTemPendencia,
+  type FiltroReprocessamento,
+  resumirPlano,
+  validarFiltro,
+  versaoDoPlano,
+} from './reprocessamento-previa';
 import { FiscalCteService } from './fiscal-cte.service';
 import { efeitoRegraDoItem } from './efeito-regra-item';
 import { camposContratoItem, unirMotivos } from './motivos-item-fiscal';
@@ -44,10 +51,7 @@ import {
   resolverEscopoFechamentoDocumento,
 } from './fiscal-lock-protocol';
 import type { RegimeTributario } from '../../clientes/clientes.types';
-import {
-  buildDocumentoFiscalSpedMetadata,
-  documentoNfePrecisaRevisao,
-} from './documento-fiscal-sped-metadata';
+import { buildDocumentoFiscalSpedMetadata } from './documento-fiscal-sped-metadata';
 
 interface DocumentoReprocessado {
   id: string;
@@ -60,6 +64,8 @@ interface DocumentoReprocessado {
   situacao: string;
   manifestacaoStatus: string;
   integridadeStatus: string;
+  numeroDocumento: string;
+  escrituracaoStatus: string;
   tpNfXml: string | null;
   xmlKey: string;
   dataEmissaoFiscal: string | null;
@@ -69,6 +75,10 @@ interface DocumentoReprocessado {
 }
 
 const XML_PARSE_BATCH_SIZE = 4;
+type PlanoComDados = Extract<
+  Awaited<ReturnType<EscrituracaoFiscalService['montarPlano']>>,
+  { vazio: false }
+>;
 
 @Injectable()
 export class EscrituracaoFiscalService {
@@ -80,12 +90,45 @@ export class EscrituracaoFiscalService {
     private readonly closing: FiscalClosingService,
   ) {}
 
-  async reprocessar(input: {
-    clienteId: string;
-    documentoId?: string;
-    dataInicio?: Date;
-    dataFim?: Date;
-  }) {
+  async reprocessar(
+    input: FiltroReprocessamento & {
+      /** Versão devolvida pela prévia; quando informada, é verificada. */
+      versaoPrevia?: string;
+    },
+  ) {
+    validarFiltro(input);
+    const plano = await this.montarPlano(input);
+    if (input.versaoPrevia && input.versaoPrevia !== plano.versao)
+      throw new ConflictException(
+        'Os dados mudaram desde a prévia. Gere uma nova prévia antes de aplicar.',
+      );
+    if (plano.vazio) return plano.resultado;
+    return this.aplicarPlano(input.clienteId, plano);
+  }
+
+  /** Prévia somente leitura: o que o reprocessamento mudaria, sem gravar. */
+  async previa(
+    input: FiltroReprocessamento & { pagina?: number; tamanhoPagina?: number },
+  ) {
+    validarFiltro(input);
+    const plano = await this.montarPlano(input);
+    return resumirPlano(
+      input,
+      plano,
+      new Map(
+        plano.vazio
+          ? []
+          : plano.documentos.map((d) => [d.id, d.integridadeStatus]),
+      ),
+    );
+  }
+
+  /**
+   * Monta o plano de reprocessamento sem gravar nada: lê documentos, itens e
+   * XMLs, resolve cada item e calcula a aptidão resultante. É a única fonte do
+   * que a prévia mostra e do que a aplicação grava.
+   */
+  async montarPlano(input: FiltroReprocessamento) {
     const clienteRows = await this.database.db
       .select({
         id: clientes.id,
@@ -123,6 +166,8 @@ export class EscrituracaoFiscalService {
         situacao: documentosFiscais.situacao,
         manifestacaoStatus: documentosFiscais.manifestacaoStatus,
         integridadeStatus: documentosFiscais.integridadeStatus,
+        numeroDocumento: documentosFiscais.numeroDocumento,
+        escrituracaoStatus: documentosFiscais.escrituracaoStatus,
         tpNfXml: documentosFiscais.tpNfXml,
         xmlKey: documentosFiscais.xmlKey,
         dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
@@ -134,14 +179,18 @@ export class EscrituracaoFiscalService {
 
     if (documentos.length === 0) {
       return {
-        documentosProcessados: 0,
-        itensAtualizados: 0,
-        itensParaRevisao: 0,
-        documentosComTpNfInferido: 0,
-        documentosComFalhaIntegridade: 0,
-        ctesAtualizados: 0,
-        ctesComFalha: 0,
-        sucesso: true as const,
+        vazio: true as const,
+        versao: versaoDoPlano(input, []),
+        resultado: {
+          documentosProcessados: 0,
+          itensAtualizados: 0,
+          itensParaRevisao: 0,
+          documentosComTpNfInferido: 0,
+          documentosComFalhaIntegridade: 0,
+          ctesAtualizados: 0,
+          ctesComFalha: 0,
+          sucesso: true as const,
+        },
       };
     }
 
@@ -158,6 +207,10 @@ export class EscrituracaoFiscalService {
         destinacaoMercadoria: documentosFiscaisItens.destinacaoMercadoria,
         cfopManual: documentosFiscaisItens.cfopManual,
         regraAplicadaId: documentosFiscaisItens.regraAplicadaId,
+        cfopRevisaoNecessaria: documentosFiscaisItens.cfopRevisaoNecessaria,
+        cfopMotivosRevisao: documentosFiscaisItens.cfopMotivosRevisao,
+        cfopSugerido: documentosFiscaisItens.cfopSugerido,
+        tipoOperacaoEscriturada: documentosFiscaisItens.tipoOperacaoEscriturada,
         revisao: sql<string>`${documentosFiscaisItens.atualizadoEm}::text`,
         cstIcms: documentosFiscaisItens.cstIcms,
         csosnIcms: documentosFiscaisItens.csosnIcms,
@@ -427,10 +480,59 @@ export class EscrituracaoFiscalService {
       });
     }
 
-    let itensParaRevisao = 0;
     const cfopOriginalPorItem = new Map(itens.map((i) => [i.id, i.cfop]));
+    return {
+      vazio: false as const,
+      versao: versaoDoPlano(input, [
+        ...documentosPreparados.map((preparado) => [
+          'nfe',
+          preparado.documento.id,
+          preparado.documento.revisao,
+          preparado.leitura.estado,
+          preparado.tipoOperacao,
+          preparado.tpNfXml,
+          preparado.itens.map((item) => [
+            item.id,
+            item.revisao,
+            item.resolvido.cfop,
+            item.resolvido.revisaoNecessaria,
+            item.resolvido.origemResolucao,
+            item.resolvido.motivosRevisao ?? [],
+            item.resolvido.cfopSugerido ?? null,
+            item.resolvido.regraAplicadaId ?? null,
+            item.resolvido.cstIcmsEscriturado ?? null,
+            item.resolvido.csosnEscriturado ?? null,
+          ]),
+        ]),
+        ...ctesPreparadas.map(({ documento, preparada }) => [
+          'cte',
+          documento.id,
+          documento.revisao,
+          JSON.stringify(preparada),
+        ]),
+        ['cte-falhas', ctesComFalha],
+      ]),
+      documentos,
+      itens,
+      documentosPreparados,
+      ctesPreparadas,
+      ctesComFalha,
+      cfopOriginalPorItem,
+    };
+  }
+
+  /** Grava um plano já montado, sob os locks do protocolo e com revalidação. */
+  private async aplicarPlano(clienteId: string, plano: PlanoComDados) {
+    const {
+      itens,
+      documentosPreparados,
+      ctesPreparadas,
+      ctesComFalha,
+      cfopOriginalPorItem,
+    } = plano;
+    let itensParaRevisao = 0;
     await this.database.db.transaction(async (tx) => {
-      await this.travarEExigirPlanoVigente(tx, input.clienteId, {
+      await this.travarEExigirPlanoVigente(tx, clienteId, {
         documentos: [
           ...documentosPreparados.map((preparado) => ({
             documento: preparado.documento,
@@ -448,20 +550,10 @@ export class EscrituracaoFiscalService {
         ],
       });
       for (const preparado of documentosPreparados) {
-        // Falha temporária de leitura não regride uma conferência anterior.
-        const conferenciaPreservada =
-          preparado.leitura.estado === 'XML_INDISPONIVEL' &&
-          preparado.documento.integridadeStatus === 'OK';
-        const pendingReview =
-          (!preparado.parsed && !conferenciaPreservada) ||
-          preparado.itens.some((item) => item.resolvido.revisaoNecessaria) ||
-          (preparado.parsed !== null &&
-            documentoNfePrecisaRevisao(
-              preparado.parsed,
-              preparado.itens.map((item) => ({
-                cfopRevisaoNecessaria: item.resolvido.revisaoNecessaria,
-              })),
-            ));
+        const pendingReview = documentoTemPendencia(
+          preparado,
+          preparado.documento.integridadeStatus,
+        );
         for (const item of preparado.itens) {
           if (item.resolvido.revisaoNecessaria) itensParaRevisao += 1;
           const alterados = await tx
@@ -541,7 +633,7 @@ export class EscrituracaoFiscalService {
           .where(eq(documentosFiscais.id, cte.documento.id));
         await this.fiscalCteService.persistirEscrituracao(tx, {
           documentoFiscalId: cte.documento.id,
-          clienteId: input.clienteId,
+          clienteId: clienteId,
           chaveAcesso: cte.documento.chaveAcesso,
           preparada: cte.preparada,
         });
