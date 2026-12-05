@@ -3,6 +3,11 @@ import {
   type PerfilClassificacaoCache,
 } from './classificacao-destinacao.service';
 import {
+  integridadeParaLeituraFalha,
+  lerXmlArmazenado,
+  type LeituraXmlArmazenado,
+} from './leitura-xml-armazenado';
+import {
   aptidaoParaUpdate,
   decidirAptidaoDocumento,
 } from './politica-aptidao-documento';
@@ -20,10 +25,7 @@ import {
   documentosFiscaisItens,
 } from '../../database/schema';
 import { StorageService } from '../../storage/storage.service';
-import {
-  parseManualFiscalXml,
-  type ParsedDocumentoFiscal,
-} from './dfe-document.parser';
+import { type ParsedDocumentoFiscal } from './dfe-document.parser';
 import {
   CfopService,
   type CfopResolvido,
@@ -46,6 +48,7 @@ interface DocumentoReprocessado {
   modelo: string;
   situacao: string;
   manifestacaoStatus: string;
+  integridadeStatus: string;
   tpNfXml: string | null;
   xmlKey: string;
 }
@@ -103,6 +106,7 @@ export class EscrituracaoFiscalService {
         modelo: documentosFiscais.modelo,
         situacao: documentosFiscais.situacao,
         manifestacaoStatus: documentosFiscais.manifestacaoStatus,
+        integridadeStatus: documentosFiscais.integridadeStatus,
         tpNfXml: documentosFiscais.tpNfXml,
         xmlKey: documentosFiscais.xmlKey,
       })
@@ -172,6 +176,7 @@ export class EscrituracaoFiscalService {
         cstCofins: string | null;
       }>;
       parsed: ParsedDocumentoFiscal | null;
+      leitura: LeituraXmlArmazenado;
     }> = [];
     const ctesPreparadas: Array<{
       documento: DocumentoReprocessado;
@@ -182,30 +187,26 @@ export class EscrituracaoFiscalService {
 
     // O parse não modifica o banco. Lotes pequenos limitam downloads simultâneos
     // do R2; Promise.all preserva a posição original de cada documento.
-    const parsedDocumentos: Array<ParsedDocumentoFiscal | null> = [];
+    const leituras: LeituraXmlArmazenado[] = [];
     for (
       let inicio = 0;
       inicio < documentos.length;
       inicio += XML_PARSE_BATCH_SIZE
     ) {
       const lote = documentos.slice(inicio, inicio + XML_PARSE_BATCH_SIZE);
-      parsedDocumentos.push(
-        ...(await Promise.all(
-          lote.map((documento) =>
-            documento.modelo === '57'
-              ? this.parseStoredCte(documento)
-              : this.parseStoredDocument(documento),
-          ),
-        )),
+      leituras.push(
+        ...(await Promise.all(lote.map((documento) => this.lerXml(documento)))),
       );
     }
 
     const lotes = documentos.map((documento, indice) => {
-      const parsed = parsedDocumentos[indice] ?? null;
+      const leitura = leituras[indice];
+      // Só um XML íntegro e da mesma identidade alimenta a classificação.
+      const parsed = leitura.estado === 'LIDO' ? leitura.parsed : null;
       const tpNfXml = isTpNf(documento.tpNfXml)
         ? documento.tpNfXml
         : (parsed?.tpNfXml ?? '1');
-      return { documento, parsed, tpNfXml };
+      return { documento, parsed, tpNfXml, leitura };
     });
     // As compras com tpNF=1 precisam ter a classificação calculada antes das
     // devoluções com tpNF=0 que as referenciam, dentro da mesma execução.
@@ -213,7 +214,7 @@ export class EscrituracaoFiscalService {
       ...lotes.filter(({ tpNfXml }) => tpNfXml === '1'),
       ...lotes.filter(({ tpNfXml }) => tpNfXml === '0'),
     ];
-    for (const { documento, parsed, tpNfXml } of ordem) {
+    for (const { documento, parsed, tpNfXml, leitura } of ordem) {
       if (documento.modelo === '57') {
         if (!parsed?.cteEscrituracao) {
           ctesComFalha += 1;
@@ -352,21 +353,27 @@ export class EscrituracaoFiscalService {
         tpNfInferido: !isTpNf(documento.tpNfXml) && !parsed,
         itens: itensPreparados,
         parsed,
+        leitura,
       });
     }
 
     let itensParaRevisao = 0;
     await this.database.db.transaction(async (tx) => {
       for (const preparado of documentosPreparados) {
+        // Falha temporária de leitura não regride uma conferência anterior.
+        const conferenciaPreservada =
+          preparado.leitura.estado === 'XML_INDISPONIVEL' &&
+          preparado.documento.integridadeStatus === 'OK';
         const pendingReview =
-          !preparado.parsed ||
+          (!preparado.parsed && !conferenciaPreservada) ||
           preparado.itens.some((item) => item.resolvido.revisaoNecessaria) ||
-          documentoNfePrecisaRevisao(
-            preparado.parsed,
-            preparado.itens.map((item) => ({
-              cfopRevisaoNecessaria: item.resolvido.revisaoNecessaria,
-            })),
-          );
+          (preparado.parsed !== null &&
+            documentoNfePrecisaRevisao(
+              preparado.parsed,
+              preparado.itens.map((item) => ({
+                cfopRevisaoNecessaria: item.resolvido.revisaoNecessaria,
+              })),
+            ));
         for (const item of preparado.itens) {
           if (item.resolvido.revisaoNecessaria) itensParaRevisao += 1;
           const alterados = await tx
@@ -421,10 +428,9 @@ export class EscrituracaoFiscalService {
             ),
             ...(preparado.parsed
               ? buildDocumentoFiscalSpedMetadata(preparado.parsed)
-              : {
-                  integridadeConferida: false,
-                  integridadeStatus: 'NAO_CONFERIDA' as const,
-                }),
+              : preparado.leitura.estado === 'LIDO'
+                ? {}
+                : (integridadeParaLeituraFalha(preparado.leitura) ?? {})),
             atualizadoEm: sql`clock_timestamp()`,
           })
           .where(eq(documentosFiscais.id, preparado.documento.id));
@@ -447,6 +453,9 @@ export class EscrituracaoFiscalService {
       }
     });
 
+    const contarLeituras = (estado: LeituraXmlArmazenado['estado']) =>
+      documentosPreparados.filter((item) => item.leitura.estado === estado)
+        .length;
     return {
       documentosProcessados:
         documentosPreparados.length + ctesPreparadas.length,
@@ -458,36 +467,36 @@ export class EscrituracaoFiscalService {
       documentosComFalhaIntegridade: documentosPreparados.filter(
         (item) => !item.parsed,
       ).length,
+      documentosComXmlIndisponivel: contarLeituras('XML_INDISPONIVEL'),
+      documentosComXmlMalformado: contarLeituras('XML_MALFORMADO'),
+      documentosComIdentidadeDivergente: contarLeituras(
+        'IDENTIDADE_DIVERGENTE',
+      ),
+      documentosComIntegridadeDivergente: documentosPreparados.filter(
+        (item) => item.parsed?.integridade.status === 'DIVERGENTE',
+      ).length,
       ctesAtualizados: ctesPreparadas.length,
       ctesComFalha,
       sucesso: true as const,
     };
   }
 
-  private async parseStoredDocument(documento: DocumentoReprocessado) {
-    try {
-      const xml = await this.storage.download(documento.xmlKey);
-      const parsed = parseManualFiscalXml(xml.toString('utf8'));
-      return parsed.status === 'DOCUMENTO' ? parsed.documento : null;
-    } catch {
-      return null;
-    }
-  }
-
-  private async parseStoredCte(documento: DocumentoReprocessado) {
-    try {
-      const xml = await this.storage.download(documento.xmlKey);
-      const parsed = parseManualFiscalXml(xml.toString('utf8'));
-      return parsed.status === 'DOCUMENTO' &&
-        parsed.documento.tipoDocumento === 'CTE'
-        ? parsed.documento
-        : null;
-    } catch {
-      return null;
-    }
+  private async lerXml(
+    documento: DocumentoReprocessado,
+  ): Promise<LeituraXmlArmazenado> {
+    const leitura = await lerXmlArmazenado(documento, (key) =>
+      this.storage.download(key),
+    );
+    // CT-e só aceita XML de CT-e; qualquer outro documento é conteúdo inválido.
+    if (
+      leitura.estado === 'LIDO' &&
+      documento.modelo === '57' &&
+      leitura.parsed.tipoDocumento !== 'CTE'
+    )
+      return { estado: 'XML_MALFORMADO' };
+    return leitura;
   }
 }
-
 function readUf(value: Record<string, unknown> | null) {
   const uf = value?.uf;
   return typeof uf === 'string' && uf.trim() ? uf.trim().toUpperCase() : null;
