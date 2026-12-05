@@ -145,6 +145,7 @@ export class EscrituracaoFiscalService {
     }
     const perfilCache: PerfilClassificacaoCache = new Map();
     const resolucaoCache = new Map<string, CfopResolvido>();
+    const itensRecalculados = new Map<string, CfopResolvido>();
     const documentosPreparados: Array<{
       documento: DocumentoReprocessado;
       tpNfXml: '0' | '1';
@@ -189,8 +190,20 @@ export class EscrituracaoFiscalService {
       );
     }
 
-    for (const [indice, documento] of documentos.entries()) {
+    const lotes = documentos.map((documento, indice) => {
       const parsed = parsedDocumentos[indice] ?? null;
+      const tpNfXml = isTpNf(documento.tpNfXml)
+        ? documento.tpNfXml
+        : (parsed?.tpNfXml ?? '1');
+      return { documento, parsed, tpNfXml };
+    });
+    // As compras com tpNF=1 precisam ter a classificação calculada antes das
+    // devoluções com tpNF=0 que as referenciam, dentro da mesma execução.
+    const ordem = [
+      ...lotes.filter(({ tpNfXml }) => tpNfXml === '1'),
+      ...lotes.filter(({ tpNfXml }) => tpNfXml === '0'),
+    ];
+    for (const { documento, parsed, tpNfXml } of ordem) {
       if (documento.modelo === '57') {
         if (!parsed?.cteEscrituracao) {
           ctesComFalha += 1;
@@ -213,9 +226,6 @@ export class EscrituracaoFiscalService {
         });
         continue;
       }
-      const tpNfXml = isTpNf(documento.tpNfXml)
-        ? documento.tpNfXml
-        : (parsed?.tpNfXml ?? '1');
       const tipoOperacao = this.cfopService.determinarTipoOperacaoEscriturada(
         cliente.cnpj,
         documento.emitenteCnpjCpf,
@@ -233,6 +243,7 @@ export class EscrituracaoFiscalService {
               documentosReferenciados:
                 parsed?.documentosReferenciados ??
                 documento.documentosReferenciados,
+              itensRecalculados,
             })
           : null;
       const parsedItens = new Map(
@@ -309,6 +320,9 @@ export class EscrituracaoFiscalService {
             compraReferenciada,
           });
           resolucaoCache.set(cacheKey, resolvido);
+        }
+        if (tpNfXml === '1' && tipoOperacao === 'ENTRADA') {
+          itensRecalculados.set(item.id, resolvido);
         }
         itensPreparados.push({
           id: item.id,

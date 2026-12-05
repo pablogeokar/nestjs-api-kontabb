@@ -271,6 +271,7 @@ export class CfopService {
     clienteCnpjCpf: string;
     emitenteCnpjCpf: string;
     documentosReferenciados?: ReferenciasDocumento;
+    itensRecalculados?: ReadonlyMap<string, CfopResolvido>;
   }) {
     const chaves = [
       ...new Set(
@@ -282,6 +283,7 @@ export class CfopService {
     if (chaves.length === 0) return null;
     const itens = await this.database.db
       .select({
+        id: documentosFiscaisItens.id,
         chaveAcesso: documentosFiscais.chaveAcesso,
         codigoProduto: documentosFiscaisItens.codigoProduto,
         cfop: documentosFiscaisItens.cfop,
@@ -321,9 +323,14 @@ export class CfopService {
     const compras = new Map<string, CompraReferenciada | null>();
     for (const item of itens) {
       if (!item.codigoProduto) continue;
+      const recalculado = params.itensRecalculados?.get(item.id);
+      const revisao = recalculado?.revisaoNecessaria ?? item.revisao;
+      const destinacaoSugerida = recalculado
+        ? (recalculado.classificacao?.destinacao ?? null)
+        : item.destinacaoInferida;
       const compra = {
-        cfop: item.revisao ? null : item.cfop,
-        destinacaoSugerida: item.revisao ? item.destinacaoInferida : null,
+        cfop: revisao ? null : (recalculado?.cfop ?? item.cfop),
+        destinacaoSugerida: revisao ? destinacaoSugerida : null,
       };
       const anterior = compras.get(item.codigoProduto);
       if (anterior === undefined) {

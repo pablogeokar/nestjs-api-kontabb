@@ -59,6 +59,7 @@ describe('CfopService', () => {
     ['1202', '1102', '5202'],
     ['2202', '2102', '6202'],
     ['2410', '2403', '6411'],
+    ['1411', '1403', '5411'],
     ['1411', '1407', '5413'],
     ['1202', '1126', '5210'],
     ['2202', '2128', '6210'],
@@ -78,6 +79,57 @@ describe('CfopService', () => {
         cfop: esperado,
         origemResolucao: 'EQUIVALENCIA',
         revisaoNecessaria: false,
+      });
+    },
+  );
+
+  it.each([
+    ['5405', true, '1403', false, '1403'],
+    ['1403', false, '1407', false, '1407'],
+    ['1403', false, '5405', true, null],
+  ])(
+    'prioriza a classificação da compra recalculada no mesmo lote',
+    async (
+      cfopAnterior,
+      revisaoAnterior,
+      cfop,
+      revisaoNecessaria,
+      esperado,
+    ) => {
+      const chave = '1'.repeat(44);
+      const select = jest.fn().mockReturnValue({
+        from: () => ({
+          innerJoin: () => ({
+            where: () =>
+              Promise.resolve([
+                {
+                  id: 'item-compra',
+                  chaveAcesso: chave,
+                  codigoProduto: 'PROD-1',
+                  cfop: cfopAnterior,
+                  revisao: revisaoAnterior,
+                  destinacaoInferida: null,
+                },
+              ]),
+          }),
+        }),
+      });
+      const service = new CfopService({ db: { select } } as never, {} as never);
+      const compras = await service.carregarCompraReferenciada({
+        clienteId: 'cliente-1',
+        clienteCnpjCpf: '12345678000195',
+        emitenteCnpjCpf: '98765432000110',
+        documentosReferenciados: [{ tipo: 'NFE', chaveAcesso: chave }],
+        itensRecalculados: new Map([
+          [
+            'item-compra',
+            { cfop, revisaoNecessaria, origemResolucao: 'REGRA_CLIENTE' },
+          ],
+        ]),
+      });
+      expect(compras?.get('PROD-1')).toEqual({
+        cfop: esperado,
+        destinacaoSugerida: null,
       });
     },
   );
