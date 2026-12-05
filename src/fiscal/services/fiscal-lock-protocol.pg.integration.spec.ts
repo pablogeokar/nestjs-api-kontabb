@@ -563,6 +563,81 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
       expect(previa.documentos.total).toBe(0);
     });
 
+    it('separa mudança fiscal de mudança só de registro de motivo e filtra a lista', async () => {
+      // Documento A: já pendente, com item em revisão sem motivo gravado
+      // (anterior ao contrato). O reprocessamento só acrescenta o motivo.
+      const a = await criarDocumento({
+        escrituracaoStatus: 'PENDENTE_REVISAO',
+      });
+      await db
+        .update(schema.documentosFiscaisItens)
+        .set({
+          cfop: '1102',
+          // Produto próprio: a resolução é memorizada por contexto no lote.
+          codigoProduto: 'PA',
+          cfopRevisaoNecessaria: true,
+          cfopMotivosRevisao: [],
+        })
+        .where(eq(schema.documentosFiscaisItens.documentoFiscalId, a.id));
+      const [itemA] = await db
+        .select({ id: schema.documentosFiscaisItens.id })
+        .from(schema.documentosFiscaisItens)
+        .where(eq(schema.documentosFiscaisItens.documentoFiscalId, a.id));
+      // Documento B: o CFOP muda de 5102 para 1102.
+      const b = await criarDocumento();
+      const servico = criarReprocessador(xmlIndisponivel);
+      const cfop = (
+        servico as unknown as {
+          cfopService: {
+            resolverCfopEquivalenteDetalhado: (p: {
+              itemId?: string;
+            }) => unknown;
+          };
+        }
+      ).cfopService;
+      const original = cfop.resolverCfopEquivalenteDetalhado;
+      cfop.resolverCfopEquivalenteDetalhado = (params) =>
+        params.itemId === itemA.id
+          ? Promise.resolve({
+              cfop: '1102',
+              revisaoNecessaria: true,
+              origemResolucao: 'PENDENTE_CLASSIFICACAO',
+              motivosRevisao: ['DESTINACAO_AMBIGUA'],
+            })
+          : original(params);
+      const filtro = {
+        clienteId,
+        dataInicio: new Date('2026-10-05T00:00:00'),
+        dataFim: new Date('2026-10-05T23:59:59'),
+      };
+      const todos = await servico.previa({ ...filtro, tamanhoPagina: 100 });
+      const fiscais = await servico.previa({
+        ...filtro,
+        tamanhoPagina: 100,
+        somenteFiscais: true,
+      });
+      type Linha = { documento_id: string; mudanca_fiscal: boolean };
+      const lista = (p: typeof todos) => p.documentos.itens as Linha[];
+      expect(
+        lista(todos).find((d) => d.documento_id === a.id)?.mudanca_fiscal,
+      ).toBe(false);
+      expect(
+        lista(todos).find((d) => d.documento_id === b.id)?.mudanca_fiscal,
+      ).toBe(true);
+      // Mudança fiscal vem antes na lista.
+      const ordem = lista(todos).map((d) => d.mudanca_fiscal);
+      expect(ordem).toEqual([...ordem].sort((x, y) => Number(y) - Number(x)));
+      // O filtro esconde só a lista; contagens e versão são as mesmas.
+      expect(lista(fiscais).map((d) => d.documento_id)).not.toContain(a.id);
+      expect(lista(fiscais).map((d) => d.documento_id)).toContain(b.id);
+      expect(fiscais.contagens).toEqual(todos.contagens);
+      expect(fiscais.versao).toBe(todos.versao);
+      expect(todos.contagens.itens_so_registro).toBeGreaterThanOrEqual(1);
+      expect(todos.contagens.itens_com_mudanca_fiscal).toBeGreaterThanOrEqual(
+        1,
+      );
+    });
+
     it('a paginação por documento é estável e informa o total', async () => {
       const docs = await Promise.all([
         criarDocumento(),

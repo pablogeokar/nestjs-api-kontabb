@@ -276,4 +276,12 @@ export class PreviaReprocessamentoDto {
   @Min(1)
   @Max(100)
   tamanhoPagina?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Lista só documentos com mudança de CFOP, CST/CSOSN, sentido ou revisão. As contagens e a versão não mudam.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  somenteFiscais?: boolean;
 }

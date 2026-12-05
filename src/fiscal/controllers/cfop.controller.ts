@@ -212,6 +212,7 @@ export class AdminEscrituracaoFiscalController {
         dataFim: parseFiscalEndDate(body.dataFim),
         pagina: body.pagina,
         tamanhoPagina: body.tamanhoPagina,
+        somenteFiscais: body.somenteFiscais,
       }),
     };
   }

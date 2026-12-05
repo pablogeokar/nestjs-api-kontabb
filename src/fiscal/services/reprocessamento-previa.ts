@@ -133,11 +133,28 @@ export type TipoMudancaItem =
   'CFOP' | 'CST_CSOSN' | 'SENTIDO' | 'REVISAO' | 'MOTIVOS' | 'SUGESTAO';
 
 /**
+ * Mudanças que alteram a escrituração (o que vai para livros e EFD). As demais
+ * (motivos e sugestão) só registram a explicação de uma revisão que já existia,
+ * como no primeiro reprocessamento depois do contrato de motivos.
+ */
+const TIPOS_FISCAIS: ReadonlySet<TipoMudancaItem> = new Set([
+  'CFOP',
+  'CST_CSOSN',
+  'SENTIDO',
+  'REVISAO',
+]);
+
+/**
  * Resume o plano sem expor chaves completas, XML ou conteúdo de documentos.
  * Os documentos listados são só os que mudam, em ordem estável de chave.
  */
 export function resumirPlano(
-  filtro: FiltroReprocessamento & { pagina?: number; tamanhoPagina?: number },
+  filtro: FiltroReprocessamento & {
+    pagina?: number;
+    tamanhoPagina?: number;
+    /** Lista só documentos com mudança fiscal (contagens e versão não mudam). */
+    somenteFiscais?: boolean;
+  },
   plano: PlanoParaResumo | { vazio: true; versao: string },
   integridadePorDocumento: ReadonlyMap<string, string> = new Map(),
 ) {
@@ -156,6 +173,7 @@ export function resumirPlano(
       data_fim: filtro.dataFim?.toISOString() ?? null,
       // O recorte é a data de emissão do documento, não a data fiscal da obrigação.
       data_filtrada: 'EMISSAO' as const,
+      somente_fiscais: Boolean(filtro.somenteFiscais),
     },
   };
   if ('vazio' in plano && plano.vazio)
@@ -175,7 +193,11 @@ export function resumirPlano(
     p.documentosPreparados.length + p.ctesPreparadas.length;
   contagens.ctes_analisados = p.ctesPreparadas.length;
   contagens.ctes_com_falha = p.ctesComFalha;
-  const documentosMudados: Array<{ ordem: string; linha: unknown }> = [];
+  const documentosMudados: Array<{
+    fiscal: boolean;
+    ordem: string;
+    linha: unknown;
+  }> = [];
 
   for (const preparado of p.documentosPreparados) {
     const itensAlterados: Array<Record<string, unknown>> = [];
@@ -221,6 +243,9 @@ export function resumirPlano(
         continue;
       }
       contagens.itens_alterados += 1;
+      const fiscal = tipos.some((t) => TIPOS_FISCAIS.has(t));
+      if (fiscal) contagens.itens_com_mudanca_fiscal += 1;
+      else contagens.itens_so_registro += 1;
       for (const t of tipos) porTipo[t] = (porTipo[t] ?? 0) + 1;
       itensAlterados.push({
         numero_item: antes.numeroItem,
@@ -232,6 +257,7 @@ export function resumirPlano(
         origem_depois: r.origemResolucao,
         sugestao_depois: sugestaoDepois,
         tipos_mudanca: tipos,
+        mudanca_fiscal: fiscal,
       });
     }
     const aptidao = decidirAptidaoDocumento({
@@ -262,7 +288,13 @@ export function resumirPlano(
     // esconderia as mudanças reais.
     if (itensAlterados.length > 0 || aptidaoMuda) {
       contagens.documentos_alterados += 1;
+      const itensFiscais = itensAlterados.filter(
+        (i) => i.mudanca_fiscal,
+      ).length;
+      const mudancaFiscal = itensFiscais > 0 || aptidaoMuda;
+      if (mudancaFiscal) contagens.documentos_com_mudanca_fiscal += 1;
       documentosMudados.push({
+        fiscal: mudancaFiscal,
         ordem: preparado.documento.chaveAcesso,
         linha: {
           documento_id: preparado.documento.id,
@@ -274,12 +306,23 @@ export function resumirPlano(
           motivos_aptidao: aptidao.motivos,
           leitura_xml: estado,
           itens_alterados: itensAlterados.length,
-          itens: itensAlterados,
+          itens_com_mudanca_fiscal: itensFiscais,
+          mudanca_fiscal: mudancaFiscal,
+          // Mudanças fiscais primeiro dentro do documento.
+          itens: [...itensAlterados].sort(
+            (a, b) => Number(b.mudanca_fiscal) - Number(a.mudanca_fiscal),
+          ),
         },
       });
     }
   }
-  documentosMudados.sort((a, b) => (a.ordem < b.ordem ? -1 : 1));
+  // Documentos com mudança fiscal primeiro; depois a ordem estável da chave.
+  documentosMudados.sort((a, b) =>
+    a.fiscal !== b.fiscal ? (a.fiscal ? -1 : 1) : a.ordem < b.ordem ? -1 : 1,
+  );
+  const listados = filtro.somenteFiscais
+    ? documentosMudados.filter((d) => d.fiscal)
+    : documentosMudados;
   const inicio = (pagina - 1) * tamanho;
   return {
     ...base,
@@ -289,10 +332,8 @@ export function resumirPlano(
     documentos: {
       pagina,
       tamanho_pagina: tamanho,
-      total: documentosMudados.length,
-      itens: documentosMudados
-        .slice(inicio, inicio + tamanho)
-        .map((d) => d.linha),
+      total: listados.length,
+      itens: listados.slice(inicio, inicio + tamanho).map((d) => d.linha),
     },
   };
 }
@@ -302,10 +343,13 @@ function contagensVazias() {
     documentos_analisados: 0,
     itens_analisados: 0,
     itens_alterados: 0,
+    itens_com_mudanca_fiscal: 0,
+    itens_so_registro: 0,
     itens_inalterados: 0,
     itens_em_revisao_depois: 0,
     itens_novos_em_revisao: 0,
     documentos_alterados: 0,
+    documentos_com_mudanca_fiscal: 0,
     documentos_pendentes_depois: 0,
     documentos_bloqueados: 0,
     documentos_com_xml_indisponivel: 0,

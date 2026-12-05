@@ -153,7 +153,11 @@ export class EscrituracaoFiscalService {
 
   /** Prévia somente leitura: o que o reprocessamento mudaria, sem gravar. */
   async previa(
-    input: FiltroReprocessamento & { pagina?: number; tamanhoPagina?: number },
+    input: FiltroReprocessamento & {
+      pagina?: number;
+      tamanhoPagina?: number;
+      somenteFiscais?: boolean;
+    },
   ) {
     validarFiltro(input);
     const plano = await this.montarPlano(input, this.limiteDocumentosPrevia);
