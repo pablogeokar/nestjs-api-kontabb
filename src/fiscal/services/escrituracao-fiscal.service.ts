@@ -77,7 +77,7 @@ interface DocumentoReprocessado {
 
 // Downloads simultâneos de XML. Sobe de 4 para 8 para caber no prazo de 30 s do
 // proxy do frontend; valor ainda não medido contra o R2 em lote real.
-const XML_PARSE_BATCH_SIZE = 8;
+export const XML_PARSE_BATCH_SIZE = 8;
 /**
  * Máximo de documentos por prévia e por aplicação versionada. O reprocessamento
  * lê todos os XMLs do recorte antes de calcular, e uma chamada HTTP acima do

@@ -3,7 +3,10 @@ import {
   documentosFiscais,
   documentosFiscaisItens,
 } from '../../database/schema';
-import { EscrituracaoFiscalService } from './escrituracao-fiscal.service';
+import {
+  EscrituracaoFiscalService,
+  XML_PARSE_BATCH_SIZE,
+} from './escrituracao-fiscal.service';
 
 describe('EscrituracaoFiscalService', () => {
   it('reprocessa cabeçalho e itens preservando CFOP XML e gravando o equivalente', async () => {
@@ -475,7 +478,8 @@ describe('EscrituracaoFiscalService', () => {
   });
 
   it('limita os downloads de XML e preserva a ordem de processamento', async () => {
-    const documentos = Array.from({ length: 5 }, (_, indice) => ({
+    const TOTAL = XML_PARSE_BATCH_SIZE + 1;
+    const documentos = Array.from({ length: TOTAL }, (_, indice) => ({
       id: `doc-${indice}`,
       emitenteCnpjCpf: `emitente-${indice}`,
       modelo: '55',
@@ -555,26 +559,24 @@ describe('EscrituracaoFiscalService', () => {
     liberarPrimeiro();
     const resultado = await processamento;
 
-    expect(chamadasAntesDaLiberacao).toEqual([
-      'xml-0',
-      'xml-1',
-      'xml-2',
-      'xml-3',
-    ]);
+    // Só um lote de downloads começa enquanto o primeiro XML está pendente.
+    expect(chamadasAntesDaLiberacao).toEqual(
+      Array.from({ length: XML_PARSE_BATCH_SIZE }, (_, i) => `xml-${i}`),
+    );
     expect(updatesAntesDaLiberacao).toBe(0);
-    expect(download).toHaveBeenCalledTimes(5);
+    expect(download).toHaveBeenCalledTimes(TOTAL);
     expect(ordemDeProcessamento).toEqual(
       documentos.map((documento) => documento.emitenteCnpjCpf),
     );
-    expect(update).toHaveBeenCalledTimes(5);
+    expect(update).toHaveBeenCalledTimes(TOTAL);
     expect(resultado).toEqual({
-      documentosProcessados: 5,
+      documentosProcessados: TOTAL,
       itensAtualizados: 0,
       itensParaRevisao: 0,
       documentosComTpNfInferido: 0,
-      documentosComFalhaIntegridade: 5,
+      documentosComFalhaIntegridade: TOTAL,
       documentosComXmlIndisponivel: 0,
-      documentosComXmlMalformado: 5,
+      documentosComXmlMalformado: TOTAL,
       documentosComIdentidadeDivergente: 0,
       documentosComIntegridadeDivergente: 0,
       ctesAtualizados: 0,
