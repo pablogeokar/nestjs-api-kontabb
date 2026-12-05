@@ -132,6 +132,14 @@ const ENTRADAS: CfopDef[] = [
     grupo: 'Compras',
     categoria: 'COMPRA_INSUMO',
   },
+  {
+    codigo: '1128',
+    descricao:
+      'Compra para utilização na prestação de serviço sujeita ao ISSQN',
+    grupo: 'Compras',
+    categoria: 'COMPRA_INSUMO',
+    credito: false,
+  },
 
   // Compras para comercialização (revenda)
   {
@@ -644,6 +652,12 @@ const SAIDAS: CfopDef[] = [
     categoria: 'DEVOLUCAO',
   },
   {
+    codigo: '5210',
+    descricao: 'Devolução de compra para utilização na prestação de serviço',
+    grupo: 'Devoluções',
+    categoria: 'DEVOLUCAO',
+  },
+  {
     codigo: '5410',
     descricao:
       'Devolução de compra para industrialização de mercadoria sujeita à substituição tributária',
@@ -935,6 +949,7 @@ const FINAIS_INTER_ENTRADA = new Set([
   '124',
   '125',
   '126',
+  '128',
   '102',
   '113',
   '117',
@@ -1001,6 +1016,7 @@ const FINAIS_INTER_SAIDA = new Set([
   '202',
   '208',
   '209',
+  '210',
   '410',
   '411',
   '412',

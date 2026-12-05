@@ -55,6 +55,7 @@ import {
   documentoNfePrecisaRevisao,
 } from './documento-fiscal-sped-metadata';
 import { normalizeFiscalTaxId } from './fiscal-identifier';
+import { devolucaoCompraDocumentoSql } from './documento-fiscal-operacao';
 
 export interface FiscalSyncResult {
   status:
@@ -777,6 +778,7 @@ export class DistribuicaoDfeService {
               WHERE item_revisao.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
             ), false)
           END`,
+          devolucaoCompra: devolucaoCompraDocumentoSql(),
           destinatarioCnpjCpf: documentosFiscais.destinatarioCnpjCpf,
           destinatarioRazaoSocial: documentosFiscais.destinatarioRazaoSocial,
           codigoVerificacao: documentosFiscais.codigoVerificacao,
@@ -818,6 +820,7 @@ export class DistribuicaoDfeService {
       uf_origem: row.ufOrigem,
       cfops_escriturados: row.cfopsEscriturados,
       cfop_revisao_pendente: row.cfopRevisaoPendente,
+      devolucao_compra: row.devolucaoCompra,
       destinatario_cnpj_cpf: row.destinatarioCnpjCpf,
       destinatario_razao_social: row.destinatarioRazaoSocial,
       codigo_verificacao: row.codigoVerificacao,

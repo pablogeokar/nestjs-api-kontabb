@@ -60,6 +60,8 @@ describe('CfopService', () => {
     ['2202', '2102', '6202'],
     ['2410', '2403', '6411'],
     ['1411', '1407', '5413'],
+    ['1202', '1126', '5210'],
+    ['2202', '2128', '6210'],
   ])(
     'classifica %s com a compra confirmada %s como %s',
     async (cfopXml, compra, esperado) => {

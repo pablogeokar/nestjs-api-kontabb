@@ -31,6 +31,11 @@ import {
 import { FiscalCteService } from './fiscal-cte.service';
 import { convertDirection } from './cfop.service';
 import {
+  devolucaoCompraDocumentoSql,
+  devolucaoCompraItemSql,
+  documentoFiscalIdExterno,
+} from './documento-fiscal-operacao';
+import {
   aggregateC190Analitico,
   normalizeC190Cst,
   type C190ItemInput,
@@ -44,6 +49,16 @@ import {
 } from './decisao-credito';
 
 const cfopsXml = alias(cfops, 'cfops_xml_descricao');
+
+const contraparteEhEmitente = sql`(${documentosFiscais.tipoOperacaoEscriturada} = 'ENTRADA'
+  OR (${documentosFiscais.modelo} = '55' AND ${documentosFiscais.tpNfXml} = '0'))`;
+const contraparteNome = sql<string | null>`CASE WHEN ${contraparteEhEmitente}
+  THEN COALESCE(NULLIF(BTRIM(${documentosFiscais.emitenteRazaoSocial}), ''), NULLIF(${documentosFiscais.emitenteCnpjCpf}, ''))
+  ELSE COALESCE(NULLIF(BTRIM(${documentosFiscais.destinatarioRazaoSocial}), ''), NULLIF(${documentosFiscais.destinatarioCnpjCpf}, '')) END`;
+const contraparteUf = sql<
+  string | null
+>`NULLIF(UPPER(BTRIM(CASE WHEN ${contraparteEhEmitente}
+  THEN ${documentosFiscais.emitenteDados} ->> 'uf' ELSE ${documentosFiscais.destinatarioDados} ->> 'uf' END)), '')`;
 
 const SIMPLES_SEM_APURACAO_OBSERVACAO =
   'Cliente optante pelo Simples Nacional — ICMS recolhido via DAS. Apuração de débito/crédito não aplicável.';
@@ -262,12 +277,7 @@ export class FiscalItensService {
     const valorOperacao = sql`COALESCE(${documentosFiscaisItens.valorBrutoProduto}, 0) + COALESCE(${documentosFiscaisItens.valorFrete}, 0) + COALESCE(${documentosFiscaisItens.valorSeguro}, 0) + COALESCE(${documentosFiscaisItens.valorOutrasDespesas}, 0) - COALESCE(${documentosFiscaisItens.valorDesconto}, 0)`;
     const valorSemTributacao = sql`GREATEST(${valorOperacao} - COALESCE(${documentosFiscaisItens.valorBcIcms}, 0), 0)`;
     const isentaOuNaoTributada = sql`(RIGHT(COALESCE(${documentosFiscaisItens.cstIcms}, ''), 2) IN ('40', '41') OR ${documentosFiscaisItens.csosnIcms} IN ('103', '300', '400'))`;
-    const contraparteNome = sql<
-      string | null
-    >`CASE WHEN ${documentosFiscaisItens.tipoOperacaoEscriturada} = 'ENTRADA' THEN ${documentosFiscais.emitenteRazaoSocial} ELSE ${documentosFiscais.destinatarioRazaoSocial} END`;
-    const contraparteUf = sql<
-      string | null
-    >`CASE WHEN ${documentosFiscaisItens.tipoOperacaoEscriturada} = 'ENTRADA' THEN NULLIF(UPPER(BTRIM(${documentosFiscais.emitenteDados} ->> 'uf')), '') ELSE NULLIF(UPPER(BTRIM(${documentosFiscais.destinatarioDados} ->> 'uf')), '') END`;
+    const devolucaoCompra = sql<boolean>`COALESCE(BOOL_OR(${devolucaoCompraItemSql()}), false)`;
 
     const rows = await this.database.db
       .select({
@@ -279,6 +289,7 @@ export class FiscalItensService {
         numero_documento: documentosFiscais.numeroDocumento,
         contraparte_nome: contraparteNome,
         contraparte_uf: contraparteUf,
+        devolucao_compra: devolucaoCompra,
         tipo_operacao: documentosFiscaisItens.tipoOperacaoEscriturada,
         cfop: documentosFiscaisItens.cfop,
         aliquota_icms: documentosFiscaisItens.aliquotaIcms,
@@ -433,16 +444,20 @@ export class FiscalItensService {
         modelo: documentosFiscais.modelo,
         serie: documentosFiscais.serie,
         numero_documento: documentosFiscais.numeroDocumento,
-        contraparte_nome: sql<
-          string | null
-        >`CASE WHEN ${documentosFiscais.tipoOperacaoEscriturada} = 'ENTRADA' THEN ${documentosFiscais.emitenteRazaoSocial} ELSE ${documentosFiscais.destinatarioRazaoSocial} END`,
-        contraparte_uf: sql<
-          string | null
-        >`CASE WHEN ${documentosFiscais.tipoOperacaoEscriturada} = 'ENTRADA' THEN NULLIF(UPPER(BTRIM(${documentosFiscais.emitenteDados} ->> 'uf')), '') ELSE NULLIF(UPPER(BTRIM(${documentosFiscais.destinatarioDados} ->> 'uf')), '') END`,
+        contraparte_nome: contraparteNome,
+        contraparte_uf: contraparteUf,
+        devolucao_compra: devolucaoCompraDocumentoSql(),
+        cfops_confirmados: sql<string[] | null>`(
+          SELECT CASE WHEN NOT BOOL_OR(${documentosFiscaisItens.cfopRevisaoNecessaria})
+            THEN ARRAY_AGG(DISTINCT ${documentosFiscaisItens.cfop} ORDER BY ${documentosFiscaisItens.cfop}) END
+          FROM ${documentosFiscaisItens}
+          WHERE ${documentosFiscaisItens.documentoFiscalId} = ${documentoFiscalIdExterno}
+        )`,
         tipo_operacao: documentosFiscais.tipoOperacaoEscriturada,
         valor_documento: documentosFiscais.valorTotal,
         situacao: documentosFiscais.situacao,
         escrituracao_status: documentosFiscais.escrituracaoStatus,
+        integridade_status: documentosFiscais.integridadeStatus,
       })
       .from(documentosFiscais)
       .where(and(...conditions))

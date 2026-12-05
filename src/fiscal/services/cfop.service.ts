@@ -34,6 +34,7 @@ import {
   FiscalRuleEngineService,
   type DestinacaoMercadoria,
 } from './fiscal-rule-engine.service';
+import { ehCfopDevolucaoVenda } from './documento-fiscal-operacao';
 
 export type TipoOperacaoEscriturada = 'ENTRADA' | 'SAIDA';
 export type TipoEquivalencia = 'SAIDA_PARA_ENTRADA' | 'ENTRADA_PARA_SAIDA';
@@ -541,7 +542,7 @@ export class CfopService {
     cfopXml: string,
     compra?: CompraReferenciada | null,
   ): Promise<CfopResolvido> {
-    const devolucao = /^[12](20[12]|41[01])$/.test(cfopXml);
+    const devolucao = ehCfopDevolucaoVenda(cfopXml);
     const prefixo = cfopXml[0] === '2' ? '6' : '5';
     const cfopCompra = compra?.cfop;
     const sufixo =

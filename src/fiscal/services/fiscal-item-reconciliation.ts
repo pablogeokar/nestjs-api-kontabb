@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { DatabaseService } from '../../database/database.service';
 import {
   documentosFiscais,
@@ -125,22 +125,25 @@ export function montarPatchAtualizacao(
     }
     patch[chave] = valor;
   }
-  if (cfopManualIncompativel(item, existente)) {
-    patch.cfopRevisaoNecessaria = true;
-    patch.cfopMotivoResolucao =
-      'O CFOP manual precisa ser revisto porque a operação é uma saída para a empresa.';
+  if (mantemCfopManualNaSaida(item, existente)) {
+    const incompativel = !/^[567]/.test(existente.cfop ?? '');
+    patch.cfopRevisaoNecessaria = incompativel;
+    if (incompativel) {
+      patch.cfopMotivoResolucao =
+        'O CFOP manual precisa ser revisto porque a operação é uma saída para a empresa.';
+    }
   }
   return patch;
 }
 
-function cfopManualIncompativel(
+function mantemCfopManualNaSaida(
   item: ItemInsert,
   existente: Pick<ExistingItem, 'cfopManual' | 'cfop'>,
 ) {
   return (
     existente.cfopManual &&
     item.tipoOperacaoEscriturada === 'SAIDA' &&
-    /^[123]/.test(existente.cfop ?? '')
+    Boolean(existente.cfop)
   );
 }
 
@@ -246,16 +249,23 @@ export async function reconciliarItensDocumento<T extends ItemInsert>(
 
   if (
     atualizar.some(({ existente, item }) =>
-      cfopManualIncompativel(item, existente),
+      mantemCfopManualNaSaida(item, existente),
     )
   ) {
     await tx
       .update(documentosFiscais)
-      .set({ escrituracaoStatus: 'PENDENTE_REVISAO' })
+      .set({
+        escrituracaoStatus: sql`CASE
+        WHEN ${documentosFiscais.integridadeStatus} <> 'OK' OR EXISTS (
+          SELECT 1 FROM ${documentosFiscaisItens}
+          WHERE ${documentosFiscaisItens.documentoFiscalId} = ${documentosFiscais.id}
+            AND ${documentosFiscaisItens.cfopRevisaoNecessaria}
+        ) THEN 'PENDENTE_REVISAO' ELSE 'ESCRITURADO' END`,
+      })
       .where(
         and(
           eq(documentosFiscais.id, params.documentoFiscalId),
-          eq(documentosFiscais.escrituracaoStatus, 'ESCRITURADO'),
+          eq(documentosFiscais.escriturado, true),
         ),
       );
   }
