@@ -31,6 +31,7 @@ import {
   type CfopResolvido,
   type TipoOperacaoEscriturada,
 } from './cfop.service';
+import { marcarSentidoIndeterminado } from './cfop.service';
 import { FiscalCteService } from './fiscal-cte.service';
 import { efeitoRegraDoItem } from './efeito-regra-item';
 import { FiscalClosingService } from './fiscal-closing.service';
@@ -252,14 +253,18 @@ export class EscrituracaoFiscalService {
         });
         continue;
       }
-      const tipoOperacao = this.cfopService.determinarTipoOperacaoEscriturada(
+      // `tpNfXml` presumido (documento antigo sem dado recuperável) não é fato:
+      // o sentido fica indeterminado em vez de assumir saída/entrada.
+      const tpNfPresumido = !isTpNf(documento.tpNfXml) && !parsed;
+      const sentido = this.cfopService.analisarSentidoOperacao(
         cliente.cnpj,
         documento.emitenteCnpjCpf,
-        tpNfXml,
+        tpNfPresumido ? null : tpNfXml,
         documento.modelo === '55'
           ? (parsed?.destinatarioCnpjCpf ?? documento.destinatarioCnpjCpf)
           : undefined,
       );
+      const tipoOperacao = sentido.tipo;
       const compras =
         tipoOperacao === 'SAIDA' && tpNfXml === '0'
           ? await this.cfopService.carregarCompraReferenciada({
@@ -354,7 +359,10 @@ export class EscrituracaoFiscalService {
           id: item.id,
           revisao: item.revisao,
           cfopXml,
-          resolvido,
+          resolvido:
+            sentido.indeterminado && !item.cfopManual
+              ? marcarSentidoIndeterminado(resolvido, sentido.motivo)
+              : resolvido,
           cstIcms: parsedItem?.cstIcms ?? item.cstIcms,
           csosnIcms: parsedItem?.csosnIcms ?? item.csosnIcms,
           cstPis: parsedItem?.cstPis ?? item.cstPis,

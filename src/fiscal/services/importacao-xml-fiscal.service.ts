@@ -122,6 +122,7 @@ export interface FiscalXmlReviewIssue {
     | 'CFOP_NAO_CADASTRADO'
     | 'CFOP_DESTINO_NAO_CADASTRADO'
     | 'CFOP_SAIDA_PENDENTE'
+    | 'SENTIDO_INDETERMINADO'
     | 'INTEGRIDADE_XML_DIVERGENTE'
     | 'CTE_PENDENTE_REVISAO';
   mensagem: string;

@@ -86,7 +86,8 @@ export interface CfopResolvido {
   motivoRevisao?:
     | 'CFOP_NAO_CADASTRADO'
     | 'CFOP_DESTINO_NAO_CADASTRADO'
-    | 'CFOP_SAIDA_PENDENTE';
+    | 'CFOP_SAIDA_PENDENTE'
+    | 'SENTIDO_INDETERMINADO';
   cfopSugerido?: string;
   // Efeitos tributários resolvidos pelo motor de regras (opcionais para
   // compatibilidade com chamadas legadas que só resolvem o código).
@@ -99,6 +100,32 @@ export interface CfopResolvido {
   csosnEscriturado?: string | null;
   cstPisEscriturado?: string | null;
   cstCofinsEscriturado?: string | null;
+}
+
+export type SentidoOperacao =
+  | { tipo: TipoOperacaoEscriturada; indeterminado: false }
+  | {
+      tipo: TipoOperacaoEscriturada;
+      indeterminado: true;
+      motivo: 'TPNF_INVALIDO' | 'CLIENTE_NAO_PARTICIPA';
+    };
+
+/**
+ * Sentido indeterminado nunca vira decisão definitiva: o item fica em revisão
+ * com motivo estruturado, e o motivo original da resolução é preservado.
+ */
+export function marcarSentidoIndeterminado(
+  resolvido: CfopResolvido,
+  motivo: 'TPNF_INVALIDO' | 'CLIENTE_NAO_PARTICIPA',
+): CfopResolvido {
+  return {
+    ...resolvido,
+    revisaoNecessaria: true,
+    // Um motivo de revisão mais específico já existente é mantido.
+    motivoRevisao: resolvido.motivoRevisao ?? 'SENTIDO_INDETERMINADO',
+    motivoResolucao:
+      `Sentido da operação indeterminado (${motivo}). ${resolvido.motivoResolucao ?? ''}`.trim(),
+  };
 }
 
 export interface CfopItemRevisao {
@@ -153,6 +180,37 @@ export class CfopService {
       : 'ENTRADA';
   }
 
+  /**
+   * Sentido da escrituração com a certeza da conclusão. O sentido só é
+   * conclusivo quando o declarante participa do documento (emitente ou
+   * destinatário) e `tpNF` é 0 ou 1. Fora disso o tipo devolvido é o padrão
+   * legado (`determinarTipoOperacaoEscriturada`), mas marcado como
+   * indeterminado, para que o pipeline exija revisão em vez de tratar a
+   * suposição como fato.
+   */
+  analisarSentidoOperacao(
+    clienteCnpjCpf: string,
+    emitenteCnpjCpf: string,
+    tpNfXml: string | null | undefined,
+    destinatarioCnpjCpf?: string,
+  ): SentidoOperacao {
+    const tipo = this.determinarTipoOperacaoEscriturada(
+      clienteCnpjCpf,
+      emitenteCnpjCpf,
+      tpNfXml ?? '',
+      destinatarioCnpjCpf,
+    );
+    if (tpNfXml !== '0' && tpNfXml !== '1')
+      return { tipo, indeterminado: true, motivo: 'TPNF_INVALIDO' };
+    const cliente = normalizeTaxId(clienteCnpjCpf);
+    const participa =
+      cliente &&
+      (normalizeTaxId(emitenteCnpjCpf) === cliente ||
+        normalizeTaxId(destinatarioCnpjCpf ?? '') === cliente);
+    if (!participa)
+      return { tipo, indeterminado: true, motivo: 'CLIENTE_NAO_PARTICIPA' };
+    return { tipo, indeterminado: false };
+  }
   async prepararItensEscrituracao<
     T extends {
       cfop: string;
@@ -175,12 +233,13 @@ export class CfopService {
     documentosReferenciados?: ReferenciasDocumento;
     itens: T[];
   }) {
-    const tipoOperacaoEscriturada = this.determinarTipoOperacaoEscriturada(
+    const sentido = this.analisarSentidoOperacao(
       params.clienteCnpjCpf,
       params.emitenteCnpjCpf,
       params.tpNfXml,
       params.destinatarioCnpjCpf,
     );
+    const tipoOperacaoEscriturada = sentido.tipo;
     const compras =
       tipoOperacaoEscriturada === 'SAIDA' && params.tpNfXml === '0'
         ? await this.carregarCompraReferenciada(params)
@@ -224,6 +283,8 @@ export class CfopService {
         });
         resolvidos.set(cacheKey, resolvido);
       }
+      if (sentido.indeterminado)
+        resolvido = marcarSentidoIndeterminado(resolvido, sentido.motivo);
       if (resolvido.revisaoNecessaria && resolvido.motivoRevisao) {
         revisoes.push({
           numeroItem: item.numeroItem ?? index + 1,
@@ -267,6 +328,7 @@ export class CfopService {
 
     return {
       tipoOperacaoEscriturada,
+      sentido,
       itens,
       revisoes,
     };

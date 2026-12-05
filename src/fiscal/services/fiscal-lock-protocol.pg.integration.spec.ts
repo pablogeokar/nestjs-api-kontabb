@@ -120,6 +120,10 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
   function criarReprocessador(download: () => Promise<Buffer>) {
     const cfopService = {
       determinarTipoOperacaoEscriturada: () => 'ENTRADA',
+      analisarSentidoOperacao: () => ({
+        tipo: 'ENTRADA',
+        indeterminado: false,
+      }),
       resolverCfopEquivalenteDetalhado: () =>
         Promise.resolve({
           cfop: '1102',

@@ -63,6 +63,9 @@ describe('EscrituracaoFiscalService', () => {
     );
     const cfopService = {
       determinarTipoOperacaoEscriturada: jest.fn().mockReturnValue('ENTRADA'),
+      analisarSentidoOperacao: jest
+        .fn()
+        .mockReturnValue({ tipo: 'ENTRADA', indeterminado: false }),
       resolverCfopEquivalenteDetalhado: jest.fn().mockResolvedValue({
         cfop: '1102',
         revisaoNecessaria: false,
@@ -173,6 +176,9 @@ describe('EscrituracaoFiscalService', () => {
     );
     const cfopService = {
       determinarTipoOperacaoEscriturada: jest.fn().mockReturnValue('ENTRADA'),
+      analisarSentidoOperacao: jest
+        .fn()
+        .mockReturnValue({ tipo: 'ENTRADA', indeterminado: false }),
       resolverCfopEquivalenteDetalhado: jest.fn().mockResolvedValue({
         cfop: '1102',
         revisaoNecessaria: false,
@@ -219,6 +225,131 @@ describe('EscrituracaoFiscalService', () => {
       cfop: '1102',
       tipoOperacaoEscriturada: 'ENTRADA',
       cfopRevisaoNecessaria: false,
+    });
+    expect(storage.download).toHaveBeenCalledWith('documento.xml');
+  });
+
+  it('tpNF presumido sem XML deixa o sentido indeterminado e os itens em revisão', async () => {
+    const queryResults = [
+      [{ id: 'cliente-1', cnpj: '12345678000195' }],
+      [
+        {
+          id: 'doc-1',
+          emitenteCnpjCpf: '98765432000110',
+          modelo: '55',
+          situacao: 'AUTORIZADA',
+          xmlKey: 'documento.xml',
+          integridadeStatus: 'OK',
+          manifestacaoStatus: 'SEM_MANIFESTACAO',
+        },
+      ],
+      [
+        {
+          id: 'item-1',
+          documentoFiscalId: 'doc-1',
+          numeroItem: 1,
+          cfop: '5102',
+          cfopXml: '5102',
+        },
+      ],
+    ];
+    let queryIndex = 0;
+    const select = jest.fn().mockImplementation(() => ({
+      from: jest.fn().mockReturnValue({
+        where: jest.fn().mockImplementation(() => {
+          const result = queryResults[queryIndex++] ?? [];
+          return queryIndex === 1
+            ? { limit: jest.fn().mockResolvedValue(result) }
+            : Promise.resolve(result);
+        }),
+      }),
+    }));
+    const updates: Array<{ table: unknown; values: Record<string, unknown> }> =
+      [];
+    const tx = {
+      execute: jest.fn().mockResolvedValue(undefined),
+      // Releitura de revisões sob lock: nenhum documento mudou desde o plano.
+      select: jest.fn(() => ({
+        from: () => ({ where: () => Promise.resolve([]) }),
+      })),
+      update: jest.fn((table: unknown) => ({
+        set: jest.fn((values: Record<string, unknown>) => ({
+          where: jest.fn().mockImplementation(() => {
+            updates.push({ table, values });
+            return {
+              returning: jest.fn().mockResolvedValue([{ id: 'item-1' }]),
+            };
+          }),
+        })),
+      })),
+    };
+    const transaction = jest.fn(
+      (callback: (transaction: typeof tx) => Promise<unknown>) => callback(tx),
+    );
+    const analisarSentidoOperacao = jest.fn().mockReturnValue({
+      tipo: 'ENTRADA',
+      indeterminado: true,
+      motivo: 'TPNF_INVALIDO',
+    });
+    const cfopService = {
+      determinarTipoOperacaoEscriturada: jest.fn().mockReturnValue('ENTRADA'),
+      analisarSentidoOperacao: analisarSentidoOperacao,
+      resolverCfopEquivalenteDetalhado: jest.fn().mockResolvedValue({
+        cfop: '1102',
+        revisaoNecessaria: false,
+        origemResolucao: 'GLOBAL',
+      }),
+    };
+    const storage = { download: jest.fn() };
+    const service = new EscrituracaoFiscalService(
+      { db: { select, transaction } } as never,
+      storage as never,
+      cfopService as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      service.reprocessar({ clienteId: 'cliente-1' }),
+    ).resolves.toEqual({
+      documentosProcessados: 1,
+      itensAtualizados: 1,
+      itensParaRevisao: 1,
+      documentosComTpNfInferido: 1,
+      documentosComFalhaIntegridade: 1,
+      documentosComXmlIndisponivel: 1,
+      documentosComXmlMalformado: 0,
+      documentosComIdentidadeDivergente: 0,
+      documentosComIntegridadeDivergente: 0,
+      ctesAtualizados: 0,
+      ctesComFalha: 0,
+      sucesso: true,
+    });
+    expect(updates).toHaveLength(2);
+    expect(updates[1].table).toBe(documentosFiscais);
+    expect(analisarSentidoOperacao).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      null,
+      undefined,
+    );
+    expect(updates[0].values).toMatchObject({
+      cfopRevisaoNecessaria: true,
+      cfopMotivoResolucao: expect.stringContaining('TPNF_INVALIDO'),
+    });
+    expect(updates[1].values).toMatchObject({
+      tpNfXml: '1',
+      tipoOperacaoEscriturada: 'ENTRADA',
+      escrituracaoStatus: 'PENDENTE_REVISAO',
+    });
+    // Falha de leitura não grava integridade: não há conferência a regredir.
+    expect(updates[1].values).not.toHaveProperty('integridadeStatus');
+    expect(updates[0].table).toBe(documentosFiscaisItens);
+    expect(updates[0].values).toMatchObject({
+      cfopXml: '5102',
+      cfop: '1102',
+      tipoOperacaoEscriturada: 'ENTRADA',
+      cfopRevisaoNecessaria: true,
     });
     expect(storage.download).toHaveBeenCalledWith('documento.xml');
   });
@@ -283,6 +414,9 @@ describe('EscrituracaoFiscalService', () => {
     );
     const cfopService = {
       determinarTipoOperacaoEscriturada: jest.fn().mockReturnValue('ENTRADA'),
+      analisarSentidoOperacao: jest
+        .fn()
+        .mockReturnValue({ tipo: 'ENTRADA', indeterminado: false }),
       resolverCfopEquivalenteDetalhado: jest.fn().mockResolvedValue({
         cfop: '1102',
         revisaoNecessaria: false,
@@ -395,7 +529,15 @@ describe('EscrituracaoFiscalService', () => {
         },
       } as never,
       { download } as never,
-      { determinarTipoOperacaoEscriturada } as never,
+      {
+        determinarTipoOperacaoEscriturada,
+        analisarSentidoOperacao: jest.fn(
+          (cliente: string, emitente: string) => ({
+            tipo: determinarTipoOperacaoEscriturada(cliente, emitente),
+            indeterminado: false,
+          }),
+        ),
+      } as never,
       {} as never,
       {} as never,
     );
@@ -665,6 +807,12 @@ function reprocessFixture(
   };
   const cfop = {
     determinarTipoOperacaoEscriturada: jest.fn().mockReturnValue('ENTRADA'),
+    // O sentido conclusivo delega ao mock de tipo, como o serviço real faz.
+    analisarSentidoOperacao: jest.fn((...args: unknown[]) => ({
+      tipo: (cfop.determinarTipoOperacaoEscriturada as jest.Mock)(...args) as
+        'ENTRADA' | 'SAIDA',
+      indeterminado: false,
+    })),
     carregarCompraReferenciada: jest.fn(),
     resolverCfopEquivalenteDetalhado: jest.fn().mockResolvedValue({
       cfop: '1556',
