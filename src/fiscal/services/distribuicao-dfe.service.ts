@@ -59,8 +59,13 @@ import {
 import {
   aptidaoParaUpdate,
   decidirAptidaoDocumento,
-  manifestacaoBloqueiaEscrituracao,
 } from './politica-aptidao-documento';
+import { FiscalClosingService } from './fiscal-closing.service';
+import {
+  adquirirLockDocumento,
+  resolverEscopoFechamentoDocumento,
+  travarFechamentoEscopo,
+} from './fiscal-lock-protocol';
 import { normalizeFiscalTaxId } from './fiscal-identifier';
 import { devolucaoCompraDocumentoSql } from './documento-fiscal-operacao';
 
@@ -133,6 +138,7 @@ export class DistribuicaoDfeService {
     private readonly nfeWizard: NfeWizardService,
     private readonly cfopService: CfopService,
     private readonly fiscalCteService: FiscalCteService,
+    private readonly closing: FiscalClosingService,
   ) {}
 
   /**
@@ -992,6 +998,48 @@ export class DistribuicaoDfeService {
   /**
    * Registra evento de manifestação no banco.
    */
+  /**
+   * Locks do protocolo (documento → fechamento) e aptidão decidida sobre o
+   * estado de manifestação lido SOB o lock. A leitura feita antes da
+   * transação pode estar obsoleta se uma manifestação concorrente confirmou
+   * ciência, desconhecimento ou operação não realizada nesse intervalo.
+   */
+  private async travarDocumentoParaPersistir(
+    tx: Parameters<Parameters<DatabaseService['db']['transaction']>[0]>[0],
+    clienteId: string,
+    parsed: {
+      chaveAcesso: string;
+      tipoDocumento: string;
+      situacao: string;
+      dataEmissao: Date;
+    },
+    dataEmissaoFiscal: string | null,
+    nfePendenteRevisao: boolean,
+  ) {
+    await adquirirLockDocumento(tx, clienteId, parsed.chaveAcesso);
+    const escopo = resolverEscopoFechamentoDocumento({
+      clienteId,
+      dataEmissaoFiscal,
+      dataEmissao: parsed.dataEmissao,
+    });
+    if (escopo) await travarFechamentoEscopo(this.closing, tx, escopo);
+    const [atual] = await tx
+      .select({ manifestacaoStatus: documentosFiscais.manifestacaoStatus })
+      .from(documentosFiscais)
+      .where(
+        and(
+          eq(documentosFiscais.clienteId, clienteId),
+          eq(documentosFiscais.chaveAcesso, parsed.chaveAcesso),
+        ),
+      )
+      .limit(1);
+    return decidirAptidaoDocumento({
+      situacao: parsed.situacao,
+      manifestacaoStatus: atual?.manifestacaoStatus,
+      itensPendentes: nfePendenteRevisao ? 1 : 0,
+    });
+  }
+
   async registrarManifestacao(input: {
     documentoId: string;
     tipoEvento: string;
@@ -1010,9 +1058,34 @@ export class DistribuicaoDfeService {
 
     const novoStatus = manifestacaoMap[input.codigoEvento];
     await this.database.db.transaction(async (tx) => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`fiscal-manifestacao:${input.documentoId}`}, 0))`,
-      );
+      // Protocolo de locks (fiscal-lock-protocol.ts): manifestar altera o mesmo
+      // documento lógico da importação, então usa o lock de DOCUMENTO e depois
+      // o de fechamento, nessa ordem. Chave, cliente e datas de emissão são
+      // dados de identidade do documento, lidos antes do lock apenas para
+      // montar as chaves.
+      const [identidade] = await tx
+        .select({
+          clienteId: documentosFiscais.clienteId,
+          chaveAcesso: documentosFiscais.chaveAcesso,
+          tipoDocumento: documentosFiscais.tipoDocumento,
+          dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
+          dataEmissao: documentosFiscais.dataEmissao,
+        })
+        .from(documentosFiscais)
+        .where(eq(documentosFiscais.id, input.documentoId))
+        .limit(1);
+      if (identidade) {
+        await adquirirLockDocumento(
+          tx,
+          identidade.clienteId,
+          identidade.chaveAcesso,
+        );
+        const escopo =
+          novoStatus && identidade.tipoDocumento !== 'NFSE'
+            ? resolverEscopoFechamentoDocumento(identidade)
+            : null;
+        if (escopo) await travarFechamentoEscopo(this.closing, tx, escopo);
+      }
       const ultimoEvento = await tx
         .select({ seq: eventosFiscais.sequenciaEvento })
         .from(eventosFiscais)
@@ -1375,9 +1448,7 @@ export class DistribuicaoDfeService {
 
     try {
       await this.database.db.transaction(async (tx) => {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`fiscal-doc:${clienteId}:${resumo.chaveAcesso}`}, 0))`,
-        );
+        await adquirirLockDocumento(tx, clienteId, resumo.chaveAcesso);
         await tx
           .insert(documentosFiscais)
           .values({
@@ -1709,25 +1780,16 @@ export class DistribuicaoDfeService {
 
     const isDuplicate =
       existing[0]?.nsu === parsed.nsu && existing[0]?.situacao !== 'RESUMIDA';
-    const nfeManifestacaoPermiteEscriturar = !manifestacaoBloqueiaEscrituracao(
-      existing[0]?.manifestacaoStatus,
-    );
-    const nfeEscriturado =
-      parsed.tipoDocumento !== 'CTE' &&
-      parsed.situacao === 'AUTORIZADA' &&
-      nfeManifestacaoPermiteEscriturar;
-    const nfeEscrituracaoStatus = nfeEscriturado
-      ? nfePendenteRevisao
-        ? ('PENDENTE_REVISAO' as const)
-        : ('ESCRITURADO' as const)
-      : ('NAO_ESCRITURAVEL' as const);
-
     if (isDuplicate) {
       await this.database.db.transaction(async (tx) => {
         // F01: serializa reimportações concorrentes do mesmo documento
         // (manual × DF-e) por cliente + chave, evitando corrida na reconciliação.
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`fiscal-doc:${clienteId}:${parsed.chaveAcesso}`}, 0))`,
+        const aptidao = await this.travarDocumentoParaPersistir(
+          tx,
+          clienteId,
+          parsed,
+          spedMetadata.dataEmissaoFiscal,
+          nfePendenteRevisao,
         );
         await tx
           .update(documentosFiscais)
@@ -1740,10 +1802,7 @@ export class DistribuicaoDfeService {
             // corrente do XML) via UPDATE — nunca deletando a linha original
             // nem seus itens. A reconciliação abaixo preserva ids e decisões.
             situacao: parsed.situacao,
-            ...(parsed.tipoDocumento !== 'CTE' && {
-              escriturado: nfeEscriturado,
-              escrituracaoStatus: nfeEscrituracaoStatus,
-            }),
+            ...(parsed.tipoDocumento !== 'CTE' && aptidaoParaUpdate(aptidao)),
             atualizadoEm: new Date(),
           })
           .where(eq(documentosFiscais.id, existing[0].id));
@@ -1810,11 +1869,6 @@ export class DistribuicaoDfeService {
       situacao: parsed.situacao,
       tipoOperacaoEscriturada: escrituracao.tipoOperacaoEscriturada,
       tpNfXml: parsed.tpNfXml,
-      escriturado: nfeEscriturado,
-      escrituracaoStatus:
-        parsed.tipoDocumento === 'CTE'
-          ? ('NAO_ESCRITURAVEL' as const)
-          : nfeEscrituracaoStatus,
       xmlKey,
     };
 
@@ -1824,12 +1878,24 @@ export class DistribuicaoDfeService {
       // reconciliação também no caminho de substituição (`onConflictDoUpdate`).
       // A chave do lock DEVE ser cliente + chaveAcesso (NÃO o NSU) para que os
       // dois canais convirjam para o mesmo documento lógico.
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`fiscal-doc:${clienteId}:${parsed.chaveAcesso}`}, 0))`,
+      const aptidao = await this.travarDocumentoParaPersistir(
+        tx,
+        clienteId,
+        parsed,
+        spedMetadata.dataEmissaoFiscal,
+        nfePendenteRevisao,
       );
       const persisted = await tx
         .insert(documentosFiscais)
-        .values(values)
+        .values({
+          ...values,
+          ...(parsed.tipoDocumento === 'CTE'
+            ? {
+                escriturado: false,
+                escrituracaoStatus: 'NAO_ESCRITURAVEL' as const,
+              }
+            : aptidaoParaUpdate(aptidao)),
+        })
         .onConflictDoUpdate({
           target: [documentosFiscais.clienteId, documentosFiscais.chaveAcesso],
           set: {
@@ -1848,11 +1914,12 @@ export class DistribuicaoDfeService {
             situacao: parsed.situacao,
             tipoOperacaoEscriturada: escrituracao.tipoOperacaoEscriturada,
             tpNfXml: parsed.tpNfXml,
-            escriturado: nfeEscriturado,
-            escrituracaoStatus:
-              parsed.tipoDocumento === 'CTE'
-                ? ('NAO_ESCRITURAVEL' as const)
-                : nfeEscrituracaoStatus,
+            ...(parsed.tipoDocumento === 'CTE'
+              ? {
+                  escriturado: false,
+                  escrituracaoStatus: 'NAO_ESCRITURAVEL' as const,
+                }
+              : aptidaoParaUpdate(aptidao)),
             xmlKey,
             danfeKey: null,
             proximaTentativaXmlEm: null,

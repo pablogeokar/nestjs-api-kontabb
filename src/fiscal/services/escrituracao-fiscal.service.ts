@@ -32,6 +32,12 @@ import {
   type TipoOperacaoEscriturada,
 } from './cfop.service';
 import { FiscalCteService } from './fiscal-cte.service';
+import { FiscalClosingService } from './fiscal-closing.service';
+import {
+  adquirirLockDocumento,
+  ordenarDocumentosParaLock,
+  resolverEscopoFechamentoDocumento,
+} from './fiscal-lock-protocol';
 import type { RegimeTributario } from '../../clientes/clientes.types';
 import {
   buildDocumentoFiscalSpedMetadata,
@@ -51,6 +57,10 @@ interface DocumentoReprocessado {
   integridadeStatus: string;
   tpNfXml: string | null;
   xmlKey: string;
+  dataEmissaoFiscal: string | null;
+  dataEmissao: Date;
+  /** `atualizado_em` lido no plano; deve permanecer igual sob lock. */
+  revisao: string;
 }
 
 const XML_PARSE_BATCH_SIZE = 4;
@@ -62,6 +72,7 @@ export class EscrituracaoFiscalService {
     private readonly storage: StorageService,
     private readonly cfopService: CfopService,
     private readonly fiscalCteService: FiscalCteService,
+    private readonly closing: FiscalClosingService,
   ) {}
 
   async reprocessar(input: {
@@ -109,6 +120,9 @@ export class EscrituracaoFiscalService {
         integridadeStatus: documentosFiscais.integridadeStatus,
         tpNfXml: documentosFiscais.tpNfXml,
         xmlKey: documentosFiscais.xmlKey,
+        dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
+        dataEmissao: documentosFiscais.dataEmissao,
+        revisao: sql<string>`${documentosFiscais.atualizadoEm}::text`,
       })
       .from(documentosFiscais)
       .where(and(...conditions));
@@ -358,7 +372,25 @@ export class EscrituracaoFiscalService {
     }
 
     let itensParaRevisao = 0;
+    const cfopOriginalPorItem = new Map(itens.map((i) => [i.id, i.cfop]));
     await this.database.db.transaction(async (tx) => {
+      await this.travarEExigirPlanoVigente(tx, input.clienteId, {
+        documentos: [
+          ...documentosPreparados.map((preparado) => ({
+            documento: preparado.documento,
+            // Só sinaliza revisão pós-fechamento onde a escrituração muda.
+            altera: preparado.itens.some(
+              (item) =>
+                item.resolvido.cfop !== cfopOriginalPorItem.get(item.id) ||
+                item.resolvido.revisaoNecessaria,
+            ),
+          })),
+          ...ctesPreparadas.map(({ documento }) => ({
+            documento,
+            altera: true,
+          })),
+        ],
+      });
       for (const preparado of documentosPreparados) {
         // Falha temporária de leitura não regride uma conferência anterior.
         const conferenciaPreservada =
@@ -481,6 +513,80 @@ export class EscrituracaoFiscalService {
     };
   }
 
+  /**
+   * Protocolo de locks (fiscal-lock-protocol.ts): todos os documentos do lote,
+   * em ordem de chave, e depois os escopos de fechamento, em ordem de chave.
+   * Com os locks, relê a revisão de cada documento: se outro canal (DF-e,
+   * manifestação, edição, importação) alterou o documento depois do plano, o
+   * lote inteiro é recusado sem gravar nada, em vez de combinar versões.
+   */
+  private async travarEExigirPlanoVigente(
+    tx: Parameters<Parameters<DatabaseService['db']['transaction']>[0]>[0],
+    clienteId: string,
+    plano: {
+      documentos: Array<{ documento: DocumentoReprocessado; altera: boolean }>;
+    },
+  ) {
+    const ordenados = ordenarDocumentosParaLock(
+      plano.documentos.map(({ documento }) => ({
+        clienteId,
+        chaveAcesso: documento.chaveAcesso,
+      })),
+    );
+    for (const { chaveAcesso } of ordenados)
+      await adquirirLockDocumento(tx, clienteId, chaveAcesso);
+    const escopos = new Map<
+      string,
+      {
+        escopo: NonNullable<
+          ReturnType<typeof resolverEscopoFechamentoDocumento>
+        >;
+        altera: boolean;
+      }
+    >();
+    for (const { documento, altera } of plano.documentos) {
+      if (documento.modelo === 'NFSE') continue;
+      const escopo = resolverEscopoFechamentoDocumento({
+        clienteId,
+        dataEmissaoFiscal: documento.dataEmissaoFiscal,
+        dataEmissao: documento.dataEmissao,
+      });
+      if (!escopo) continue;
+      const chave = FiscalClosingService.chaveLockEscopo(escopo);
+      const atual = escopos.get(chave);
+      escopos.set(chave, { escopo, altera: altera || Boolean(atual?.altera) });
+    }
+    for (const chave of [...escopos.keys()].sort()) {
+      const { escopo, altera } = escopos.get(chave)!;
+      await this.closing.withEscopoLock(tx, escopo, async () => {
+        if (altera)
+          await this.closing.sinalizarRevisaoPosFechamento(tx, escopo);
+      });
+    }
+    if (plano.documentos.length === 0) return;
+    const vigentes = await tx
+      .select({
+        id: documentosFiscais.id,
+        revisao: sql<string>`${documentosFiscais.atualizadoEm}::text`,
+      })
+      .from(documentosFiscais)
+      .where(
+        inArray(
+          documentosFiscais.id,
+          plano.documentos.map(({ documento }) => documento.id),
+        ),
+      );
+    const revisaoVigente = new Map(
+      vigentes.map((row) => [row.id, row.revisao]),
+    );
+    const alterados = plano.documentos.filter(
+      ({ documento }) => revisaoVigente.get(documento.id) !== documento.revisao,
+    ).length;
+    if (alterados > 0)
+      throw new ConflictException(
+        `${alterados} documento(s) foram alterados durante o reprocessamento. Nada foi gravado; execute novamente.`,
+      );
+  }
   private async lerXml(
     documento: DocumentoReprocessado,
   ): Promise<LeituraXmlArmazenado> {

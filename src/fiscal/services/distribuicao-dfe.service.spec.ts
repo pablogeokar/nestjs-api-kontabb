@@ -107,6 +107,7 @@ describe('DistribuicaoDfeService', () => {
       {} as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
 
     const result = await service.getStatusSincronizacao('cliente-1');
@@ -157,6 +158,7 @@ describe('DistribuicaoDfeService', () => {
       nfeWizard as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
 
     const result = await service.sincronizarCliente('client-1', 'NFE');
@@ -258,6 +260,7 @@ describe('DistribuicaoDfeService', () => {
       {} as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
 
     const salvo = await service.salvarDocumentoConsultado({
@@ -355,6 +358,7 @@ describe('DistribuicaoDfeService', () => {
       nfeWizard as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
     const registrar = jest
       .spyOn(service, 'registrarManifestacao')
@@ -428,6 +432,7 @@ describe('DistribuicaoDfeService', () => {
       {} as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
 
     const result = await service.listClientesComDocumentosFiscais();
@@ -504,6 +509,7 @@ describe('DistribuicaoDfeService', () => {
       {} as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
 
     const result = await service.listDocumentosFiscais({
@@ -550,7 +556,12 @@ describe('DistribuicaoDfeService', () => {
     // inserir/atualizar. Documento novo → nenhum item existente.
     const txSelect = jest.fn().mockReturnValue({
       from: jest.fn().mockReturnValue({
-        where: jest.fn().mockResolvedValue([]),
+        // Aceita `await where(...)` (reconciliação) e `.limit(1)` (leitura sob lock).
+        where: jest.fn().mockImplementation(() =>
+          Object.assign(Promise.resolve([]), {
+            limit: () => Promise.resolve([]),
+          }),
+        ),
       }),
     });
     const txExecute = jest.fn().mockResolvedValue(undefined);
@@ -585,6 +596,7 @@ describe('DistribuicaoDfeService', () => {
       {} as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
     const documento = parseDocumentWithItem();
 
@@ -653,6 +665,7 @@ describe('DistribuicaoDfeService', () => {
       {} as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
     const resumo: ParsedResumoNfe = {
       chaveAcesso: '29240812345678000195550010000001231123456780',
@@ -731,7 +744,11 @@ describe('DistribuicaoDfeService', () => {
     };
     const txSelect = jest.fn().mockReturnValue({
       from: jest.fn().mockReturnValue({
-        where: jest.fn().mockResolvedValue([itemExistente]),
+        where: jest.fn().mockImplementation(() =>
+          Object.assign(Promise.resolve([itemExistente]), {
+            limit: () => Promise.resolve([]),
+          }),
+        ),
       }),
     });
 
@@ -768,6 +785,7 @@ describe('DistribuicaoDfeService', () => {
       {} as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
 
     const result = await (
@@ -820,6 +838,7 @@ describe('DistribuicaoDfeService', () => {
       {} as never,
       createCfopServiceMock() as never,
       {} as never,
+      criarClosingMock() as never,
     );
 
     await service.getDashboardStats();
@@ -909,6 +928,7 @@ function createSyncHarness(responses: unknown[], cnpj = '98765432000110') {
     nfeWizard as never,
     createCfopServiceMock() as never,
     {} as never,
+    criarClosingMock() as never,
   );
   return { service, nfeWizard, atualizacoes };
 }
@@ -1001,4 +1021,15 @@ function buildAccessKey(modelo: string): string {
   }
   const remainder = sum % 11;
   return `${base}${remainder === 0 || remainder === 1 ? 0 : 11 - remainder}`;
+}
+
+function criarClosingMock() {
+  return {
+    withEscopoLock: jest.fn(
+      (_tx: unknown, _escopo: unknown, fn: () => Promise<unknown>) => fn(),
+    ),
+    sinalizarRevisaoPosFechamento: jest.fn().mockResolvedValue({
+      fechado: false,
+    }),
+  };
 }

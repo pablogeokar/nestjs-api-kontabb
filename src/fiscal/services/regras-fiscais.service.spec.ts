@@ -77,6 +77,7 @@ describe('RegrasFiscaisService', () => {
               limit: jest.fn().mockResolvedValue([
                 {
                   item,
+                  chaveAcesso: 'chave-1',
                   emitenteCnpjCpf: '98765432000110',
                   dataEmissaoFiscal: '2026-09-15',
                   dataEmissao: new Date('2026-09-15T12:00:00Z'),
@@ -265,8 +266,20 @@ describe('RegrasFiscaisService', () => {
       },
     });
     const closing = createClosingMock();
+    const db = cfopItemTxMock(item, returning);
+    const ordem: string[] = [];
+    db.execute.mockImplementation(() => {
+      ordem.push('documento');
+      return Promise.resolve();
+    });
+    closing.withEscopoLock.mockImplementation(
+      (_tx: unknown, _escopo: unknown, fn: () => Promise<unknown>) => {
+        ordem.push('fechamento');
+        return fn();
+      },
+    );
     const service = new RegrasFiscaisService(
-      { db: cfopItemTxMock(item, returning) } as never,
+      { db } as never,
       {} as never,
       { resolverCfopManual } as never,
       closing as never,
@@ -278,6 +291,8 @@ describe('RegrasFiscaisService', () => {
     });
 
     expect(result.cfop).toBe('1556');
+    // Protocolo: documento antes do fechamento.
+    expect(ordem).toEqual(['documento', 'fechamento']);
     expect(result.cfop_anterior).toBe('1102');
     const escopoEsperado = {
       clienteId: 'c1',
@@ -376,6 +391,7 @@ function transactionalMock(db: { select: jest.Mock; update?: jest.Mock }) {
   const original = db.select as unknown as () => MockQueryChain;
   const tx = {
     ...db,
+    execute: jest.fn().mockResolvedValue(undefined),
     select: jest.fn().mockImplementation(() => {
       const query = original();
       const from = query.from();
@@ -385,7 +401,9 @@ function transactionalMock(db: { select: jest.Mock; update?: jest.Mock }) {
           ...from,
           where: jest.fn().mockResolvedValue([]),
           innerJoin: () => ({
-            where: () => ({ limit: () => ({ for: () => limit() }) }),
+            where: () => ({
+              limit: () => comFor(limit() as Promise<unknown[]>),
+            }),
           }),
         }),
       };
@@ -410,21 +428,25 @@ function transactionalMock(db: { select: jest.Mock; update?: jest.Mock }) {
 // revisão. O `update` encadeia `.returning()` com a linha atualizada.
 function cfopItemTxMock(item: Record<string, unknown>, returning: jest.Mock) {
   const tx = {
+    execute: jest.fn().mockResolvedValue(undefined),
     select: jest.fn().mockImplementation(() => ({
       from: () => ({
         // 1ª leitura: item + situação/integridade + data fiscal de emissão.
         innerJoin: () => ({
           where: () => ({
             limit: () =>
-              Promise.resolve([
-                {
-                  item,
-                  situacao: 'AUTORIZADA',
-                  integridadeStatus: 'OK',
-                  dataEmissaoFiscal: '2026-09-15',
-                  dataEmissao: new Date('2026-09-15T12:00:00Z'),
-                },
-              ]),
+              comFor(
+                Promise.resolve([
+                  {
+                    item,
+                    chaveAcesso: 'chave-1',
+                    situacao: 'AUTORIZADA',
+                    integridadeStatus: 'OK',
+                    dataEmissaoFiscal: '2026-09-15',
+                    dataEmissao: new Date('2026-09-15T12:00:00Z'),
+                  },
+                ]),
+              ),
           }),
         }),
         // 2ª leitura: contagem de pendências de revisão (sem innerJoin).
@@ -454,21 +476,25 @@ function cfopCteTxMock(
   set?: jest.Mock,
 ) {
   const tx = {
+    execute: jest.fn().mockResolvedValue(undefined),
     select: jest.fn().mockImplementation(() => ({
       from: () => ({
         innerJoin: () => ({
           where: () => ({
             limit: () =>
-              Promise.resolve([
-                {
-                  cte,
-                  situacao: 'AUTORIZADA',
-                  integridadeStatus: 'OK',
-                  clienteId: 'c1',
-                  dataEmissaoFiscal: '2026-09-15',
-                  dataEmissao: new Date('2026-09-15T12:00:00Z'),
-                },
-              ]),
+              comFor(
+                Promise.resolve([
+                  {
+                    cte,
+                    chaveAcesso: 'chave-1',
+                    situacao: 'AUTORIZADA',
+                    integridadeStatus: 'OK',
+                    clienteId: 'c1',
+                    dataEmissaoFiscal: '2026-09-15',
+                    dataEmissao: new Date('2026-09-15T12:00:00Z'),
+                  },
+                ]),
+              ),
           }),
         }),
       }),
@@ -498,4 +524,9 @@ function thenableWithReturning(returning: jest.Mock) {
   };
   base.returning = returning;
   return base;
+}
+
+// A consulta aceita `await` direto (leitura prévia) ou `.for('update')` (releitura sob lock).
+function comFor(rows: Promise<unknown[]>) {
+  return Object.assign(rows, { for: () => rows });
 }

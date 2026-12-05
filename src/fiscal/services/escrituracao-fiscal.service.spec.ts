@@ -42,6 +42,11 @@ describe('EscrituracaoFiscalService', () => {
     const updates: Array<{ table: unknown; values: Record<string, unknown> }> =
       [];
     const tx = {
+      execute: jest.fn().mockResolvedValue(undefined),
+      // Releitura de revisões sob lock: nenhum documento mudou desde o plano.
+      select: jest.fn(() => ({
+        from: () => ({ where: () => Promise.resolve([]) }),
+      })),
       update: jest.fn((table: unknown) => ({
         set: jest.fn((values: Record<string, unknown>) => ({
           where: jest.fn().mockImplementation(() => {
@@ -69,6 +74,7 @@ describe('EscrituracaoFiscalService', () => {
       { db: { select, transaction } } as never,
       storage as never,
       cfopService as never,
+      {} as never,
       {} as never,
     );
 
@@ -146,6 +152,11 @@ describe('EscrituracaoFiscalService', () => {
     const updates: Array<{ table: unknown; values: Record<string, unknown> }> =
       [];
     const tx = {
+      execute: jest.fn().mockResolvedValue(undefined),
+      // Releitura de revisões sob lock: nenhum documento mudou desde o plano.
+      select: jest.fn(() => ({
+        from: () => ({ where: () => Promise.resolve([]) }),
+      })),
       update: jest.fn((table: unknown) => ({
         set: jest.fn((values: Record<string, unknown>) => ({
           where: jest.fn().mockImplementation(() => {
@@ -173,6 +184,7 @@ describe('EscrituracaoFiscalService', () => {
       { db: { select, transaction } } as never,
       storage as never,
       cfopService as never,
+      {} as never,
       {} as never,
     );
 
@@ -250,6 +262,11 @@ describe('EscrituracaoFiscalService', () => {
     const updates: Array<{ table: unknown; values: Record<string, unknown> }> =
       [];
     const tx = {
+      execute: jest.fn().mockResolvedValue(undefined),
+      // Releitura de revisões sob lock: nenhum documento mudou desde o plano.
+      select: jest.fn(() => ({
+        from: () => ({ where: () => Promise.resolve([]) }),
+      })),
       update: jest.fn((table: unknown) => ({
         set: jest.fn((values: Record<string, unknown>) => ({
           where: jest.fn().mockImplementation(() => {
@@ -277,6 +294,7 @@ describe('EscrituracaoFiscalService', () => {
       { db: { select, transaction } } as never,
       storage as never,
       cfopService as never,
+      {} as never,
       {} as never,
     );
 
@@ -359,7 +377,14 @@ describe('EscrituracaoFiscalService', () => {
     const update = jest.fn(() => ({
       set: () => ({ where: () => Promise.resolve([]) }),
     }));
-    const tx = { update };
+    const tx = {
+      execute: jest.fn().mockResolvedValue(undefined),
+      // Releitura de revisões sob lock: nenhum documento mudou desde o plano.
+      select: jest.fn(() => ({
+        from: () => ({ where: () => Promise.resolve([]) }),
+      })),
+      update,
+    };
     const service = new EscrituracaoFiscalService(
       {
         db: {
@@ -371,6 +396,7 @@ describe('EscrituracaoFiscalService', () => {
       } as never,
       { download } as never,
       { determinarTipoOperacaoEscriturada } as never,
+      {} as never,
       {} as never,
     );
 
@@ -621,6 +647,10 @@ function reprocessFixture(
   }));
   const updates: Record<string, unknown>[] = [];
   const tx = {
+    execute: jest.fn().mockResolvedValue(undefined),
+    select: jest.fn(() => ({
+      from: () => ({ where: () => Promise.resolve([]) }),
+    })),
     update: () => ({
       set: (value: Record<string, unknown>) => {
         updates.push(value);
@@ -657,6 +687,7 @@ function reprocessFixture(
         download: jest.fn().mockRejectedValue(new Error('XML indisponível')),
       } as never,
       cfop as never,
+      {} as never,
       {} as never,
     ),
     cfop,

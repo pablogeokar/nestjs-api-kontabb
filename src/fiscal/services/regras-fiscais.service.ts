@@ -2,12 +2,14 @@ import {
   camposClassificacao,
   normalizarFornecedor,
 } from './classificacao-destinacao.service';
+import { adquirirLockDocumento } from './fiscal-lock-protocol';
 import {
   aptidaoParaUpdate,
   decidirAptidaoDocumento,
 } from './politica-aptidao-documento';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -187,32 +189,35 @@ export class RegrasFiscaisService {
     destinacao: DestinacaoMercadoria | 'AUTOMATICA';
   }) {
     return this.database.db.transaction(async (tx) => {
-      const itens = await tx
-        .select({
-          item: documentosFiscaisItens,
-          emitenteCnpjCpf: documentosFiscais.emitenteCnpjCpf,
-          emitenteUf: sql<
-            string | null
-          >`${documentosFiscais.emitenteDados} ->> 'uf'`,
-          dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
-          dataEmissao: documentosFiscais.dataEmissao,
-        })
-        .from(documentosFiscaisItens)
-        .innerJoin(
-          documentosFiscais,
-          eq(documentosFiscais.id, documentosFiscaisItens.documentoFiscalId),
-        )
-        .where(
-          and(
-            eq(documentosFiscaisItens.id, input.itemId),
-            eq(documentosFiscaisItens.clienteId, input.clienteId),
-          ),
-        )
-        .limit(1)
-        .for('update', { of: documentosFiscaisItens });
-      const registro = itens[0];
-      if (!registro) throw new NotFoundException('Item fiscal não encontrado.');
-      const item = registro.item;
+      const lerItem = () =>
+        tx
+          .select({
+            item: documentosFiscaisItens,
+            chaveAcesso: documentosFiscais.chaveAcesso,
+            emitenteCnpjCpf: documentosFiscais.emitenteCnpjCpf,
+            emitenteUf: sql<
+              string | null
+            >`${documentosFiscais.emitenteDados} ->> 'uf'`,
+            dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
+            dataEmissao: documentosFiscais.dataEmissao,
+          })
+          .from(documentosFiscaisItens)
+          .innerJoin(
+            documentosFiscais,
+            eq(documentosFiscais.id, documentosFiscaisItens.documentoFiscalId),
+          )
+          .where(
+            and(
+              eq(documentosFiscaisItens.id, input.itemId),
+              eq(documentosFiscaisItens.clienteId, input.clienteId),
+            ),
+          )
+          .limit(1);
+      // Leitura sem lock apenas para localizar documento e competência; o
+      // estado que a decisão usa é relido sob os locks (documento →
+      // fechamento → linha).
+      const previo = (await lerItem())[0];
+      if (!previo) throw new NotFoundException('Item fiscal não encontrado.');
 
       // R1.6: a edição de regra/destinação altera o CFOP/CST escriturado do
       // item, logo as entradas do fechamento da competência do documento.
@@ -222,10 +227,16 @@ export class RegrasFiscaisService {
         tx,
         {
           clienteId: input.clienteId,
-          dataEmissaoFiscal: registro.dataEmissaoFiscal,
-          dataEmissao: registro.dataEmissao,
+          chaveAcesso: previo.chaveAcesso,
+          dataEmissaoFiscal: previo.dataEmissaoFiscal,
+          dataEmissao: previo.dataEmissao,
         },
         async () => {
+          const registro = (
+            await lerItem().for('update', { of: documentosFiscaisItens })
+          )[0];
+          this.exigirItemEstavel(previo, registro);
+          const item = registro.item;
           const destinacao =
             input.destinacao === 'AUTOMATICA' ? null : input.destinacao;
           const cfopXml = item.cfopXml ?? item.cfop;
@@ -358,24 +369,26 @@ export class RegrasFiscaisService {
   /** Confirma manualmente o CFOP de um item e recalcula a aptidão do documento. */
   async editarCfopItem(input: { itemId: string; cfop: string }) {
     return this.database.db.transaction(async (tx) => {
-      const registros = await tx
-        .select({
-          item: documentosFiscaisItens,
-          situacao: documentosFiscais.situacao,
-          manifestacaoStatus: documentosFiscais.manifestacaoStatus,
-          integridadeStatus: documentosFiscais.integridadeStatus,
-          dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
-          dataEmissao: documentosFiscais.dataEmissao,
-        })
-        .from(documentosFiscaisItens)
-        .innerJoin(
-          documentosFiscais,
-          eq(documentosFiscais.id, documentosFiscaisItens.documentoFiscalId),
-        )
-        .where(eq(documentosFiscaisItens.id, input.itemId))
-        .limit(1);
-      const registro = registros[0];
-      if (!registro) throw new NotFoundException('Item fiscal não encontrado.');
+      const lerItem = () =>
+        tx
+          .select({
+            item: documentosFiscaisItens,
+            chaveAcesso: documentosFiscais.chaveAcesso,
+            situacao: documentosFiscais.situacao,
+            manifestacaoStatus: documentosFiscais.manifestacaoStatus,
+            integridadeStatus: documentosFiscais.integridadeStatus,
+            dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
+            dataEmissao: documentosFiscais.dataEmissao,
+          })
+          .from(documentosFiscaisItens)
+          .innerJoin(
+            documentosFiscais,
+            eq(documentosFiscais.id, documentosFiscaisItens.documentoFiscalId),
+          )
+          .where(eq(documentosFiscaisItens.id, input.itemId))
+          .limit(1);
+      const previo = (await lerItem())[0];
+      if (!previo) throw new NotFoundException('Item fiscal não encontrado.');
 
       // R1.6: a confirmação manual de CFOP muda o item escriturado, logo as
       // entradas do fechamento da competência do documento. Participa do mesmo
@@ -383,11 +396,16 @@ export class RegrasFiscaisService {
       return this.comLockFechamentoItem(
         tx,
         {
-          clienteId: registro.item.clienteId,
-          dataEmissaoFiscal: registro.dataEmissaoFiscal,
-          dataEmissao: registro.dataEmissao,
+          clienteId: previo.item.clienteId,
+          chaveAcesso: previo.chaveAcesso,
+          dataEmissaoFiscal: previo.dataEmissaoFiscal,
+          dataEmissao: previo.dataEmissao,
         },
         async () => {
+          const registro = (
+            await lerItem().for('update', { of: documentosFiscaisItens })
+          )[0];
+          this.exigirItemEstavel(previo, registro);
           const anterior = registro.item.cfop;
           const resolvido = await this.cfopService.resolverCfopManual({
             cfop: input.cfop,
@@ -456,32 +474,34 @@ export class RegrasFiscaisService {
   /** Confirma manualmente o CFOP do CT-e sem liberar outras revisões. */
   async editarCfopCte(input: { documentoId: string; cfop: string }) {
     return this.database.db.transaction(async (tx) => {
-      const registros = await tx
-        .select({
-          cte: documentosFiscaisCteEscrituracao,
-          situacao: documentosFiscais.situacao,
-          integridadeStatus: documentosFiscais.integridadeStatus,
-          clienteId: documentosFiscais.clienteId,
-          dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
-          dataEmissao: documentosFiscais.dataEmissao,
-        })
-        .from(documentosFiscaisCteEscrituracao)
-        .innerJoin(
-          documentosFiscais,
-          eq(
-            documentosFiscais.id,
-            documentosFiscaisCteEscrituracao.documentoFiscalId,
-          ),
-        )
-        .where(
-          eq(
-            documentosFiscaisCteEscrituracao.documentoFiscalId,
-            input.documentoId,
-          ),
-        )
-        .limit(1);
-      const registro = registros[0];
-      if (!registro)
+      const lerCte = () =>
+        tx
+          .select({
+            cte: documentosFiscaisCteEscrituracao,
+            chaveAcesso: documentosFiscais.chaveAcesso,
+            situacao: documentosFiscais.situacao,
+            integridadeStatus: documentosFiscais.integridadeStatus,
+            clienteId: documentosFiscais.clienteId,
+            dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
+            dataEmissao: documentosFiscais.dataEmissao,
+          })
+          .from(documentosFiscaisCteEscrituracao)
+          .innerJoin(
+            documentosFiscais,
+            eq(
+              documentosFiscais.id,
+              documentosFiscaisCteEscrituracao.documentoFiscalId,
+            ),
+          )
+          .where(
+            eq(
+              documentosFiscaisCteEscrituracao.documentoFiscalId,
+              input.documentoId,
+            ),
+          )
+          .limit(1);
+      const previo = (await lerCte())[0];
+      if (!previo)
         throw new NotFoundException(
           'Este CT-e ainda não possui escrituração calculada. Reprocesse a escrituração da empresa e tente novamente.',
         );
@@ -492,11 +512,18 @@ export class RegrasFiscaisService {
       return this.comLockFechamentoItem(
         tx,
         {
-          clienteId: registro.clienteId,
-          dataEmissaoFiscal: registro.dataEmissaoFiscal,
-          dataEmissao: registro.dataEmissao,
+          clienteId: previo.clienteId,
+          chaveAcesso: previo.chaveAcesso,
+          dataEmissaoFiscal: previo.dataEmissaoFiscal,
+          dataEmissao: previo.dataEmissao,
         },
         async () => {
+          const registro = (
+            await lerCte().for('update', {
+              of: documentosFiscaisCteEscrituracao,
+            })
+          )[0];
+          this.exigirItemEstavel(previo, registro);
           const anterior = registro.cte.cfop;
           const resolvido = await this.cfopService.resolverCfopManual({
             cfop: input.cfop,
@@ -592,15 +619,48 @@ export class RegrasFiscaisService {
    * é correto porque sem (cliente, competência) não existe uma chave de escopo
    * para serializar.
    */
+  /**
+   * A releitura sob lock deve encontrar o mesmo documento e a mesma
+   * competência da leitura que escolheu os locks; se mudou, os locks
+   * adquiridos não protegem o escopo certo e a edição precisa ser refeita.
+   */
+  private exigirItemEstavel(
+    previo: {
+      dataEmissaoFiscal: string | null;
+      dataEmissao: Date | null;
+      chaveAcesso: string;
+    },
+    atual:
+      | {
+          dataEmissaoFiscal: string | null;
+          dataEmissao: Date | null;
+          chaveAcesso: string;
+        }
+      | undefined,
+  ): asserts atual is NonNullable<typeof atual> {
+    if (!atual) throw new NotFoundException('Item fiscal não encontrado.');
+    if (
+      previo.chaveAcesso !== atual.chaveAcesso ||
+      this.competenciaEmissao(previo.dataEmissaoFiscal, previo.dataEmissao) !==
+        this.competenciaEmissao(atual.dataEmissaoFiscal, atual.dataEmissao)
+    )
+      throw new ConflictException(
+        'O documento foi alterado por outra operação. Recarregue e tente novamente.',
+      );
+  }
   private async comLockFechamentoItem<T>(
     tx: FiscalTx,
     origem: {
       clienteId: string | null;
+      /** Quando informada, o lock do documento precede o de fechamento. */
+      chaveAcesso?: string | null;
       dataEmissaoFiscal: string | null;
       dataEmissao: Date | null;
     },
     fn: () => Promise<T>,
   ): Promise<T> {
+    if (origem.clienteId && origem.chaveAcesso)
+      await adquirirLockDocumento(tx, origem.clienteId, origem.chaveAcesso);
     const escopo = this.resolverEscopoFechamento(origem);
     if (!escopo) {
       // Sem (cliente, competência) a escrita não mapeia para um fechamento

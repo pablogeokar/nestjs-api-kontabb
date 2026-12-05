@@ -30,6 +30,10 @@ import {
   type CteEscrituracaoPreparada,
 } from './fiscal-cte.service';
 import { FiscalClosingService } from './fiscal-closing.service';
+import {
+  adquirirLockDocumento,
+  resolverEscopoFechamentoDocumento,
+} from './fiscal-lock-protocol';
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 import type { RegimeTributario } from '../../clientes/clientes.types';
 import {
@@ -1011,14 +1015,14 @@ export class ImportacaoXmlFiscalService {
 
     // R1.6: a competência de fechamento afetada é o mês de EMISSÃO do
     // documento (a importação muda o universo elegível daquela EFD ICMS/IPI).
-    const competenciaFechamento = `${documento.dataEmissao.getUTCFullYear()}-${String(
-      documento.dataEmissao.getUTCMonth() + 1,
-    ).padStart(2, '0')}`;
-    const escopoFechamento = {
+    // A mesma derivação (data fiscal, com fallback para o mês UTC) é usada por
+    // edição de CFOP, DF-e e reprocessamento; escopos diferentes para o mesmo
+    // documento quebrariam a serialização do protocolo de locks.
+    const escopoFechamento = resolverEscopoFechamentoDocumento({
       clienteId: target.id,
-      obrigacao: 'EFD_ICMS_IPI' as const,
-      competencia: competenciaFechamento,
-    };
+      dataEmissaoFiscal: documento.dataEmissaoFiscal,
+      dataEmissao: documento.dataEmissao,
+    })!;
 
     try {
       let persisted: Array<{ id: string }> = [];
@@ -1031,9 +1035,7 @@ export class ImportacaoXmlFiscalService {
           // chaveAcesso (NÃO o NSU) para que os canais manual e DF-e convirjam
           // para o mesmo documento lógico. Usa o mesmo formato de chave do
           // caminho de distribuição (`fiscal-doc:${clienteId}:${chaveAcesso}`).
-          await tx.execute(
-            sql`SELECT pg_advisory_xact_lock(hashtextextended(${`fiscal-doc:${target.id}:${documento.chaveAcesso}`}, 0))`,
-          );
+          await adquirirLockDocumento(tx, target.id, documento.chaveAcesso);
           // R1.6: ALÉM do lock por documento, a importação participa do lock de
           // ESCOPO DO FECHAMENTO (cliente/obrigação/competência) — o mesmo da
           // geração/fechamento EFD — para serializar contra apuração, baixa de
