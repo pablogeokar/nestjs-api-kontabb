@@ -34,23 +34,46 @@ pnpm db:seed:cfops
 
 ## Motor de regras (`FiscalRuleEngineService`)
 
-O método `evaluate(input)` resolve o CFOP escriturado em cascata, na ordem:
+O método `evaluate(input)` resolve o CFOP escriturado em cascata. A ordem foi
+aprovada em 05/12/2026 com a regra "o cadastro da própria empresa vence o geral":
 
-1. **Regra do cliente** (`regras_fiscais.cliente_id = X`), por prioridade.
-2. **Regra global** (`regras_fiscais.cliente_id = NULL`).
-3. **Destinação econômica + NCM**: mapa canônico por categoria — uso/consumo →
-   `x556`, ativo → `x551`, revenda → `x102`, industrialização → `x101`.
-4. **CFOP mantido** quando já está no sentido correto e ativo.
-5. **Algoritmo de direção** quando o destino existe no catálogo.
-6. **`PENDENTE_CLASSIFICACAO`**: sem correspondência segura, o item é marcado
-   para revisão com sugestão — nunca é reescrito cegamente.
+1. **CFOP manual** confirmado no item (preservado pelo reprocessamento; não
+   passa pelo motor). Se ficou inativo ou incompatível, o item vai para revisão
+   com `REGRA_INATIVA` ou `DECISAO_MANUAL_INCOMPATIVEL`.
+2. **Destinação manual** do item (entradas).
+3. **Regra da empresa** (`regras_fiscais.cliente_id = X`).
+4. **Equivalência da empresa** (`cfop_equivalencias.cliente_id = X`), no sentido
+   escriturado. Destino inativo ou incompatível vira `REGRA_INATIVA`.
+5. **Regra global** (`regras_fiscais.cliente_id = NULL`).
+6. **Destinação inferida** com confiança alta (histórico) e regra contextual.
+7. **Equivalência global e correspondências oficiais**: revenda com ST
+   (`5405 → 1403`), CFOP mantido no sentido correto, troca de sentido quando o
+   destino existe no catálogo e, na cascata legada, equivalência global e
+   compra referenciada das devoluções.
+8. **Revisão** (`PENDENTE_CLASSIFICACAO`): o item fica com o provisório `x949`
+   do sentido e da abrangência corretos e o motivo estruturado. Nunca é reescrito
+   cegamente nem fica com o CFOP do outro sentido.
+
+**Escolha dentro de um escopo de regras (empresa ou global).** Vale a menor
+prioridade numérica. Quando há regras de mesma prioridade que casam com o item e
+chegam a resultados diferentes, vence a mais específica, isto é, a que tem mais
+critérios preenchidos entre **CFOP de origem, NCM, fornecedor, UF e destinação**
+(`especificidadeDaRegra`). O motivo da resolução registra o desempate. Empate
+também na especificidade continua como `REGRA_CONFLITANTE` e o item vai para
+revisão. Tipo de operação e CST/CSOSN de origem filtram a regra, mas não pesam no
+desempate. Uma regra de prioridade maior vence uma mais específica de prioridade
+menor, sem conflito.
+
+**Ponto em aberto:** a posição da compra referenciada nas devoluções. Hoje ela
+só é consultada quando nenhuma regra ou equivalência decide.
 
 O resultado (`RuleEvaluationResult`) traz o CFOP, o direito a crédito de
 ICMS/IPI derivado da categoria do CFOP de destino, se exige CIAP ou DIFAL de
 entrada, a origem da resolução e o motivo.
 
 `CfopService.resolverCfopEquivalenteDetalhado` delega ao motor e só recorre à
-cascata legada de equivalências quando o motor retorna `PENDENTE_CLASSIFICACAO`.
+cascata legada de equivalências quando o motor retorna `PENDENTE_CLASSIFICACAO`
+sem bloquear o fallback.
 
 ## Regras cadastradas (`regras_fiscais`)
 
