@@ -42,14 +42,17 @@ aprovada em 05/12/2026 com a regra "o cadastro da própria empresa vence o geral
    com `REGRA_INATIVA` ou `DECISAO_MANUAL_INCOMPATIVEL`.
 2. **Destinação manual** do item (entradas).
 3. **Regra da empresa** (`regras_fiscais.cliente_id = X`).
+   - Na **devolução com a compra de origem localizada e confirmada**, a compra
+     referenciada vem logo depois da regra da empresa e decide o CFOP (ex.: compra
+     `1403` → `5411`, `2403` → `6411`, `1102` → `5202`). Sem compra localizada,
+     com compra pendente ou sem correspondência, segue a ordem abaixo.
 4. **Equivalência da empresa** (`cfop_equivalencias.cliente_id = X`), no sentido
    escriturado. Destino inativo ou incompatível vira `REGRA_INATIVA`.
 5. **Regra global** (`regras_fiscais.cliente_id = NULL`).
 6. **Destinação inferida** com confiança alta (histórico) e regra contextual.
 7. **Equivalência global e correspondências oficiais**: revenda com ST
    (`5405 → 1403`), CFOP mantido no sentido correto, troca de sentido quando o
-   destino existe no catálogo e, na cascata legada, equivalência global e
-   compra referenciada das devoluções.
+   destino existe no catálogo e, na cascata legada, equivalência global.
 8. **Revisão** (`PENDENTE_CLASSIFICACAO`): o item fica com o provisório `x949`
    do sentido e da abrangência corretos e o motivo estruturado. Nunca é reescrito
    cegamente nem fica com o CFOP do outro sentido.
@@ -63,9 +66,6 @@ também na especificidade continua como `REGRA_CONFLITANTE` e o item vai para
 revisão. Tipo de operação e CST/CSOSN de origem filtram a regra, mas não pesam no
 desempate. Uma regra de prioridade maior vence uma mais específica de prioridade
 menor, sem conflito.
-
-**Ponto em aberto:** a posição da compra referenciada nas devoluções. Hoje ela
-só é consultada quando nenhuma regra ou equivalência decide.
 
 O resultado (`RuleEvaluationResult`) traz o CFOP, o direito a crédito de
 ICMS/IPI derivado da categoria do CFOP de destino, se exige CIAP ou DIFAL de

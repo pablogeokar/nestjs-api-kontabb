@@ -378,6 +378,7 @@ function createServiceWithQueryResults(
   // testes cobrem. A resolução do motor tem cobertura própria em
   // fiscal-rule-engine.service.spec.ts.
   const ruleEngine = {
+    regraDaEmpresaDecide: jest.fn().mockResolvedValue(false),
     evaluateManualCfop: jest.fn().mockResolvedValue(manualResult),
     evaluate: jest.fn().mockResolvedValue({
       cfopEscriturado: '',

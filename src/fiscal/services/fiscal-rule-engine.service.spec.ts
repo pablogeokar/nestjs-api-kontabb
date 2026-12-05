@@ -744,6 +744,29 @@ describe('hierarquia de precedência aprovada em 05/12/2026', () => {
     });
   });
 
+  it('regraDaEmpresaDecide só reconhece regra da própria empresa que casa com o item', async () => {
+    const saida = {
+      clienteId: 'c1',
+      tipoOperacaoEscriturada: 'SAIDA' as const,
+      cfopXml: '1411',
+    };
+    await expect(
+      createEngine([
+        [global({ id: 'g', cfopOrigem: '1411', cfopDestino: '5949' })],
+      ]).regraDaEmpresaDecide(saida),
+    ).resolves.toBe(false);
+    await expect(
+      createEngine([
+        [empresa({ id: 'e', cfopOrigem: '1202', cfopDestino: '5202' })],
+      ]).regraDaEmpresaDecide(saida),
+    ).resolves.toBe(false);
+    await expect(
+      createEngine([
+        [empresa({ id: 'e', cfopOrigem: '1411', cfopDestino: '5413' })],
+      ]).regraDaEmpresaDecide(saida),
+    ).resolves.toBe(true);
+  });
+
   it('a especificidade conta só CFOP, NCM, fornecedor, UF e destinação', () => {
     expect(
       especificidadeDaRegra({

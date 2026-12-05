@@ -450,6 +450,34 @@ export class CfopService {
     csosnXml?: string | null;
     compraReferenciada?: CompraReferenciada | null;
   }): Promise<CfopResolvido> {
+    // Hierarquia aprovada em 05/12/2026: numa devolução com a compra de origem
+    // localizada e confirmada, a compra referenciada é evidência do próprio
+    // documento e vem logo depois da regra da empresa, antes da equivalência
+    // da empresa, da regra global e das demais correspondências.
+    if (
+      params.tipoOperacaoEscriturada === 'SAIDA' &&
+      params.compraReferenciada
+    ) {
+      const pelaCompra = await this.resolverDevolucaoPorCompra(
+        normalizeCfop(params.cfopXml),
+        params.compraReferenciada,
+      );
+      if (
+        pelaCompra &&
+        !(await this.ruleEngine.regraDaEmpresaDecide({
+          clienteId: params.clienteId,
+          tipoOperacaoEscriturada: params.tipoOperacaoEscriturada,
+          cfopXml: params.cfopXml,
+          ncm: params.ncm,
+          destinacaoMercadoria: params.destinacaoMercadoria,
+          emitenteCnpjCpf: params.emitenteCnpjCpf,
+          emitenteUf: params.emitenteUf,
+          cstIcmsXml: params.cstIcmsXml,
+          csosnXml: params.csosnXml,
+        }))
+      )
+        return pelaCompra;
+    }
     // Nova esteira: consulta o motor de regras (regras do cliente/global +
     // destinação econômica). Só recorre à cascata legada quando o motor não
     // encontra correspondência segura.
@@ -656,6 +684,37 @@ export class CfopService {
     };
   }
 
+  /**
+   * CFOP de devolução determinado pela compra de origem confirmada (ex.: compra
+   * 1403 → devolução 5411). `null` quando não é devolução, a compra não foi
+   * localizada, não tem correspondência ou o CFOP resultante está inativo.
+   */
+  private async resolverDevolucaoPorCompra(
+    cfopXml: string,
+    compra?: CompraReferenciada | null,
+  ): Promise<CfopResolvido | null> {
+    if (!ehCfopDevolucaoVenda(cfopXml)) return null;
+    const cfopCompra = compra?.cfop;
+    const sufixo =
+      cfopCompra?.[0] === cfopXml[0]
+        ? CFOP_DEVOLUCAO_POR_COMPRA[cfopCompra.slice(1)]
+        : undefined;
+    if (!sufixo) return null;
+    const cfopConfirmado = `${cfopXml[0] === '2' ? '6' : '5'}${sufixo}`;
+    const efeitos = await this.ruleEngine.evaluateManualCfop(cfopConfirmado);
+    if (!efeitos) return null;
+    return {
+      cfop: cfopConfirmado,
+      revisaoNecessaria: false,
+      origemResolucao: 'EQUIVALENCIA',
+      motivoResolucao: `CFOP de devolução determinado pela compra referenciada (${cfopCompra}).`,
+      apropriaCreditoIcms: efeitos.apropriaCreditoIcms,
+      apropriaCreditoIpi: efeitos.apropriaCreditoIpi,
+      exigeCiap: efeitos.exigeCiap,
+      exigeDifalEntrada: efeitos.exigeDifalEntrada,
+    };
+  }
+
   private async resolverSaidaDeTerceiro(
     cfopXml: string,
     compra?: CompraReferenciada | null,
@@ -669,21 +728,8 @@ export class CfopService {
         : undefined;
     const cfopConfirmado =
       devolucao && sufixo ? `${prefixo}${sufixo}` : undefined;
-    if (cfopConfirmado) {
-      const efeitos = await this.ruleEngine.evaluateManualCfop(cfopConfirmado);
-      if (efeitos) {
-        return {
-          cfop: cfopConfirmado,
-          revisaoNecessaria: false,
-          origemResolucao: 'EQUIVALENCIA',
-          motivoResolucao: `CFOP de devolução determinado pela compra referenciada (${cfopCompra}).`,
-          apropriaCreditoIcms: efeitos.apropriaCreditoIcms,
-          apropriaCreditoIpi: efeitos.apropriaCreditoIpi,
-          exigeCiap: efeitos.exigeCiap,
-          exigeDifalEntrada: efeitos.exigeDifalEntrada,
-        };
-      }
-    }
+    const pelaCompra = await this.resolverDevolucaoPorCompra(cfopXml, compra);
+    if (pelaCompra) return pelaCompra;
 
     const sugestaoRevenda =
       devolucao && compra?.destinacaoSugerida === 'REVENDA'

@@ -320,6 +320,23 @@ export class FiscalRuleEngineService {
     );
   }
 
+  /**
+   * Indica se uma regra da própria empresa casa com o item. Usado pela
+   * hierarquia: só a regra da empresa precede a compra referenciada numa
+   * devolução.
+   */
+  async regraDaEmpresaDecide(input: RuleEvaluationInput): Promise<boolean> {
+    const candidatas = await this.carregarRegras(input);
+    return Boolean(
+      this.escolherRegra(
+        candidatas,
+        input,
+        normalizeCfop(input.cfopXml),
+        'CLIENTE',
+      ).regra,
+    );
+  }
+
   private async findMatchingRule(
     input: RuleEvaluationInput,
     cfopXml: string,
