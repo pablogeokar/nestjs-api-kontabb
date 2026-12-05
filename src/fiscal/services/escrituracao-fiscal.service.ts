@@ -32,6 +32,7 @@ import {
   type TipoOperacaoEscriturada,
 } from './cfop.service';
 import { FiscalCteService } from './fiscal-cte.service';
+import { efeitoRegraDoItem } from './efeito-regra-item';
 import { FiscalClosingService } from './fiscal-closing.service';
 import {
   adquirirLockDocumento,
@@ -417,6 +418,7 @@ export class EscrituracaoFiscalService {
                 ? {}
                 : camposClassificacao(item.resolvido.classificacao)),
               cfopOrigemResolucao: item.resolvido.origemResolucao,
+              ...efeitoRegraDoItem(item.resolvido),
               cfopMotivoResolucao: item.resolvido.motivoResolucao ?? null,
               cstIcms: item.resolvido.cstIcmsEscriturado
                 ? item.resolvido.cstIcmsEscriturado

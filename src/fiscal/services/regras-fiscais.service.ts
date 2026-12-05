@@ -3,6 +3,7 @@ import {
   normalizarFornecedor,
 } from './classificacao-destinacao.service';
 import { adquirirLockDocumento } from './fiscal-lock-protocol';
+import { efeitoRegraDoItem, SEM_EFEITO_DE_REGRA } from './efeito-regra-item';
 import {
   aptidaoParaUpdate,
   decidirAptidaoDocumento,
@@ -265,6 +266,7 @@ export class RegrasFiscaisService {
               ...camposClassificacao(resolvido.classificacao),
               cfopManual: false,
               cfopOrigemResolucao: resolvido.origemResolucao,
+              ...efeitoRegraDoItem(resolvido),
               cfopMotivoResolucao: resolvido.motivoResolucao ?? null,
               cfop: resolvido.cfop,
               ...(resolvido.cstIcmsEscriturado
@@ -418,6 +420,8 @@ export class RegrasFiscaisService {
               cfop: resolvido.catalogo.codigo,
               cfopManual: true,
               cfopOrigemResolucao: 'MANUAL',
+              // A decisão humana substitui o efeito de qualquer regra anterior.
+              ...SEM_EFEITO_DE_REGRA,
               cfopMotivoResolucao: 'CFOP confirmado pelo responsável fiscal.',
               cfopRevisaoNecessaria: false,
               atualizadoEm: sql`clock_timestamp()`,

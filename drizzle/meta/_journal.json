@@ -92,6 +92,13 @@
       "when": 1796497918746,
       "tag": "0012_itens_historico",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796500107483,
+      "tag": "0013_itens_efeito_regra",
+      "breakpoints": true
     }
   ]
 }

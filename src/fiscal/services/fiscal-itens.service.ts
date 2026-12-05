@@ -545,7 +545,8 @@ export class FiscalItensService {
   private creditoIcmsPermitidoSql(): SQL {
     const csts = CST_ICMS_ENTRADA_CREDITO.map((c) => `'${c}'`).join(', ');
     const csosns = CSOSN_ICMS_PERMITE_CREDITO.map((c) => `'${c}'`).join(', ');
-    return sql`((${documentosFiscaisItens.cstIcms} IN (${sql.raw(csts)}) AND NOT ${this.cfopVedaCreditoIcmsSql()}) OR ${documentosFiscaisItens.csosnIcms} IN (${sql.raw(csosns)}))`;
+    // Regra explícita que veda o crédito vence CFOP/CST/CSOSN (decidirCreditoIcms, passo 1).
+    return sql`(((${documentosFiscaisItens.cstIcms} IN (${sql.raw(csts)}) AND NOT ${this.cfopVedaCreditoIcmsSql()}) OR ${documentosFiscaisItens.csosnIcms} IN (${sql.raw(csosns)})) AND ${documentosFiscaisItens.regraApropriaCreditoIcms} IS DISTINCT FROM false)`;
   }
 
   /**

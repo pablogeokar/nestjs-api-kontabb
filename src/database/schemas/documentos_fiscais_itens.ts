@@ -55,6 +55,16 @@ export const documentosFiscaisItens = pgTable(
     cfopManual: boolean('cfop_manual').notNull().default(false),
     cfopOrigemResolucao: varchar('cfop_origem_resolucao', { length: 30 }),
     cfopMotivoResolucao: text('cfop_motivo_resolucao'),
+    // Efeito tributário da REGRA FISCAL explícita que decidiu o CFOP do item.
+    // Só é preenchido quando a origem é regra de cliente/global; `NULL` significa
+    // "sem regra explícita" e os consumidores seguem CFOP + CST/CSOSN. Um valor
+    // `false` em `regra_apropria_credito_icms` veda o crédito de ICMS nos
+    // livros, na apuração e na EFD, como já faz o simulador.
+    regraAplicadaId: uuid('regra_aplicada_id'),
+    regraApropriaCreditoIcms: boolean('regra_apropria_credito_icms'),
+    regraApropriaCreditoIpi: boolean('regra_apropria_credito_ipi'),
+    regraExigeCiap: boolean('regra_exige_ciap'),
+    regraExigeDifalEntrada: boolean('regra_exige_difal_entrada'),
 
     unidadeComercial: varchar('unidade_comercial', { length: 10 }).notNull(),
     quantidadeComercial: numeric('quantidade_comercial', {

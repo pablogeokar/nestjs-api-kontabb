@@ -3,6 +3,7 @@ import {
   type DestinacaoInferida,
   type PerfilClassificacaoCache,
 } from './classificacao-destinacao.service';
+import { efeitoRegraDoItem } from './efeito-regra-item';
 import {
   BadRequestException,
   ConflictException,
@@ -240,6 +241,7 @@ export class CfopService {
         ...camposClassificacao(resolvido.classificacao),
         cfopOrigemResolucao: resolvido.origemResolucao,
         cfopMotivoResolucao: resolvido.motivoResolucao ?? null,
+        ...efeitoRegraDoItem(resolvido),
         // Precedência dos códigos: regra do cliente > regra global > XML.
         ...(resolvido.cstIcmsEscriturado
           ? {
