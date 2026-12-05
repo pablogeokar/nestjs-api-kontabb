@@ -14,7 +14,15 @@ A classificação sugere destinação pelo perfil do cliente e aprende somente c
 - Reimportação de XML completo retorna DUPLICADO sem apagar/recriar itens. Para aplicar novas regras, usar reprocessamento explícito.
 - Reprocessamento preserva CFOP manual e detecta conflitos pela versão textual completa do timestamp PostgreSQL (sem perda de microssegundos). Em conflito, a transação inteira reverte e retorna HTTP 409.
 
-## Catálogo e interface
+## Decisões aprovadas em 05/12/2026
+
+Aprovadas pelo responsável do produto para a entrega de escrituração confiável.
+
+- **Itens ausentes ou substituídos na reimportação são arquivados.** O snapshot do item, do aprendizado e das decisões por tributo vai para `documentos_fiscais_itens_historico` (motivo `AUSENTE_NO_XML` ou `POSICAO_REUSADA`) e a linha sai da tabela corrente. O total corrente deixa de incluir o item obsoleto e o índice documento + número do item não colide. Item vinculado ao CIAP nunca é removido: fica em revisão e, se a posição for reusada, a reimportação é recusada com conflito.
+- **A competência de fechamento usa a data fiscal de emissão.** Importação, DF-e, manifestação, edição e reprocessamento derivam o escopo do lock e da revisão pós-fechamento de `data_emissao_fiscal`, com o mês UTC de `data_emissao` só quando a data fiscal não existe (`resolverEscopoFechamentoDocumento`). Documentos emitidos perto da virada do mês podem travar a competência vizinha em relação ao comportamento anterior.
+- **A prévia do reprocessamento aceita até 400 documentos.** Vale também para a aplicação com `versaoPrevia`. Acima do teto a API recusa antes de ler qualquer XML e informa o período recebido. O reprocessamento sem prévia segue sem teto. O valor protege o prazo de 30 s do proxy e não foi medido em lote real; revisar depois da medição em staging.
+
+
 
 `cst-catalogo.ts` contém ICMS, CSOSN, origem 0–8, IPI e PIS/COFINS, incluindo monofásicos de combustíveis. Catálogo estático versionado oferece consulta O(1), dispensa seed e elimina dependência de rede durante a escrituração. Código desconhecido mantém seu valor e aparece sem descrição disponível.
 
