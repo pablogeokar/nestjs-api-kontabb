@@ -4,6 +4,7 @@ import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from '../../database/schema';
+import { DistribuicaoDfeService } from './distribuicao-dfe.service';
 import { EscrituracaoFiscalService } from './escrituracao-fiscal.service';
 import { FiscalClosingService } from './fiscal-closing.service';
 import { FiscalPeriodSelectionService } from './fiscal-period-selection.service';
@@ -281,5 +282,86 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
     liberar.abrir();
     await escritor;
     await expect(execucao).resolves.toMatchObject({ documentosProcessados: 1 });
+  });
+
+  it('a tentativa de leitura do XML é registrada e a listagem expõe o motivo sem perder a conferência', async () => {
+    const doc = await criarDocumento({
+      integridadeConferida: true,
+      integridadeStatus: 'OK',
+    });
+    const servico = criarReprocessador(() =>
+      Promise.reject(new Error('XML indisponível')),
+    );
+    await servico.reprocessar({ clienteId, documentoId: doc.id });
+    const [gravado] = await db
+      .select()
+      .from(schema.documentosFiscais)
+      .where(eq(schema.documentosFiscais.id, doc.id));
+    expect(gravado).toMatchObject({
+      xmlLeituraStatus: 'XML_INDISPONIVEL',
+      integridadeStatus: 'OK',
+    });
+    expect(gravado.xmlLeituraEm).toBeInstanceOf(Date);
+
+    const distribuicao = new DistribuicaoDfeService(
+      { db } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const lista = await distribuicao.listDocumentosFiscais({
+      clienteId,
+      pagination: { page: 1, limit: 50, offset: 0 },
+    } as never);
+    const linha = lista.data.find((d) => d.id === doc.id)!;
+    expect(linha.integridade_status).toBe('OK');
+    expect(linha.xml).toMatchObject({
+      leitura_status: 'XML_INDISPONIVEL',
+      motivos: [
+        {
+          codigo: 'XML_INDISPONIVEL',
+          conferencia_anterior_preservada: true,
+        },
+      ],
+    });
+  });
+
+  it('XML de outra chave marca divergência e a listagem a descreve', async () => {
+    const doc = await criarDocumento({
+      integridadeConferida: true,
+      integridadeStatus: 'DIVERGENTE',
+      xmlLeituraStatus: 'IDENTIDADE_DIVERGENTE',
+      integridadeDetalhes: {
+        status: 'DIVERGENTE',
+        verificacoes: [{ grande: 'x'.repeat(50) }],
+        divergencias: [
+          { codigo: 'IDENTIDADE_XML_DIVERGENTE', campo: 'chaveAcesso' },
+        ],
+      },
+    });
+    const distribuicao = new DistribuicaoDfeService(
+      { db } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const lista = await distribuicao.listDocumentosFiscais({
+      clienteId,
+      pagination: { page: 1, limit: 50, offset: 0 },
+    } as never);
+    const linha = lista.data.find((d) => d.id === doc.id)!;
+    expect(linha.xml.motivos).toEqual([
+      {
+        codigo: 'XML_DIVERGENTE',
+        detalhes: [
+          'Identidade: a chave de acesso do XML não é a do documento.',
+        ],
+        conferencia_anterior_preservada: false,
+      },
+    ]);
   });
 });

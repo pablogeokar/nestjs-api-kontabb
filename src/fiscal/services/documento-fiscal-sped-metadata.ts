@@ -23,6 +23,9 @@ export function buildDocumentoFiscalSpedMetadata(
     quantidadeItensDeclaradaXml: documento.quantidadeItensDeclarada,
     integridadeConferida: true,
     integridadeStatus,
+    // O XML foi lido agora (importação, DF-e ou reprocessamento bem-sucedido).
+    xmlLeituraStatus: 'LIDO' as const,
+    xmlLeituraEm: new Date(),
     integridadeDetalhes: {
       ...documento.integridade,
       verificacoes: documento.integridade.verificacoes.map((item) => ({

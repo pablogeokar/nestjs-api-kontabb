@@ -107,6 +107,11 @@ describe('EscrituracaoFiscalService', () => {
     });
     // Falha de leitura não grava integridade: não há conferência a regredir.
     expect(updates[1].values).not.toHaveProperty('integridadeStatus');
+    // A tentativa de leitura fica registrada, separada da integridade.
+    expect(updates[1].values).toMatchObject({
+      xmlLeituraStatus: 'XML_INDISPONIVEL',
+    });
+    expect(updates[1].values.xmlLeituraEm).toBeInstanceOf(Date);
     expect(updates[0].table).toBe(documentosFiscaisItens);
     expect(updates[0].values).toMatchObject({
       cfopXml: '5102',

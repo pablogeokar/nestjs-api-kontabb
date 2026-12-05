@@ -49,6 +49,7 @@ import {
 import type { PaginationParams } from '../../common/types';
 import { CfopService } from './cfop.service';
 import { FiscalCteService } from './fiscal-cte.service';
+import { motivosXmlDoDocumento } from './motivos-xml-documento';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 import type { RegimeTributario } from '../../clientes/clientes.types';
@@ -800,6 +801,14 @@ export class DistribuicaoDfeService {
           tpNfXml: documentosFiscais.tpNfXml,
           escriturado: documentosFiscais.escriturado,
           escrituracaoStatus: documentosFiscais.escrituracaoStatus,
+          integridadeStatus: documentosFiscais.integridadeStatus,
+          // Só as divergências: as verificações completas podem ser grandes.
+          integridadeDetalhes: sql<Record<
+            string,
+            unknown
+          > | null>`jsonb_build_object('divergencias', ${documentosFiscais.integridadeDetalhes} -> 'divergencias')`,
+          xmlLeituraStatus: documentosFiscais.xmlLeituraStatus,
+          xmlLeituraEm: documentosFiscais.xmlLeituraEm,
           criadoEm: documentosFiscais.criadoEm,
         })
         .from(documentosFiscais)
@@ -841,6 +850,17 @@ export class DistribuicaoDfeService {
       tp_nf_xml: row.tpNfXml,
       escriturado: row.escriturado,
       escrituracao_status: row.escrituracaoStatus,
+      integridade_status: row.integridadeStatus,
+      xml: {
+        leitura_status: row.xmlLeituraStatus,
+        ultima_tentativa_em: row.xmlLeituraEm?.toISOString() ?? null,
+        motivos: motivosXmlDoDocumento({
+          modelo: row.modelo,
+          integridadeStatus: row.integridadeStatus,
+          integridadeDetalhes: row.integridadeDetalhes,
+          xmlLeituraStatus: row.xmlLeituraStatus,
+        }),
+      },
       criado_em: row.criadoEm.toISOString(),
     }));
 

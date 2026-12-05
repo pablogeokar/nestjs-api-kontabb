@@ -520,7 +520,12 @@ export class EscrituracaoFiscalService {
               ? buildDocumentoFiscalSpedMetadata(preparado.parsed)
               : preparado.leitura.estado === 'LIDO'
                 ? {}
-                : (integridadeParaLeituraFalha(preparado.leitura) ?? {})),
+                : {
+                    ...(integridadeParaLeituraFalha(preparado.leitura) ?? {}),
+                    // A tentativa fica registrada à parte da integridade.
+                    xmlLeituraStatus: preparado.leitura.estado,
+                    xmlLeituraEm: new Date(),
+                  }),
             atualizadoEm: sql`clock_timestamp()`,
           })
           .where(eq(documentosFiscais.id, preparado.documento.id));

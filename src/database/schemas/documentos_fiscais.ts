@@ -56,6 +56,11 @@ export const documentosFiscais = pgTable(
     integridadeDetalhes: jsonb('integridade_detalhes').$type<
       Record<string, unknown>
     >(),
+    // Última tentativa de ler o XML armazenado, separada da integridade: uma
+    // falha temporária não apaga uma conferência anterior válida. `LIDO`,
+    // `XML_INDISPONIVEL`, `XML_MALFORMADO` ou `IDENTIDADE_DIVERGENTE`.
+    xmlLeituraStatus: varchar('xml_leitura_status', { length: 30 }),
+    xmlLeituraEm: timestamp('xml_leitura_em', { withTimezone: true }),
     codSituacaoSped: varchar('cod_situacao_sped', { length: 2 }),
     modalidadeFrete: varchar('modalidade_frete', { length: 1 }),
     informacoesComplementares: text('informacoes_complementares'),
@@ -176,6 +181,10 @@ export const documentosFiscais = pgTable(
     check(
       'chk_docs_fiscais_quantidade_itens_declarada',
       sql`${table.quantidadeItensDeclaradaXml} IS NULL OR ${table.quantidadeItensDeclaradaXml} >= 0`,
+    ),
+    check(
+      'chk_docs_fiscais_xml_leitura_status',
+      sql`${table.xmlLeituraStatus} IS NULL OR ${table.xmlLeituraStatus} IN ('LIDO', 'XML_INDISPONIVEL', 'XML_MALFORMADO', 'IDENTIDADE_DIVERGENTE')`,
     ),
     check(
       'chk_docs_fiscais_integridade_status',
