@@ -3,6 +3,10 @@ import {
   normalizarFornecedor,
 } from './classificacao-destinacao.service';
 import {
+  aptidaoParaUpdate,
+  decidirAptidaoDocumento,
+} from './politica-aptidao-documento';
+import {
   BadRequestException,
   Injectable,
   NotFoundException,
@@ -318,14 +322,14 @@ export class RegrasFiscaisService {
             await tx
               .update(documentosFiscais)
               .set({
-                escriturado: documento.situacao === 'AUTORIZADA',
-                escrituracaoStatus:
-                  documento.situacao !== 'AUTORIZADA'
-                    ? 'NAO_ESCRITURAVEL'
-                    : documento.integridadeStatus === 'OK' &&
-                        Number(pendencias?.total ?? 0) === 0
-                      ? 'ESCRITURADO'
-                      : 'PENDENTE_REVISAO',
+                ...aptidaoParaUpdate(
+                  decidirAptidaoDocumento({
+                    situacao: documento.situacao,
+                    manifestacaoStatus: documento.manifestacaoStatus,
+                    integridadeStatus: documento.integridadeStatus,
+                    itensPendentes: Number(pendencias?.total ?? 0),
+                  }),
+                ),
                 atualizadoEm: sql`clock_timestamp()`,
               })
               .where(eq(documentosFiscais.id, item.documentoFiscalId));
@@ -358,6 +362,7 @@ export class RegrasFiscaisService {
         .select({
           item: documentosFiscaisItens,
           situacao: documentosFiscais.situacao,
+          manifestacaoStatus: documentosFiscais.manifestacaoStatus,
           integridadeStatus: documentosFiscais.integridadeStatus,
           dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
           dataEmissao: documentosFiscais.dataEmissao,
@@ -414,21 +419,16 @@ export class RegrasFiscaisService {
                 eq(documentosFiscaisItens.cfopRevisaoNecessaria, true),
               ),
             );
-          const escrituravel = registro.situacao === 'AUTORIZADA';
-          const apto =
-            escrituravel &&
-            registro.integridadeStatus === 'OK' &&
-            Number(pendencias[0]?.total ?? 0) === 0;
-          const status = !escrituravel
-            ? ('NAO_ESCRITURAVEL' as const)
-            : apto
-              ? ('ESCRITURADO' as const)
-              : ('PENDENTE_REVISAO' as const);
+          const aptidao = decidirAptidaoDocumento({
+            situacao: registro.situacao,
+            manifestacaoStatus: registro.manifestacaoStatus,
+            integridadeStatus: registro.integridadeStatus,
+            itensPendentes: Number(pendencias[0]?.total ?? 0),
+          });
           await tx
             .update(documentosFiscais)
             .set({
-              escriturado: escrituravel,
-              escrituracaoStatus: status,
+              ...aptidaoParaUpdate(aptidao),
               atualizadoEm: sql`clock_timestamp()`,
             })
             .where(eq(documentosFiscais.id, registro.item.documentoFiscalId));
@@ -445,8 +445,8 @@ export class RegrasFiscaisService {
             apropria_credito_ipi: resolvido.efeitos.apropriaCreditoIpi,
             exige_ciap: resolvido.efeitos.exigeCiap,
             exige_difal_entrada: resolvido.efeitos.exigeDifalEntrada,
-            escrituracao_status: status,
-            documento_apto_sped: apto,
+            escrituracao_status: aptidao.escrituracaoStatus,
+            documento_apto_sped: aptidao.escrituracaoStatus === 'ESCRITURADO',
           };
         },
       );

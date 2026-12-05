@@ -2,6 +2,10 @@ import {
   camposClassificacao,
   type PerfilClassificacaoCache,
 } from './classificacao-destinacao.service';
+import {
+  aptidaoParaUpdate,
+  decidirAptidaoDocumento,
+} from './politica-aptidao-documento';
 import type { DestinacaoMercadoria } from './fiscal-rule-engine.service';
 import {
   ConflictException,
@@ -41,6 +45,7 @@ interface DocumentoReprocessado {
   documentosReferenciados: typeof documentosFiscais.$inferSelect.documentosReferenciados;
   modelo: string;
   situacao: string;
+  manifestacaoStatus: string;
   tpNfXml: string | null;
   xmlKey: string;
 }
@@ -97,6 +102,7 @@ export class EscrituracaoFiscalService {
         documentosReferenciados: documentosFiscais.documentosReferenciados,
         modelo: documentosFiscais.modelo,
         situacao: documentosFiscais.situacao,
+        manifestacaoStatus: documentosFiscais.manifestacaoStatus,
         tpNfXml: documentosFiscais.tpNfXml,
         xmlKey: documentosFiscais.xmlKey,
       })
@@ -406,13 +412,13 @@ export class EscrituracaoFiscalService {
           .set({
             tpNfXml: preparado.tpNfXml,
             tipoOperacaoEscriturada: preparado.tipoOperacao,
-            escriturado: preparado.documento.situacao === 'AUTORIZADA',
-            escrituracaoStatus:
-              preparado.documento.situacao !== 'AUTORIZADA'
-                ? 'NAO_ESCRITURAVEL'
-                : pendingReview
-                  ? 'PENDENTE_REVISAO'
-                  : 'ESCRITURADO',
+            ...aptidaoParaUpdate(
+              decidirAptidaoDocumento({
+                situacao: preparado.documento.situacao,
+                manifestacaoStatus: preparado.documento.manifestacaoStatus,
+                itensPendentes: pendingReview ? 1 : 0,
+              }),
+            ),
             ...(preparado.parsed
               ? buildDocumentoFiscalSpedMetadata(preparado.parsed)
               : {

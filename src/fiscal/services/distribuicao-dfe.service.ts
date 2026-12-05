@@ -8,6 +8,7 @@ import {
 import {
   eq,
   and,
+  count,
   sql,
   desc,
   asc,
@@ -39,6 +40,7 @@ import {
 import {
   controleNsu,
   documentosFiscais,
+  documentosFiscaisItens,
   eventosFiscais,
   certificadosDigitais,
   clientes,
@@ -54,6 +56,11 @@ import {
   buildDocumentoFiscalSpedMetadata,
   documentoNfePrecisaRevisao,
 } from './documento-fiscal-sped-metadata';
+import {
+  aptidaoParaUpdate,
+  decidirAptidaoDocumento,
+  manifestacaoBloqueiaEscrituracao,
+} from './politica-aptidao-documento';
 import { normalizeFiscalTaxId } from './fiscal-identifier';
 import { devolucaoCompraDocumentoSql } from './documento-fiscal-operacao';
 
@@ -1030,28 +1037,36 @@ export class DistribuicaoDfeService {
       });
 
       if (novoStatus) {
-        const confirmada = input.codigoEvento === '210200';
+        // A aptidão é decidida pela política única, com o estado atual do
+        // documento e dos itens lido dentro desta transação (sob o lock acima).
+        const [documento] = await tx
+          .select({
+            situacao: documentosFiscais.situacao,
+            integridadeStatus: documentosFiscais.integridadeStatus,
+          })
+          .from(documentosFiscais)
+          .where(eq(documentosFiscais.id, input.documentoId))
+          .limit(1);
+        const [pendencias] = await tx
+          .select({ total: count() })
+          .from(documentosFiscaisItens)
+          .where(
+            and(
+              eq(documentosFiscaisItens.documentoFiscalId, input.documentoId),
+              eq(documentosFiscaisItens.cfopRevisaoNecessaria, true),
+            ),
+          );
+        const aptidao = decidirAptidaoDocumento({
+          situacao: documento?.situacao,
+          manifestacaoStatus: novoStatus,
+          integridadeStatus: documento?.integridadeStatus,
+          itensPendentes: Number(pendencias?.total ?? 0),
+        });
         await tx
           .update(documentosFiscais)
           .set({
             manifestacaoStatus: novoStatus,
-            ...(confirmada
-              ? {
-                  escriturado: sql<boolean>`${documentosFiscais.situacao} = 'AUTORIZADA'`,
-                  escrituracaoStatus: sql<string>`CASE
-                    WHEN ${documentosFiscais.situacao} <> 'AUTORIZADA' THEN 'NAO_ESCRITURAVEL'
-                    WHEN EXISTS (
-                      SELECT 1 FROM documentos_fiscais_itens item
-                      WHERE item.documento_fiscal_id = ${documentosFiscais.id}
-                        AND item.cfop_revisao_necessaria = true
-                    ) THEN 'PENDENTE_REVISAO'
-                    ELSE 'ESCRITURADO'
-                  END`,
-                }
-              : {
-                  escriturado: false,
-                  escrituracaoStatus: 'NAO_ESCRITURAVEL',
-                }),
+            ...aptidaoParaUpdate(aptidao),
             atualizadoEm: new Date(),
           })
           .where(eq(documentosFiscais.id, input.documentoId));
@@ -1694,11 +1709,9 @@ export class DistribuicaoDfeService {
 
     const isDuplicate =
       existing[0]?.nsu === parsed.nsu && existing[0]?.situacao !== 'RESUMIDA';
-    const nfeManifestacaoPermiteEscriturar = ![
-      'CIENCIA',
-      'DESCONHECIDA',
-      'NAO_REALIZADA',
-    ].includes(existing[0]?.manifestacaoStatus ?? 'SEM_MANIFESTACAO');
+    const nfeManifestacaoPermiteEscriturar = !manifestacaoBloqueiaEscrituracao(
+      existing[0]?.manifestacaoStatus,
+    );
     const nfeEscriturado =
       parsed.tipoDocumento !== 'CTE' &&
       parsed.situacao === 'AUTORIZADA' &&
