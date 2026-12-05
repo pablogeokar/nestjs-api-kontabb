@@ -1,6 +1,11 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  MOTIVOS_ITEM_FISCAL,
+  type MotivoItemFiscal,
+} from '../services/motivos-item-fiscal';
+import {
   IsDateString,
+  IsIn,
   IsOptional,
   IsString,
   IsUUID,
@@ -97,4 +102,12 @@ export class QueryItensFiscaisDto {
   @IsOptional()
   @Matches(/^(true|false)$/)
   revisaoNecessaria?: string;
+
+  @ApiPropertyOptional({
+    description: 'Filtrar itens por motivo estável de revisão',
+    enum: MOTIVOS_ITEM_FISCAL,
+  })
+  @IsOptional()
+  @IsIn(MOTIVOS_ITEM_FISCAL)
+  motivoRevisao?: MotivoItemFiscal;
 }

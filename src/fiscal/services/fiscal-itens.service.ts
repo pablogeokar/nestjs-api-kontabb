@@ -1,5 +1,5 @@
 import { alias } from 'drizzle-orm/pg-core';
-import { situacaoDoItem } from './motivos-item-fiscal';
+import { type MotivoItemFiscal, situacaoDoItem } from './motivos-item-fiscal';
 import { descricaoCst } from './cst-catalogo';
 import { Injectable } from '@nestjs/common';
 import {
@@ -103,6 +103,7 @@ interface ItemFilters {
   dataInicio?: Date;
   dataFim?: Date;
   revisaoNecessaria?: boolean;
+  motivoRevisao?: MotivoItemFiscal;
 }
 
 @Injectable()
@@ -668,6 +669,11 @@ export class FiscalItensService {
           documentosFiscaisItens.cfopRevisaoNecessaria,
           input.revisaoNecessaria,
         ),
+      );
+    }
+    if (input.motivoRevisao) {
+      conditions.push(
+        sql`${input.motivoRevisao} = ANY(${documentosFiscaisItens.cfopMotivosRevisao})`,
       );
     }
     if (input.dataInicio) {

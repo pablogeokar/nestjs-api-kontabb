@@ -497,6 +497,7 @@ export class AdminFiscalController {
       dataInicio: parseFiscalStartDate(query.dataInicio),
       dataFim: parseFiscalEndDate(query.dataFim),
       revisaoNecessaria: parseOptionalBoolean(query.revisaoNecessaria),
+      motivoRevisao: query.motivoRevisao,
       pagination,
     });
     return buildPaginatedResponse(result.data, result.total, pagination);
@@ -595,6 +596,7 @@ export class AdminFiscalController {
       dataInicio: parseFiscalStartDate(query.dataInicio),
       dataFim: parseFiscalEndDate(query.dataFim),
       revisaoNecessaria: parseOptionalBoolean(query.revisaoNecessaria),
+      motivoRevisao: query.motivoRevisao,
       pagination,
     });
     return buildPaginatedResponse(result.data, result.total, pagination);
