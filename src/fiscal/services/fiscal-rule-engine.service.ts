@@ -260,8 +260,12 @@ export class FiscalRuleEngineService {
       );
     }
 
-    // 5. Algoritmo de troca de direção quando o destino existir no catálogo.
-    const convertido = convertDirection(cfopXml, input.tipoOperacaoEscriturada);
+    // A natureza da saída do cliente depende da operação original. Um CFOP
+    // de entrada de terceiros não permite espelhar os três últimos dígitos.
+    const convertido =
+      input.tipoOperacaoEscriturada === 'SAIDA'
+        ? cfopXml
+        : convertDirection(cfopXml, input.tipoOperacaoEscriturada);
     if (convertido !== cfopXml && (await this.isCfopAtivo(convertido))) {
       const row = await this.getCfop(convertido);
       return this.buildFromCatalog(

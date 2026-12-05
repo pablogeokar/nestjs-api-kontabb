@@ -6,21 +6,126 @@ describe('CfopService', () => {
       'terceiro emitindo saída para o cliente',
       '98765432000110',
       '1',
+      '12345678000195',
       'ENTRADA',
     ],
-    ['terceiro emitindo entrada', '98765432000110', '0', 'ENTRADA'],
-    ['documento próprio de entrada', '12345678000195', '0', 'ENTRADA'],
-    ['documento próprio de saída', '12345678000195', '1', 'SAIDA'],
-  ])('classifica %s corretamente', (_scenario, emitente, tpNfXml, expected) => {
-    const service = new CfopService({} as never, {} as never);
+    [
+      'fornecedor recebendo devolução do cliente',
+      '98765432000110',
+      '0',
+      '12.345.678/0001-95',
+      'SAIDA',
+    ],
+    [
+      'terceiro emitindo entrada sem o cliente como contraparte',
+      '98765432000110',
+      '0',
+      '98765432000110',
+      'ENTRADA',
+    ],
+    [
+      'documento próprio de entrada',
+      '12345678000195',
+      '0',
+      '98765432000110',
+      'ENTRADA',
+    ],
+    [
+      'documento próprio de saída',
+      '12345678000195',
+      '1',
+      '98765432000110',
+      'SAIDA',
+    ],
+  ])(
+    'classifica %s corretamente',
+    (_scenario, emitente, tpNfXml, destinatario, expected) => {
+      const service = new CfopService({} as never, {} as never);
 
-    expect(
-      service.determinarTipoOperacaoEscriturada(
-        '12.345.678/0001-95',
-        emitente,
-        tpNfXml,
-      ),
-    ).toBe(expected);
+      expect(
+        service.determinarTipoOperacaoEscriturada(
+          '12.345.678/0001-95',
+          emitente,
+          tpNfXml,
+          destinatario,
+        ),
+      ).toBe(expected);
+    },
+  );
+
+  it.each([
+    ['1201', '1102', '5202'],
+    ['1202', '1101', '5201'],
+    ['1202', '1102', '5202'],
+    ['2202', '2102', '6202'],
+    ['2410', '2403', '6411'],
+    ['1411', '1407', '5413'],
+  ])(
+    'classifica %s com a compra confirmada %s como %s',
+    async (cfopXml, compra, esperado) => {
+      const service = createServiceWithQueryResults([[], []], {
+        cfopEscriturado: esperado,
+      });
+      const result = await service.resolverCfopEquivalenteDetalhado({
+        clienteId: 'cliente-1',
+        tipoOperacaoEscriturada: 'SAIDA',
+        cfopXml,
+        compraReferenciada: { cfop: compra, destinacaoSugerida: null },
+      });
+      expect(result).toMatchObject({
+        cfop: esperado,
+        origemResolucao: 'EQUIVALENCIA',
+        revisaoNecessaria: false,
+      });
+    },
+  );
+
+  it('mantém 1202 no XML e sinaliza 5202 para revisão quando a revenda ainda é inferida', async () => {
+    const service = createServiceWithQueryResults([[], []]);
+    jest
+      .spyOn(service, 'carregarCompraReferenciada')
+      .mockResolvedValue(
+        new Map([['PROD-1', { cfop: null, destinacaoSugerida: 'REVENDA' }]]),
+      );
+    const result = await service.prepararItensEscrituracao({
+      clienteId: 'cliente-1',
+      clienteCnpjCpf: '12345678000195',
+      emitenteCnpjCpf: '98765432000110',
+      destinatarioCnpjCpf: '12345678000195',
+      tpNfXml: '0',
+      itens: [{ numeroItem: 1, codigoProduto: 'PROD-1', cfop: '1202' }],
+    });
+    expect(result.tipoOperacaoEscriturada).toBe('SAIDA');
+    expect(result.itens[0]).toMatchObject({
+      cfopXml: '1202',
+      cfop: '5949',
+      tipoOperacaoEscriturada: 'SAIDA',
+      cfopRevisaoNecessaria: true,
+    });
+    expect(result.revisoes[0]).toMatchObject({
+      cfopXml: '1202',
+      cfopSugerido: '5202',
+      motivo: 'CFOP_SAIDA_PENDENTE',
+    });
+  });
+
+  it('exige revisão quando não há compra utilizável, mesmo que exista um CFOP de mesmo sufixo', async () => {
+    const service = createServiceWithQueryResults([
+      [],
+      [],
+      [{ codigo: '6202' }],
+    ]);
+    const result = await service.resolverCfopEquivalenteDetalhado({
+      clienteId: 'cliente-1',
+      tipoOperacaoEscriturada: 'SAIDA',
+      cfopXml: '2202',
+    });
+    expect(result).toMatchObject({
+      cfop: '6949',
+      revisaoNecessaria: true,
+      motivoRevisao: 'CFOP_SAIDA_PENDENTE',
+    });
+    expect(result.cfopSugerido).toBeUndefined();
   });
 
   it('prioriza a equivalência customizada do cliente', async () => {
@@ -148,7 +253,10 @@ describe('CfopService', () => {
   });
 });
 
-function createServiceWithQueryResults(results: unknown[][]) {
+function createServiceWithQueryResults(
+  results: unknown[][],
+  manualResult: unknown = null,
+) {
   const queue = [...results];
   const select = jest.fn().mockImplementation(() => ({
     from: jest.fn().mockReturnValue({
@@ -164,6 +272,7 @@ function createServiceWithQueryResults(results: unknown[][]) {
   // testes cobrem. A resolução do motor tem cobertura própria em
   // fiscal-rule-engine.service.spec.ts.
   const ruleEngine = {
+    evaluateManualCfop: jest.fn().mockResolvedValue(manualResult),
     evaluate: jest.fn().mockResolvedValue({
       cfopEscriturado: '',
       apropriaCreditoIcms: false,

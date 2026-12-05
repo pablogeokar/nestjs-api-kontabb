@@ -1670,8 +1670,10 @@ export class DistribuicaoDfeService {
             clienteId,
             clienteCnpjCpf: cnpj,
             emitenteCnpjCpf: parsed.emitenteCnpjCpf,
+            destinatarioCnpjCpf: parsed.destinatarioCnpjCpf,
             emitenteUf: parsed.emitente.uf || null,
             tpNfXml: parsed.tpNfXml,
+            documentosReferenciados: parsed.documentosReferenciados,
             itens: parsed.itens,
           });
     const spedMetadata = buildDocumentoFiscalSpedMetadata(parsed);

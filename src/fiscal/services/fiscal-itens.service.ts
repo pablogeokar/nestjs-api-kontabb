@@ -687,7 +687,8 @@ export class FiscalItensService {
         cfop_sugerido:
           item.cfopRevisaoNecessaria &&
           item.cfopXml &&
-          item.cfopOrigemResolucao !== 'PENDENTE_CLASSIFICACAO'
+          item.cfopOrigemResolucao !== 'PENDENTE_CLASSIFICACAO' &&
+          !item.cfopManual
             ? convertDirection(
                 item.cfopXml,
                 item.tipoOperacaoEscriturada as 'ENTRADA' | 'SAIDA',

@@ -27,6 +27,18 @@ describe('chaveIdentidadeItem (F01)', () => {
   });
 });
 
+it('preserva um CFOP manual de entrada e sinaliza revisão quando a reimportação identifica saída', () => {
+  const patch = montarPatchAtualizacao(
+    { numeroItem: 1, tipoOperacaoEscriturada: 'SAIDA' },
+    { cfopManual: true, cfop: '1202' },
+  );
+  expect(patch).toMatchObject({
+    tipoOperacaoEscriturada: 'SAIDA',
+    cfopRevisaoNecessaria: true,
+  });
+  expect(patch).not.toHaveProperty('cfop');
+});
+
 describe('planejarReconciliacao (F01)', () => {
   it('MANTÉM itens existentes por (numeroItem + codigoProduto) preservando identidade', () => {
     const plano = planejarReconciliacao(

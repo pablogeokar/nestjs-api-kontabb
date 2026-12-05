@@ -194,6 +194,54 @@ describe('EscrituracaoFiscalService', () => {
 });
 
 describe('preservação de decisões no reprocessamento', () => {
+  it('reclassifica a devolução de compra com os dados persistidos quando o XML está indisponível', async () => {
+    const referencias = [{ tipo: 'NFE', chaveAcesso: '1'.repeat(44) }];
+    const { service, cfop, updates } = reprocessFixture(
+      { cfop: '1202', cfopXml: '1202' },
+      true,
+      {
+        tpNfXml: '0',
+        destinatarioCnpjCpf: 'cliente',
+        documentosReferenciados: referencias,
+      },
+    );
+    cfop.determinarTipoOperacaoEscriturada.mockReturnValue('SAIDA');
+    cfop.carregarCompraReferenciada.mockResolvedValue(
+      new Map([['A', { cfop: '1102', destinacaoSugerida: null }]]),
+    );
+    cfop.resolverCfopEquivalenteDetalhado.mockResolvedValue({
+      cfop: '5202',
+      revisaoNecessaria: false,
+      origemResolucao: 'EQUIVALENCIA',
+    });
+    await service.reprocessar({ clienteId: 'c1' });
+    expect(cfop.determinarTipoOperacaoEscriturada).toHaveBeenCalledWith(
+      'cliente',
+      'fornecedor-a',
+      '0',
+      'cliente',
+    );
+    expect(cfop.carregarCompraReferenciada).toHaveBeenCalledWith(
+      expect.objectContaining({ documentosReferenciados: referencias }),
+    );
+    expect(cfop.resolverCfopEquivalenteDetalhado).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tipoOperacaoEscriturada: 'SAIDA',
+        cfopXml: '1202',
+        compraReferenciada: { cfop: '1102', destinacaoSugerida: null },
+      }),
+    );
+    expect(updates[0]).toMatchObject({
+      cfop: '5202',
+      cfopXml: '1202',
+      tipoOperacaoEscriturada: 'SAIDA',
+    });
+    expect(updates[1]).toMatchObject({
+      tipoOperacaoEscriturada: 'SAIDA',
+      escrituracaoStatus: 'PENDENTE_REVISAO',
+    });
+  });
+
   it('preserva CFOP manual sem chamar a classificação automática', async () => {
     const { service, cfop, updates } = reprocessFixture({
       cfopManual: true,
@@ -233,6 +281,7 @@ describe('preservação de decisões no reprocessamento', () => {
 function reprocessFixture(
   override: Record<string, unknown>,
   updateSucceeds = true,
+  documentoOverride: Record<string, unknown> = {},
 ) {
   const queue = [
     [{ id: 'c1', cnpj: 'cliente' }],
@@ -244,6 +293,7 @@ function reprocessFixture(
         situacao: 'AUTORIZADA',
         tpNfXml: '1',
         xmlKey: 'xml',
+        ...documentoOverride,
       },
     ],
     [
@@ -286,6 +336,7 @@ function reprocessFixture(
   };
   const cfop = {
     determinarTipoOperacaoEscriturada: jest.fn().mockReturnValue('ENTRADA'),
+    carregarCompraReferenciada: jest.fn(),
     resolverCfopEquivalenteDetalhado: jest.fn().mockResolvedValue({
       cfop: '1556',
       revisaoNecessaria: false,
