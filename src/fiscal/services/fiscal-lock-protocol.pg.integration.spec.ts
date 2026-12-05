@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { ConflictException } from '@nestjs/common';
+import {
+  ConflictException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
@@ -493,6 +496,30 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
       await expect(
         servico.reprocessar({ clienteId, dataInicio: new Date('x') }),
       ).rejects.toThrow('inválida');
+    });
+
+    it('recorte acima do teto é recusado antes de ler qualquer XML, na prévia e na aplicação versionada', async () => {
+      const docs = await Promise.all([criarDocumento(), criarDocumento()]);
+      const download = jest.fn(xmlIndisponivel);
+      const servico = criarReprocessador(download);
+      servico.limiteDocumentosPrevia = 1;
+      await expect(servico.previa({ clienteId })).rejects.toThrow(
+        'máximo por prévia é 1',
+      );
+      await expect(
+        servico.reprocessar({
+          clienteId,
+          versaoPrevia: 'a'.repeat(32),
+        }),
+      ).rejects.toThrow(UnprocessableEntityException);
+      expect(download).not.toHaveBeenCalled();
+      // O legado, sem prévia, continua sem teto e um documento cabe no limite.
+      await expect(
+        servico.previa({ clienteId, documentoId: docs[0].id }),
+      ).resolves.toMatchObject({ contagens: { documentos_analisados: 1 } });
+      await expect(
+        servico.reprocessar({ clienteId, documentoId: docs[1].id }),
+      ).resolves.toMatchObject({ documentosProcessados: 1 });
     });
 
     it('a paginação por documento é estável e informa o total', async () => {

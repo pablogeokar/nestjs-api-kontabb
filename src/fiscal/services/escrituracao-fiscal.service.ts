@@ -17,6 +17,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { and, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
@@ -74,7 +75,16 @@ interface DocumentoReprocessado {
   revisao: string;
 }
 
-const XML_PARSE_BATCH_SIZE = 4;
+// Downloads simultâneos de XML. Sobe de 4 para 8 para caber no prazo de 30 s do
+// proxy do frontend; valor ainda não medido contra o R2 em lote real.
+const XML_PARSE_BATCH_SIZE = 8;
+/**
+ * Máximo de documentos por prévia e por aplicação versionada. O reprocessamento
+ * lê todos os XMLs do recorte antes de calcular, e uma chamada HTTP acima do
+ * prazo do proxy (30 s) cai com `socket hang up`. Recortes maiores devem ser
+ * divididos por período até existir execução assíncrona persistida.
+ */
+export const LIMITE_DOCUMENTOS_PREVIA = 400;
 type PlanoComDados = Extract<
   Awaited<ReturnType<EscrituracaoFiscalService['montarPlano']>>,
   { vazio: false }
@@ -90,6 +100,9 @@ export class EscrituracaoFiscalService {
     private readonly closing: FiscalClosingService,
   ) {}
 
+  /** Ajustável em testes; produção usa `LIMITE_DOCUMENTOS_PREVIA`. */
+  limiteDocumentosPrevia = LIMITE_DOCUMENTOS_PREVIA;
+
   async reprocessar(
     input: FiltroReprocessamento & {
       /** Versão devolvida pela prévia; quando informada, é verificada. */
@@ -97,7 +110,12 @@ export class EscrituracaoFiscalService {
     },
   ) {
     validarFiltro(input);
-    const plano = await this.montarPlano(input);
+    // O fluxo versionado (prévia + confirmação) tem teto; o legado sem prévia
+    // segue como antes.
+    const plano = await this.montarPlano(
+      input,
+      input.versaoPrevia ? this.limiteDocumentosPrevia : undefined,
+    );
     if (input.versaoPrevia && input.versaoPrevia !== plano.versao)
       throw new ConflictException(
         'Os dados mudaram desde a prévia. Gere uma nova prévia antes de aplicar.',
@@ -111,7 +129,7 @@ export class EscrituracaoFiscalService {
     input: FiltroReprocessamento & { pagina?: number; tamanhoPagina?: number },
   ) {
     validarFiltro(input);
-    const plano = await this.montarPlano(input);
+    const plano = await this.montarPlano(input, this.limiteDocumentosPrevia);
     return resumirPlano(
       input,
       plano,
@@ -128,7 +146,7 @@ export class EscrituracaoFiscalService {
    * XMLs, resolve cada item e calcula a aptidão resultante. É a única fonte do
    * que a prévia mostra e do que a aplicação grava.
    */
-  async montarPlano(input: FiltroReprocessamento) {
+  async montarPlano(input: FiltroReprocessamento, limiteDocumentos?: number) {
     const clienteRows = await this.database.db
       .select({
         id: clientes.id,
@@ -176,6 +194,10 @@ export class EscrituracaoFiscalService {
       })
       .from(documentosFiscais)
       .where(and(...conditions));
+    if (limiteDocumentos !== undefined && documentos.length > limiteDocumentos)
+      throw new UnprocessableEntityException(
+        `O recorte tem ${documentos.length} documentos e o máximo por prévia é ${limiteDocumentos}. Escolha um período menor, por exemplo um mês.`,
+      );
 
     if (documentos.length === 0) {
       return {
