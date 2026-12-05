@@ -24,16 +24,23 @@ function createClosingMock() {
 }
 
 describe('RegrasFiscaisService', () => {
-  it('simular delega ao motor de regras', async () => {
-    const evaluate = jest.fn().mockResolvedValue({
-      cfopEscriturado: '1556',
+  it('simular usa o mesmo resolvedor do pipeline e preserva as chaves do contrato anterior', async () => {
+    const resolverCfopEquivalenteDetalhado = jest.fn().mockResolvedValue({
+      cfop: '1556',
+      revisaoNecessaria: false,
+      origemResolucao: 'REGRA_GLOBAL',
+      motivoResolucao: 'Regra "x" aplicada.',
+      regraAplicadaId: 'regra-1',
       apropriaCreditoIcms: false,
-      origemResolucao: 'DESTINACAO_NCM',
+      apropriaCreditoIpi: false,
+      exigeCiap: false,
+      exigeDifalEntrada: false,
     });
+    const evaluate = jest.fn();
     const service = new RegrasFiscaisService(
       {} as never,
       { evaluate } as never,
-      {} as never,
+      { resolverCfopEquivalenteDetalhado } as never,
       createClosingMock() as never,
     );
     const result = await service.simular({
@@ -42,15 +49,55 @@ describe('RegrasFiscaisService', () => {
       cfopXml: '5102',
       destinacaoMercadoria: 'USO_CONSUMO',
     });
-    expect(evaluate).toHaveBeenCalledWith(
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(resolverCfopEquivalenteDetalhado).toHaveBeenCalledWith(
       expect.objectContaining({
+        clienteId: 'c1',
         cfopXml: '5102',
         destinacaoMercadoria: 'USO_CONSUMO',
       }),
     );
-    expect(result.origemResolucao).toBe('DESTINACAO_NCM');
+    expect(result).toMatchObject({
+      cfopEscriturado: '1556',
+      origemResolucao: 'REGRA_GLOBAL',
+      apropriaCreditoIcms: false,
+      pendenteClassificacao: false,
+      regraAplicadaId: 'regra-1',
+    });
+    // O que o item receberia ao ser gravado: a regra que veda crédito.
+    expect(result.efeitoRegraGravado).toMatchObject({
+      regraAplicadaId: 'regra-1',
+      regraApropriaCreditoIcms: false,
+    });
   });
-
+  it('simular deriva os efeitos do catálogo quando o resolvedor legado não os informa', async () => {
+    const service = new RegrasFiscaisService(
+      {} as never,
+      {
+        evaluateManualCfop: jest.fn().mockResolvedValue({
+          apropriaCreditoIcms: true,
+          apropriaCreditoIpi: false,
+          exigeCiap: false,
+          exigeDifalEntrada: false,
+        }),
+      } as never,
+      {
+        resolverCfopEquivalenteDetalhado: jest.fn().mockResolvedValue({
+          cfop: '1102',
+          revisaoNecessaria: false,
+          origemResolucao: 'EQUIVALENCIA',
+        }),
+      } as never,
+      createClosingMock() as never,
+    );
+    const result = await service.simular({
+      clienteId: 'c1',
+      tipoOperacaoEscriturada: 'ENTRADA',
+      cfopXml: '5102',
+    });
+    expect(result.apropriaCreditoIcms).toBe(true);
+    expect(result.efeitoRegraGravado.regraApropriaCreditoIcms).toBeNull();
+  });
   it('definirDestinacaoItem re-resolve o CFOP e persiste a destinação', async () => {
     const item = {
       id: 'item-1',

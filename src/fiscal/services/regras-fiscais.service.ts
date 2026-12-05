@@ -96,7 +96,53 @@ export class RegrasFiscaisService {
     cstIcmsXml?: string | null;
     csosnXml?: string | null;
   }) {
-    return this.ruleEngine.evaluate(input);
+    // Mesma decisão da importação, do DF-e e do reprocessamento: passa pelo
+    // resolvedor compartilhado (regras, equivalências, fallback e pendência),
+    // sem persistir. A compra referenciada depende de documento real e não é
+    // simulável por este contrato; quando a decisão real dependeria dela, o
+    // simulador devolve a mesma pendência/sugestão que o pipeline devolveria
+    // sem a referência.
+    const resolvido = await this.cfopService.resolverCfopEquivalenteDetalhado({
+      clienteId: input.clienteId,
+      cfopXml: input.cfopXml,
+      tipoOperacaoEscriturada: input.tipoOperacaoEscriturada,
+      ncm: input.ncm,
+      destinacaoMercadoria: input.destinacaoMercadoria,
+      emitenteCnpjCpf: input.emitenteCnpjCpf,
+      emitenteUf: input.emitenteUf,
+      cstIcmsXml: input.cstIcmsXml,
+      csosnXml: input.csosnXml,
+    });
+    // Caminhos legados do resolvedor não trazem os efeitos; derivam do catálogo
+    // do CFOP escriturado, que é o que os consumidores aplicam nesse caso.
+    const efeitos =
+      resolvido.apropriaCreditoIcms === undefined
+        ? await this.ruleEngine.evaluateManualCfop(resolvido.cfop)
+        : null;
+    return {
+      // Chaves do contrato anterior (RuleEvaluationResult), preservadas.
+      cfopEscriturado: resolvido.cfop,
+      cstIcmsEscriturado: resolvido.cstIcmsEscriturado,
+      csosnEscriturado: resolvido.csosnEscriturado,
+      cstPisEscriturado: resolvido.cstPisEscriturado,
+      cstCofinsEscriturado: resolvido.cstCofinsEscriturado,
+      apropriaCreditoIcms:
+        resolvido.apropriaCreditoIcms ?? efeitos?.apropriaCreditoIcms ?? false,
+      apropriaCreditoIpi:
+        resolvido.apropriaCreditoIpi ?? efeitos?.apropriaCreditoIpi ?? false,
+      exigeCiap: resolvido.exigeCiap ?? efeitos?.exigeCiap ?? false,
+      exigeDifalEntrada:
+        resolvido.exigeDifalEntrada ?? efeitos?.exigeDifalEntrada ?? false,
+      pendenteClassificacao: resolvido.revisaoNecessaria,
+      origemResolucao: resolvido.origemResolucao,
+      motivoResolucao: resolvido.motivoResolucao ?? '',
+      regraAplicadaId: resolvido.regraAplicadaId,
+      cfopSugerido: resolvido.cfopSugerido,
+      classificacao: resolvido.classificacao,
+      // Acrescentados: o que seria gravado no item e o motivo estruturado.
+      motivoRevisao: resolvido.motivoRevisao ?? null,
+      efeitoRegraGravado: efeitoRegraDoItem(resolvido),
+    };
   }
 
   async listar(input: { clienteId: string; includeGlobal?: boolean }) {
