@@ -3,6 +3,7 @@ import {
   documentosFiscais,
   documentosFiscaisItens,
 } from '../../database/schema';
+import type { TipoOperacaoEscriturada } from './cfop.service';
 
 const CFOP_DEVOLUCAO_VENDA = '^[12](20[12]|41[01])$';
 const DEVOLUCAO_VENDA = new RegExp(CFOP_DEVOLUCAO_VENDA);
@@ -14,6 +15,25 @@ export const documentoFiscalIdExterno = sql`${documentosFiscais}.${sql.identifie
 
 export function ehCfopDevolucaoVenda(cfop: string) {
   return DEVOLUCAO_VENDA.test(cfop);
+}
+
+export function ehVendaStComRetencaoAnterior(cfop: string) {
+  return ['5405', '6404', '6405'].includes(cfop);
+}
+
+export function convertDirection(
+  cfop: string,
+  tipoOperacao: TipoOperacaoEscriturada,
+) {
+  // A entrada de mercadoria com imposto retido depende da destinação.
+  if (tipoOperacao === 'ENTRADA' && ehVendaStComRetencaoAnterior(cfop))
+    return cfop;
+  const mappings =
+    tipoOperacao === 'ENTRADA'
+      ? { '5': '1', '6': '2', '7': '3' }
+      : { '1': '5', '2': '6', '3': '7' };
+  const prefix = mappings[cfop[0] as keyof typeof mappings];
+  return prefix ? `${prefix}${cfop.slice(1)}` : cfop;
 }
 
 export function devolucaoCompraItemSql() {

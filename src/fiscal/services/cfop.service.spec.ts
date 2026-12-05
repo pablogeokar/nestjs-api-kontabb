@@ -201,6 +201,30 @@ describe('CfopService', () => {
     });
   });
 
+  it.each([
+    ['5405', '1949'],
+    ['6404', '2949'],
+    ['6405', '2949'],
+  ])(
+    'não espelha %s para um CFOP de compra na falta de equivalência',
+    async (cfopXml, provisorio) => {
+      const service = createServiceWithQueryResults([
+        [],
+        [],
+        [{ codigo: '1405' }],
+      ]);
+      const result = await service.resolverCfopEquivalenteDetalhado({
+        clienteId: 'cliente-1',
+        cfopXml,
+        tipoOperacaoEscriturada: 'ENTRADA',
+      });
+      expect(result).toMatchObject({
+        cfop: provisorio,
+        revisaoNecessaria: true,
+      });
+    },
+  );
+
   it('usa a equivalência global quando não há regra do cliente', async () => {
     const service = createServiceWithQueryResults([
       [],

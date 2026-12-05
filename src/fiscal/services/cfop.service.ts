@@ -34,7 +34,11 @@ import {
   FiscalRuleEngineService,
   type DestinacaoMercadoria,
 } from './fiscal-rule-engine.service';
-import { ehCfopDevolucaoVenda } from './documento-fiscal-operacao';
+import {
+  convertDirection,
+  ehCfopDevolucaoVenda,
+  ehVendaStComRetencaoAnterior,
+} from './documento-fiscal-operacao';
 
 export type TipoOperacaoEscriturada = 'ENTRADA' | 'SAIDA';
 export type TipoEquivalencia = 'SAIDA_PARA_ENTRADA' | 'ENTRADA_PARA_SAIDA';
@@ -405,10 +409,18 @@ export class CfopService {
           avaliacao.cfopEscriturado,
           params.tipoOperacaoEscriturada,
         );
+      const pendenciaDeCompraSt =
+        params.tipoOperacaoEscriturada === 'ENTRADA' &&
+        avaliacao.pendenteClassificacao &&
+        ehVendaStComRetencaoAnterior(normalizeCfop(params.cfopXml));
       return {
-        cfop: pendenciaDeSaida
-          ? fallbackCfop(normalizeCfop(params.cfopXml)[0], 'SAIDA')
-          : avaliacao.cfopEscriturado,
+        cfop:
+          pendenciaDeSaida || pendenciaDeCompraSt
+            ? fallbackCfop(
+                normalizeCfop(params.cfopXml)[0],
+                params.tipoOperacaoEscriturada,
+              )
+            : avaliacao.cfopEscriturado,
         classificacao: avaliacao.classificacao,
         motivoResolucao: avaliacao.motivoResolucao,
         revisaoNecessaria: avaliacao.pendenteClassificacao,
@@ -929,18 +941,6 @@ function abrangenciaFromCodigo(codigo: string): AbrangenciaCfop {
   if (['1', '5'].includes(codigo[0])) return 'ESTADUAL';
   if (['2', '6'].includes(codigo[0])) return 'INTERESTADUAL';
   return 'EXTERIOR';
-}
-
-export function convertDirection(
-  cfop: string,
-  tipoOperacao: TipoOperacaoEscriturada,
-) {
-  const mappings =
-    tipoOperacao === 'ENTRADA'
-      ? { '5': '1', '6': '2', '7': '3' }
-      : { '1': '5', '2': '6', '3': '7' };
-  const prefix = mappings[cfop[0] as keyof typeof mappings];
-  return prefix ? `${prefix}${cfop.slice(1)}` : cfop;
 }
 
 function fallbackCfop(

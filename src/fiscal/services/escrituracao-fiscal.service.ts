@@ -58,6 +58,7 @@ export class EscrituracaoFiscalService {
 
   async reprocessar(input: {
     clienteId: string;
+    documentoId?: string;
     dataInicio?: Date;
     dataFim?: Date;
   }) {
@@ -77,6 +78,9 @@ export class EscrituracaoFiscalService {
     const conditions: SQL[] = [
       eq(documentosFiscais.clienteId, input.clienteId),
     ];
+    if (input.documentoId) {
+      conditions.push(eq(documentosFiscais.id, input.documentoId));
+    }
     if (input.dataInicio) {
       conditions.push(gte(documentosFiscais.dataEmissao, input.dataInicio));
     }

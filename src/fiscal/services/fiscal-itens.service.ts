@@ -29,8 +29,8 @@ import {
   competenciaDeIntervalo,
 } from './politica-simples';
 import { FiscalCteService } from './fiscal-cte.service';
-import { convertDirection } from './cfop.service';
 import {
+  convertDirection,
   devolucaoCompraDocumentoSql,
   devolucaoCompraItemSql,
   documentoFiscalIdExterno,
@@ -686,6 +686,12 @@ export class FiscalItensService {
     cfopXmlDescricao?: string | null;
   }) {
     const item = row.item;
+    const cfopConvertido = item.cfopXml
+      ? convertDirection(
+          item.cfopXml,
+          item.tipoOperacaoEscriturada as 'ENTRADA' | 'SAIDA',
+        )
+      : null;
     return {
       id: item.id,
       documento_fiscal_id: item.documentoFiscalId,
@@ -701,13 +707,10 @@ export class FiscalItensService {
         revisao_necessaria: item.cfopRevisaoNecessaria,
         cfop_sugerido:
           item.cfopRevisaoNecessaria &&
-          item.cfopXml &&
+          cfopConvertido !== item.cfopXml &&
           item.cfopOrigemResolucao !== 'PENDENTE_CLASSIFICACAO' &&
           !item.cfopManual
-            ? convertDirection(
-                item.cfopXml,
-                item.tipoOperacaoEscriturada as 'ENTRADA' | 'SAIDA',
-              )
+            ? cfopConvertido
             : null,
         destinacao_mercadoria: item.destinacaoMercadoria,
         destinacao_efetiva:
