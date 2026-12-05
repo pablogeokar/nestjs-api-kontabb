@@ -85,7 +85,8 @@ suite('reconciliação de itens com PostgreSQL isolado', () => {
       numeroItem: item.numeroItem,
       codigoProduto: item.codigoProduto,
       descricao: `Produto ${item.codigoProduto}`,
-      cfop: '5102',
+      // Entrada definitiva: CFOP do sentido de entrada.
+      cfop: '1102',
       unidadeComercial: 'UN',
       quantidadeComercial: '1',
       valorUnitarioComercial: '10',

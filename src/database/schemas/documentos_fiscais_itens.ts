@@ -360,6 +360,13 @@ export const documentosFiscaisItens = pgTable(
       sql`${table.origemMercadoria} IS NULL OR ${table.origemMercadoria} ~ '^[0-8]$'`,
     ),
     check('chk_item_cfop', sql`${table.cfop} ~ '^[1-7][0-9]{3}$'`),
+    // Item definitivo (fora de revisão) tem CFOP do sentido escriturado.
+    // Pendentes podem guardar um provisório, inclusive a decisão manual
+    // preservada que ficou incompatível. Migração adiciona como NOT VALID.
+    check(
+      'chk_item_cfop_sentido_definitivo',
+      sql`${table.cfopRevisaoNecessaria} OR (${table.tipoOperacaoEscriturada} = 'ENTRADA' AND ${table.cfop} ~ '^[123]') OR (${table.tipoOperacaoEscriturada} = 'SAIDA' AND ${table.cfop} ~ '^[567]')`,
+    ),
     check(
       'chk_item_cfop_xml',
       sql`${table.cfopXml} IS NULL OR ${table.cfopXml} ~ '^[1-7][0-9]{3}$'`,

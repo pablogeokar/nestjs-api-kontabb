@@ -110,8 +110,11 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
       numeroItem: 1,
       codigoProduto: 'P1',
       descricao: 'Produto',
+      // Entrada com o CFOP de saída do XML: só é aceito como pendente
+      // (chk_item_cfop_sentido_definitivo).
       cfop: '5102',
       cfopXml: '5102',
+      cfopRevisaoNecessaria: true,
       unidadeComercial: 'UN',
       quantidadeComercial: '1',
       valorUnitarioComercial: '10',
@@ -636,6 +639,80 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
       expect(todos.contagens.itens_com_mudanca_fiscal).toBeGreaterThanOrEqual(
         1,
       );
+    });
+
+    it('item definitivo com CFOP do outro sentido é recusado pelo banco; pendente é aceito', async () => {
+      const doc = await criarDocumento();
+      const [item] = await db
+        .select({ id: schema.documentosFiscaisItens.id })
+        .from(schema.documentosFiscaisItens)
+        .where(eq(schema.documentosFiscaisItens.documentoFiscalId, doc.id));
+      // Pendente com o código do XML (legado): permitido.
+      await db
+        .update(schema.documentosFiscaisItens)
+        .set({ cfop: '6102', cfopRevisaoNecessaria: true })
+        .where(eq(schema.documentosFiscaisItens.id, item.id));
+      // Promover a definitivo sem corrigir o sentido: recusado.
+      await expect(
+        db
+          .update(schema.documentosFiscaisItens)
+          .set({ cfopRevisaoNecessaria: false })
+          .where(eq(schema.documentosFiscaisItens.id, item.id)),
+      ).rejects.toMatchObject({
+        cause: expect.objectContaining({
+          constraint_name: 'chk_item_cfop_sentido_definitivo',
+        }),
+      });
+    });
+
+    it('a prévia mostra e o reprocessamento corrige o provisório de saída gravado em entrada pendente', async () => {
+      const doc = await criarDocumento();
+      await db
+        .update(schema.documentosFiscaisItens)
+        .set({
+          cfop: '6102',
+          cfopXml: '6102',
+          cfopRevisaoNecessaria: true,
+          cfopOrigemResolucao: 'PENDENTE_CLASSIFICACAO',
+        })
+        .where(eq(schema.documentosFiscaisItens.documentoFiscalId, doc.id));
+      const pendente = {
+        cfop: '2949',
+        revisaoNecessaria: true,
+        origemResolucao: 'PENDENTE_CLASSIFICACAO',
+        motivosRevisao: ['DESTINACAO_AMBIGUA'],
+      };
+      const servico = criarReprocessador(xmlIndisponivel);
+      (
+        servico as unknown as {
+          cfopService: { resolverCfopEquivalenteDetalhado: () => unknown };
+        }
+      ).cfopService.resolverCfopEquivalenteDetalhado = () =>
+        Promise.resolve(pendente);
+      const previa = await servico.previa({ clienteId, documentoId: doc.id });
+      const [linha] = previa.documentos.itens as Array<{
+        itens: Array<Record<string, unknown>>;
+      }>;
+      expect(linha.itens[0]).toMatchObject({
+        cfop_antes: '6102',
+        cfop_depois: '2949',
+        mudanca_fiscal: true,
+      });
+      await servico.reprocessar({
+        clienteId,
+        documentoId: doc.id,
+        versaoPrevia: previa.versao,
+      });
+      const [depois] = await db
+        .select()
+        .from(schema.documentosFiscaisItens)
+        .where(eq(schema.documentosFiscaisItens.documentoFiscalId, doc.id));
+      expect(depois).toMatchObject({
+        cfopXml: '6102',
+        cfop: '2949',
+        cfopRevisaoNecessaria: true,
+        cfopMotivosRevisao: ['DESTINACAO_AMBIGUA'],
+      });
     });
 
     it('a paginação por documento é estável e informa o total', async () => {

@@ -477,20 +477,24 @@ export class CfopService {
       avaliacao.origemResolucao === 'REGRA_GLOBAL' ||
       avaliacao.origemResolucao === 'DESTINACAO_NCM'
     ) {
-      const pendenciaDeSaida =
-        params.tipoOperacaoEscriturada === 'SAIDA' &&
+      // Resultado pendente nunca grava o CFOP do outro sentido: o código do
+      // XML continua em `cfop_xml`, e o escriturado recebe o provisório
+      // genérico do sentido e da abrangência corretos (x949), em revisão.
+      const provisorioNoSentidoErrado =
         avaliacao.pendenteClassificacao &&
         !this.isDirectionCompatible(
           avaliacao.cfopEscriturado,
           params.tipoOperacaoEscriturada,
         );
+      const pendenciaDeSaida =
+        params.tipoOperacaoEscriturada === 'SAIDA' && provisorioNoSentidoErrado;
       const pendenciaDeCompraSt =
         params.tipoOperacaoEscriturada === 'ENTRADA' &&
         avaliacao.pendenteClassificacao &&
         ehVendaStComRetencaoAnterior(normalizeCfop(params.cfopXml));
       return {
         cfop:
-          pendenciaDeSaida || pendenciaDeCompraSt
+          provisorioNoSentidoErrado || pendenciaDeCompraSt
             ? fallbackCfop(
                 normalizeCfop(params.cfopXml)[0],
                 params.tipoOperacaoEscriturada,
