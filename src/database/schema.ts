@@ -25,6 +25,7 @@ export * from './schemas/controle_nsu';
 export * from './schemas/documentos_fiscais';
 export * from './schemas/relatorios_faturamento';
 export * from './schemas/documentos_fiscais_itens';
+export * from './schemas/documentos_fiscais_itens_historico';
 export * from './schemas/documentos_fiscais_cte_escrituracao';
 export * from './schemas/eventos_fiscais';
 export * from './schemas/cancelamentos_fiscais_pendentes';

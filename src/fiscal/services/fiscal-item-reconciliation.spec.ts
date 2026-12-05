@@ -381,7 +381,11 @@ describe('reconciliarItensDocumento (F01, R1.3)', () => {
       ] as never[],
     });
 
-    expect(resultado).toEqual({ atualizados: 1, inseridos: 0, ausentes: 0 });
+    expect(resultado).toMatchObject({
+      atualizados: 1,
+      inseridos: 0,
+      ausentes: 0,
+    });
     expect(harness.deleteChamado).toBe(false);
     expect(harness.inserts).toHaveLength(0);
     expect(harness.updatesEmitidos).toHaveLength(1);
@@ -443,14 +447,27 @@ describe('reconciliarItensDocumento (F01, R1.3)', () => {
       },
     ]);
 
-    const resultado = await reconciliarItensDocumento(harness.tx, {
-      documentoFiscalId: 'doc-1',
-      clienteId: 'cliente-1',
-      itens: [
-        { numeroItem: 1, codigoProduto: 'PROD-A', cfop: '5102' },
-      ] as never[],
-    });
+    const arquivador = jest
+      .fn()
+      .mockResolvedValue({ arquivados: 1, bloqueadosCiap: [] });
+    const resultado = await reconciliarItensDocumento(
+      harness.tx,
+      {
+        documentoFiscalId: 'doc-1',
+        clienteId: 'cliente-1',
+        itens: [
+          { numeroItem: 1, codigoProduto: 'PROD-A', cfop: '5102' },
+        ] as never[],
+      },
+      arquivador,
+    );
 
+    expect(arquivador).toHaveBeenCalledWith(
+      harness.tx,
+      expect.objectContaining({
+        itens: [{ id: 'item-2', motivo: 'AUSENTE_NO_XML' }],
+      }),
+    );
     expect(resultado.ausentes).toBe(1);
     expect(harness.deleteChamado).toBe(false);
   });
