@@ -50,6 +50,7 @@ import type { PaginationParams } from '../../common/types';
 import { CfopService } from './cfop.service';
 import { FiscalCteService } from './fiscal-cte.service';
 import { motivosXmlDoDocumento } from './motivos-xml-documento';
+import { documentoPodeSerExcluidoSql } from './exclusao-documento-fiscal.service';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 import type { RegimeTributario } from '../../clientes/clientes.types';
@@ -809,6 +810,7 @@ export class DistribuicaoDfeService {
           > | null>`jsonb_build_object('divergencias', ${documentosFiscais.integridadeDetalhes} -> 'divergencias')`,
           xmlLeituraStatus: documentosFiscais.xmlLeituraStatus,
           xmlLeituraEm: documentosFiscais.xmlLeituraEm,
+          exclusaoPermitida: documentoPodeSerExcluidoSql(),
           criadoEm: documentosFiscais.criadoEm,
         })
         .from(documentosFiscais)
@@ -851,6 +853,8 @@ export class DistribuicaoDfeService {
       escriturado: row.escriturado,
       escrituracao_status: row.escrituracaoStatus,
       integridade_status: row.integridadeStatus,
+      // Política de exclusão individual (só a equipe pode executar).
+      exclusao_permitida: Boolean(row.exclusaoPermitida),
       xml: {
         leitura_status: row.xmlLeituraStatus,
         ultima_tentativa_em: row.xmlLeituraEm?.toISOString() ?? null,

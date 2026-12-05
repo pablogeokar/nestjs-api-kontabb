@@ -56,6 +56,7 @@ import { QueryItensFiscaisDto } from '../dto/query-itens-fiscais.dto';
 import { QueryCteFiscalDto } from '../dto/query-cte-fiscal.dto';
 import { EditarCfopDto } from '../dto/editar-cfop.dto';
 import { AdminExcluirMovimentacaoMesDto } from '../dto/excluir-movimentacao-mes.dto';
+import { ExclusaoDocumentoFiscalService } from '../services/exclusao-documento-fiscal.service';
 import { SincronizarFiscalDto } from '../dto/sincronizar-fiscal.dto';
 import { parseFiscalEndDate, parseFiscalStartDate } from '../fiscal-date.util';
 import {
@@ -91,6 +92,7 @@ export class AdminFiscalController {
     private readonly regrasFiscaisService: RegrasFiscaisService,
     private readonly importacaoChavesService: ImportacaoChavesFiscalService,
     private readonly fiscalIssLivroService: FiscalIssLivroService,
+    private readonly exclusaoDocumento: ExclusaoDocumentoFiscalService,
   ) {}
 
   // ─── Certificados ─────────────────────────────────────────────────────────
@@ -765,6 +767,36 @@ export class AdminFiscalController {
         ncm: query.ncm,
         dataInicio: parseFiscalStartDate(query.dataInicio),
         dataFim: parseFiscalEndDate(query.dataFim),
+      }),
+    };
+  }
+
+  @Delete('documentos/:id')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Excluir um documento fiscal e o XML correspondente',
+    description:
+      'Por enquanto, só CT-e em que a empresa não é tomadora nem prestadora. Remove o registro, a escrituração do CT-e e os eventos, e depois o XML e o PDF do armazenamento. Recusado com fechamento fiscal fechado na competência ou vínculo com o CIAP. Restrito à equipe.',
+  })
+  @ApiParam({ name: 'id', type: String, format: 'uuid' })
+  @ApiResponse({ status: 200, description: 'Documento excluído.' })
+  @ApiResponse({ status: 404, description: 'Documento não encontrado.' })
+  @ApiResponse({ status: 409, description: 'Competência fechada ou CIAP.' })
+  @ApiResponse({ status: 422, description: 'Documento não elegível.' })
+  async excluirDocumento(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    await this.rateLimit.consume({
+      key: `fiscal-document-delete:${user.id}`,
+      limit: 60,
+      windowMs: 60 * 60_000,
+    });
+    return {
+      data: await this.exclusaoDocumento.excluir({
+        documentoId: id,
+        actorUserId: user.id,
+        requestId: this.logger.generateRequestId(),
       }),
     };
   }
