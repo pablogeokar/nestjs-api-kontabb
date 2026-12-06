@@ -67,12 +67,18 @@ import { FiscalCteService } from '../services/fiscal-cte.service';
 import { RegrasFiscaisService } from '../services/regras-fiscais.service';
 import { RevisaoCfopService } from '../services/revisao-cfop.service';
 import {
+  CriarDecisaoFuturaDto,
+  ListarDecisoesFuturasDto,
+  NovaVersaoDecisaoFuturaDto,
+  PausarDecisaoFuturaDto,
+  SimularDecisaoFuturaDto,
   AplicarLoteRevisaoCfopDto,
   CorrigirCfopRevisaoDto,
   PreviaLoteRevisaoCfopDto,
   QueryRevisaoCfopDto,
 } from '../dto/revisao-cfop.dto';
 import { RevisaoCfopLoteService } from '../services/revisao-cfop-lote.service';
+import { RevisaoCfopDecisoesService } from '../services/revisao-cfop-decisoes.service';
 import { getRequestId, type RequestWithId } from '../../common/request-id';
 import { AnalisarListagemChavesDto } from '../dto/analisar-listagem-chaves.dto';
 import { ExecutarImportacaoChavesDto } from '../dto/executar-importacao-chaves.dto';
@@ -103,6 +109,7 @@ export class AdminFiscalController {
     private readonly exclusaoDocumento: ExclusaoDocumentoFiscalService,
     private readonly revisaoCfop: RevisaoCfopService,
     private readonly revisaoCfopLote: RevisaoCfopLoteService,
+    private readonly decisoesFuturas: RevisaoCfopDecisoesService,
   ) {}
 
   // ─── Certificados ─────────────────────────────────────────────────────────
@@ -645,6 +652,88 @@ export class AdminFiscalController {
       result: data.repetida ? 'replayed' : 'applied',
     });
     return { data };
+  }
+  @Get('revisao-cfop/lotes/:loteId/contextos')
+  @ApiOperation({
+    summary: 'Contextos de um lote aplicado para reaplicação futura',
+    description:
+      'Agrupa os itens corrigidos do lote por critérios de equivalência. Cada grupo precisa de escolha explícita antes de virar decisão futura.',
+  })
+  async contextosDoLote(
+    @Param('loteId', new ParseUUIDPipe({ version: '4' })) loteId: string,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return {
+      data: await this.decisoesFuturas.contextosDoLote({
+        loteId,
+        actorUserId: user.id,
+      }),
+    };
+  }
+  @Get('revisao-cfop/decisoes-futuras')
+  @ApiOperation({ summary: 'Decisões de CFOP reaplicadas da empresa' })
+  async listarDecisoesFuturas(@Query() query: ListarDecisoesFuturasDto) {
+    return { data: await this.decisoesFuturas.listar(query.clienteId) };
+  }
+  @Post('revisao-cfop/decisoes-futuras/simular')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Simular uma decisão futura a partir de um item corrigido',
+    description:
+      'Mostra critérios, vigência e exemplos históricos que atenderiam à regra. Não grava nada.',
+  })
+  async simularDecisaoFutura(@Body() body: SimularDecisaoFuturaDto) {
+    return { data: await this.decisoesFuturas.simular(body) };
+  }
+  @Post('revisao-cfop/decisoes-futuras')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Ativar uma decisão futura',
+    description:
+      'Prospectiva: vale para notas que entrarem a partir da ativação e com emissão fiscal desde `dataInicio`. Justificativa obrigatória.',
+  })
+  async criarDecisaoFutura(
+    @Body() body: CriarDecisaoFuturaDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return {
+      data: await this.decisoesFuturas.criar({ ...body, actorUserId: user.id }),
+    };
+  }
+  @Post('revisao-cfop/decisoes-futuras/:id/pausar')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Pausar uma decisão futura ativa' })
+  async pausarDecisaoFutura(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() body: PausarDecisaoFuturaDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return {
+      data: await this.decisoesFuturas.pausar({
+        id,
+        clienteId: body.clienteId,
+        motivo: body.motivo,
+        actorUserId: user.id,
+      }),
+    };
+  }
+  @Post('revisao-cfop/decisoes-futuras/:id/nova-versao')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Nova versão de uma decisão futura (reativa uma pausada)',
+  })
+  async novaVersaoDecisaoFutura(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() body: NovaVersaoDecisaoFuturaDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return {
+      data: await this.decisoesFuturas.novaVersao({
+        id,
+        ...body,
+        actorUserId: user.id,
+      }),
+    };
   }
   @Patch('revisao-cfop/itens/:itemId/cfop')
   @ApiOperation({

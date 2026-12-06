@@ -103,6 +103,7 @@ export class RevisaoCfopService {
           cfopMotivoResolucao: documentosFiscaisItens.cfopMotivoResolucao,
           cfopRevisaoNecessaria: documentosFiscaisItens.cfopRevisaoNecessaria,
           cfopMotivosRevisao: documentosFiscaisItens.cfopMotivosRevisao,
+          cfopDecisaoFuturaId: documentosFiscaisItens.cfopDecisaoFuturaId,
           tipoOperacaoEscriturada:
             documentosFiscaisItens.tipoOperacaoEscriturada,
           cstIcms: documentosFiscaisItens.cstIcms,
@@ -195,6 +196,7 @@ export class RevisaoCfopService {
           cfop_provisorio: linha.item.cfopRevisaoNecessaria,
           cfop_sugerido: sugestao.cfopSugerido,
           cfop_sugerido_origem: sugestao.origem,
+          decisao_futura_id: linha.item.cfopDecisaoFuturaId,
           motivos_revisao: linha.item.cfopMotivosRevisao,
           origem_resolucao: linha.item.cfopOrigemResolucao,
           motivo_resolucao: linha.item.cfopMotivoResolucao,

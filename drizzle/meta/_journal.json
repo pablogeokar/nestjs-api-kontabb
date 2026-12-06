@@ -141,6 +141,13 @@
       "when": 1796568863746,
       "tag": "0019_revisao_cfop_lotes",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796571381579,
+      "tag": "0020_decisoes_cfop_futuras",
+      "breakpoints": true
     }
   ]
 }

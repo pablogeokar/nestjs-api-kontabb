@@ -15,6 +15,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { clientes } from './clientes';
 import { documentosFiscais } from './documentos_fiscais';
+import { fiscalDecisoesCfopFuturas } from './fiscal_decisoes_cfop_futuras';
 
 export const documentosFiscaisItens = pgTable(
   'documentos_fiscais_itens',
@@ -68,6 +69,9 @@ export const documentosFiscaisItens = pgTable(
     // `false` em `regra_apropria_credito_icms` veda o crédito de ICMS nos
     // livros, na apuração e na EFD, como já faz o simulador.
     regraAplicadaId: uuid('regra_aplicada_id'),
+    // Versão da decisão reaplicada (fiscal_decisoes_cfop_futuras) que sugeriu
+    // ou decidiu o CFOP deste item. Nula para decisões manuais e do motor.
+    cfopDecisaoFuturaId: uuid('cfop_decisao_futura_id'),
     regraApropriaCreditoIcms: boolean('regra_apropria_credito_icms'),
     regraApropriaCreditoIpi: boolean('regra_apropria_credito_ipi'),
     regraExigeCiap: boolean('regra_exige_ciap'),
@@ -317,6 +321,13 @@ export const documentosFiscaisItens = pgTable(
       columns: [table.documentoFiscalId],
       foreignColumns: [documentosFiscais.id],
     }).onDelete('cascade'),
+    // NO ACTION: verificado ao fim do comando, para a exclusão em cascata de
+    // uma empresa remover itens e decisões juntos.
+    foreignKey({
+      name: 'fk_df_itens_decisao_futura',
+      columns: [table.cfopDecisaoFuturaId],
+      foreignColumns: [fiscalDecisoesCfopFuturas.id],
+    }).onDelete('no action'),
     foreignKey({
       name: 'fk_df_itens_cliente',
       columns: [table.clienteId],

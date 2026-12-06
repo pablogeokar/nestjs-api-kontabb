@@ -82,12 +82,20 @@ export function sugestaoCfopDoItem(item: {
   cfopMotivosRevisao: readonly string[];
   cfopOrigemResolucao: string | null;
   cfopManual: boolean;
+  /** Decisão futura que sugeriu o CFOP (modo sugestão). */
+  cfopDecisaoFuturaId?: string | null;
 }): {
   cfopSugerido: string | null;
-  origem: 'PERSISTIDO' | 'DERIVADO_LEGADO' | null;
+  origem: 'PERSISTIDO' | 'DERIVADO_LEGADO' | 'DECISAO_FUTURA' | null;
 } {
   if (item.cfopSugerido)
-    return { cfopSugerido: item.cfopSugerido, origem: 'PERSISTIDO' };
+    return {
+      cfopSugerido: item.cfopSugerido,
+      origem:
+        item.cfopDecisaoFuturaId && item.cfopRevisaoNecessaria
+          ? 'DECISAO_FUTURA'
+          : 'PERSISTIDO',
+    };
   const cfopConvertido = item.cfopXml
     ? convertDirection(
         item.cfopXml,
@@ -752,6 +760,7 @@ export class FiscalItensService {
         cfop: item.cfop,
         revisao_necessaria: item.cfopRevisaoNecessaria,
         cfop_sugerido: cfopSugerido,
+        // DECISAO_FUTURA: sugerido por uma decisão reaplicada da empresa.
         // PERSISTIDO: gravado pela decisão. DERIVADO_LEGADO: item anterior ao
         // contrato de motivos, sugestão reconstruída por troca de prefixo até
         // o próximo reprocessamento. Critério de remoção deste ramo em

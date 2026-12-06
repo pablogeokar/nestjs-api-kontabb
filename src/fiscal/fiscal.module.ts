@@ -41,6 +41,7 @@ import { PisCofinsService } from './services/pis-cofins.service';
 import { RegrasFiscaisService } from './services/regras-fiscais.service';
 import { RevisaoCfopService } from './services/revisao-cfop.service';
 import { RevisaoCfopLoteService } from './services/revisao-cfop-lote.service';
+import { RevisaoCfopDecisoesService } from './services/revisao-cfop-decisoes.service';
 import { FiscalNormativeCatalogService } from './services/fiscal-normative-catalog.service';
 import { IcmsRegrasController } from './controllers/icms-regras.controller';
 import { IcmsRegrasService } from './services/icms-regras.service';
@@ -151,6 +152,7 @@ import { RecuperacaoPortalService } from './services/recuperacao-portal.service'
     RegrasFiscaisService,
     RevisaoCfopService,
     RevisaoCfopLoteService,
+    RevisaoCfopDecisoesService,
     FiscalNormativeCatalogService,
     IcmsRegrasService,
     RegrasEstaduaisService,

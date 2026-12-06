@@ -72,3 +72,4 @@ export * from './schemas/financeiro_baixas';
 export * from './schemas/financeiro_contratos_itens';
 export * from './schemas/financeiro_contratos_aditivos';
 export * from './schemas/fiscal_revisao_cfop_lotes';
+export * from './schemas/fiscal_decisoes_cfop_futuras';

@@ -92,7 +92,8 @@ export interface CfopResolvido {
     | 'FALLBACK'
     | 'REGRA_CLIENTE'
     | 'REGRA_GLOBAL'
-    | 'DESTINACAO_NCM';
+    | 'DESTINACAO_NCM'
+    | 'DECISAO_FUTURA';
   cfopSugerido?: string;
   /** Causas estruturadas da revisão (contrato estável de motivos). */
   motivosRevisao?: MotivoItemFiscal[];
@@ -104,6 +105,8 @@ export interface CfopResolvido {
   exigeDifalEntrada?: boolean;
   regraAplicadaId?: string;
   cstIcmsEscriturado?: string | null;
+  /** Versão da decisão futura que sugeriu ou decidiu este CFOP. */
+  decisaoFuturaId?: string;
   csosnEscriturado?: string | null;
   cstPisEscriturado?: string | null;
   cstCofinsEscriturado?: string | null;

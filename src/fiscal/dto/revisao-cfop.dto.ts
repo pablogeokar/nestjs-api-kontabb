@@ -8,6 +8,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsOptional,
   IsString,
@@ -194,4 +195,68 @@ export class AplicarLoteRevisaoCfopDto {
   })
   @Matches(/^[A-Za-z0-9-]{16,64}$/)
   chaveIdempotencia!: string;
+}
+
+export class SimularDecisaoFuturaDto {
+  @ApiProperty() @IsUUID('4') clienteId!: string;
+
+  @ApiProperty({ description: 'Item corrigido que serve de referência' })
+  @IsUUID('4')
+  itemId!: string;
+
+  @ApiPropertyOptional({ description: 'CFOP de destino; padrão: o do item' })
+  @IsOptional()
+  @Matches(/^\d{4}$/)
+  cfop?: string;
+
+  @ApiProperty({ enum: ['SUGERIR', 'AUTOMATICO'] })
+  @IsIn(['SUGERIR', 'AUTOMATICO'])
+  modo!: 'SUGERIR' | 'AUTOMATICO';
+
+  @ApiProperty({ description: 'Data fiscal de início (AAAA-MM-DD)' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  dataInicio!: string;
+}
+
+export class CriarDecisaoFuturaDto extends SimularDecisaoFuturaDto {
+  @ApiProperty({ description: 'Justificativa obrigatória da ativação' })
+  @IsString()
+  @MaxLength(500)
+  justificativa!: string;
+
+  @ApiPropertyOptional({
+    description: 'Substitui a versão ativa com os mesmos critérios',
+  })
+  @IsOptional()
+  @IsBoolean()
+  substituirAtiva?: boolean;
+
+  @ApiPropertyOptional({ description: 'Lote que originou a decisão' })
+  @IsOptional()
+  @IsUUID('4')
+  loteId?: string;
+}
+
+export class PausarDecisaoFuturaDto {
+  @ApiProperty() @IsUUID('4') clienteId!: string;
+
+  @ApiProperty() @IsString() @MaxLength(500) motivo!: string;
+}
+
+export class NovaVersaoDecisaoFuturaDto {
+  @ApiProperty() @IsUUID('4') clienteId!: string;
+
+  @ApiPropertyOptional() @IsOptional() @Matches(/^\d{4}$/) cfop?: string;
+
+  @ApiProperty({ enum: ['SUGERIR', 'AUTOMATICO'] })
+  @IsIn(['SUGERIR', 'AUTOMATICO'])
+  modo!: 'SUGERIR' | 'AUTOMATICO';
+
+  @ApiProperty() @Matches(/^\d{4}-\d{2}-\d{2}$/) dataInicio!: string;
+
+  @ApiProperty() @IsString() @MaxLength(500) justificativa!: string;
+}
+
+export class ListarDecisoesFuturasDto {
+  @ApiProperty() @IsUUID('4') clienteId!: string;
 }

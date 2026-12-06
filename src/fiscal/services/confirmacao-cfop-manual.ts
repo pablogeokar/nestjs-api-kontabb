@@ -50,6 +50,8 @@ export async function gravarCfopManualDoItem(
       ...SEM_PENDENCIA_DE_ITEM,
       cfopMotivoResolucao: 'CFOP confirmado pelo responsável fiscal.',
       cfopRevisaoNecessaria: false,
+      // Decisão humana: deixa de ser sugestão ou decisão reaplicada.
+      cfopDecisaoFuturaId: null,
       atualizadoEm: sql`clock_timestamp()`,
     })
     .where(eq(documentosFiscaisItens.id, input.item.id))
