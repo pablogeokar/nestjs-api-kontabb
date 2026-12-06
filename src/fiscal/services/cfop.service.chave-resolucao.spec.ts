@@ -49,9 +49,7 @@ describe('chaveDeResolucao', () => {
                 ? 'USO_CONSUMO'
                 : 'X',
       };
-      expect(chaveDeResolucao(alterado as typeof base)).not.toBe(
-        chaveDeResolucao(base),
-      );
+      expect(chaveDeResolucao(alterado)).not.toBe(chaveDeResolucao(base));
     },
   );
 });
