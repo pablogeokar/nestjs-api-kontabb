@@ -601,6 +601,11 @@ export class CfopService {
   async resolverCfopManual(params: {
     cfop: string;
     tipoOperacaoEscriturada: TipoOperacaoEscriturada;
+    /**
+     * CFOP do XML do item. Quando informado, o destino precisa ter a mesma
+     * abrangência (estadual, interestadual ou exterior) da operação.
+     */
+    cfopXml?: string | null;
   }) {
     const catalogo = await this.getCfop(params.cfop);
     if (!catalogo.ativo) {
@@ -611,6 +616,21 @@ export class CfopService {
     if (catalogo.tipo_operacao !== params.tipoOperacaoEscriturada) {
       throw new BadRequestException(
         `O CFOP ${catalogo.codigo} é de ${catalogo.tipo_operacao === 'ENTRADA' ? 'entrada' : 'saída'} e não corresponde ao sentido escriturado.`,
+      );
+    }
+    if (
+      params.cfopXml &&
+      /^[1-7]\d{3}$/.test(normalizeCfop(params.cfopXml)) &&
+      abrangenciaFromCodigo(catalogo.codigo) !==
+        abrangenciaFromCodigo(normalizeCfop(params.cfopXml))
+    ) {
+      const nome = {
+        ESTADUAL: 'estadual',
+        INTERESTADUAL: 'interestadual',
+        EXTERIOR: 'com o exterior',
+      };
+      throw new BadRequestException(
+        `O CFOP ${catalogo.codigo} é de operação ${nome[abrangenciaFromCodigo(catalogo.codigo)]}, e o XML (${normalizeCfop(params.cfopXml)}) é de operação ${nome[abrangenciaFromCodigo(normalizeCfop(params.cfopXml))]}.`,
       );
     }
     const efeitos = await this.ruleEngine.evaluateManualCfop(catalogo.codigo);

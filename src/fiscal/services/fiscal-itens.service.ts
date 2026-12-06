@@ -53,14 +53,53 @@ const cfopsXml = alias(cfops, 'cfops_xml_descricao');
 
 const contraparteEhEmitente = sql`(${documentosFiscais.tipoOperacaoEscriturada} = 'ENTRADA'
   OR (${documentosFiscais.modelo} = '55' AND ${documentosFiscais.tpNfXml} = '0'))`;
-const contraparteNome = sql<string | null>`CASE WHEN ${contraparteEhEmitente}
+/** Nome da contraparte do declarante (emitente na entrada, destinatário na saída). */
+export const contraparteNome = sql<
+  string | null
+>`CASE WHEN ${contraparteEhEmitente}
   THEN COALESCE(NULLIF(BTRIM(${documentosFiscais.emitenteRazaoSocial}), ''), NULLIF(${documentosFiscais.emitenteCnpjCpf}, ''))
   ELSE COALESCE(NULLIF(BTRIM(${documentosFiscais.destinatarioRazaoSocial}), ''), NULLIF(${documentosFiscais.destinatarioCnpjCpf}, '')) END`;
-const contraparteUf = sql<
+export const contraparteUf = sql<
   string | null
 >`NULLIF(UPPER(BTRIM(CASE WHEN ${contraparteEhEmitente}
   THEN ${documentosFiscais.emitenteDados} ->> 'uf' ELSE ${documentosFiscais.destinatarioDados} ->> 'uf' END)), '')`;
 
+/**
+ * Sugestão de CFOP exibida para um item: a gravada pela última classificação
+ * (`PERSISTIDO`) ou, em item anterior ao contrato de motivos, a estimada pela
+ * troca de prefixo do CFOP do XML (`DERIVADO_LEGADO`). A estimativa só vira
+ * decisão depois da validação do catálogo e da confirmação do usuário.
+ */
+export function sugestaoCfopDoItem(item: {
+  cfopXml: string | null;
+  cfopSugerido: string | null;
+  tipoOperacaoEscriturada: string;
+  cfopRevisaoNecessaria: boolean;
+  cfopMotivosRevisao: readonly string[];
+  cfopOrigemResolucao: string | null;
+  cfopManual: boolean;
+}): {
+  cfopSugerido: string | null;
+  origem: 'PERSISTIDO' | 'DERIVADO_LEGADO' | null;
+} {
+  if (item.cfopSugerido)
+    return { cfopSugerido: item.cfopSugerido, origem: 'PERSISTIDO' };
+  const cfopConvertido = item.cfopXml
+    ? convertDirection(
+        item.cfopXml,
+        item.tipoOperacaoEscriturada as 'ENTRADA' | 'SAIDA',
+      )
+    : null;
+  const legado =
+    item.cfopRevisaoNecessaria &&
+    item.cfopMotivosRevisao.length === 0 &&
+    cfopConvertido !== item.cfopXml &&
+    item.cfopOrigemResolucao !== 'PENDENTE_CLASSIFICACAO' &&
+    !item.cfopManual;
+  return legado && cfopConvertido
+    ? { cfopSugerido: cfopConvertido, origem: 'DERIVADO_LEGADO' }
+    : { cfopSugerido: null, origem: null };
+}
 const SIMPLES_SEM_APURACAO_OBSERVACAO =
   'Cliente optante pelo Simples Nacional — ICMS recolhido via DAS. Apuração de débito/crédito não aplicável.';
 
@@ -694,19 +733,7 @@ export class FiscalItensService {
     cfopXmlDescricao?: string | null;
   }) {
     const item = row.item;
-    const cfopConvertido = item.cfopXml
-      ? convertDirection(
-          item.cfopXml,
-          item.tipoOperacaoEscriturada as 'ENTRADA' | 'SAIDA',
-        )
-      : null;
-    const legado =
-      item.cfopRevisaoNecessaria &&
-      item.cfopMotivosRevisao.length === 0 &&
-      cfopConvertido !== item.cfopXml &&
-      item.cfopOrigemResolucao !== 'PENDENTE_CLASSIFICACAO' &&
-      !item.cfopManual;
-    const cfopSugerido = item.cfopSugerido ?? (legado ? cfopConvertido : null);
+    const { cfopSugerido, origem: origemSugestao } = sugestaoCfopDoItem(item);
     return {
       id: item.id,
       documento_fiscal_id: item.documentoFiscalId,
@@ -725,11 +752,7 @@ export class FiscalItensService {
         // contrato de motivos, sugestão reconstruída por troca de prefixo até
         // o próximo reprocessamento. Critério de remoção deste ramo em
         // docs/fiscal-escrituracao-inteligente.md ("Saída do legado").
-        cfop_sugerido_origem: item.cfopSugerido
-          ? 'PERSISTIDO'
-          : cfopSugerido
-            ? 'DERIVADO_LEGADO'
-            : null,
+        cfop_sugerido_origem: origemSugestao,
         motivos_revisao: item.cfopMotivosRevisao,
         situacao_item: situacaoDoItem(item),
         destinacao_mercadoria: item.destinacaoMercadoria,

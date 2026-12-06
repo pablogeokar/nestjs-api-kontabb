@@ -42,6 +42,20 @@ import { FiscalClosingService } from './fiscal-closing.service';
 // Handle de transação do drizzle, derivado do callback de `db.transaction`.
 // Usado para encadear a participação no lock de escopo (R1.6) dentro da mesma
 // transação da mutação.
+/** Item e documento relidos sob lock na confirmação manual de CFOP. */
+export interface ItemSobLock {
+  item: typeof documentosFiscaisItens.$inferSelect;
+  /** `atualizado_em` do item em texto, com a precisão do banco. */
+  revisao: string;
+  chaveAcesso: string;
+  modelo: string;
+  xmlLeituraStatus: string | null;
+  situacao: string;
+  manifestacaoStatus: string;
+  integridadeStatus: string;
+  dataEmissaoFiscal: string | null;
+  dataEmissao: Date;
+}
 type FiscalTx = Parameters<
   Parameters<DatabaseService['db']['transaction']>[0]
 >[0];
@@ -480,13 +494,23 @@ export class RegrasFiscaisService {
     cfop: string;
     actorUserId: string;
     motivo?: string;
+    /** Canal da decisão, gravado na trilha de auditoria. */
+    origem?: 'DETALHE_DOCUMENTO' | 'REVISAO_CFOP';
+    /**
+     * Pré-condições do canal, verificadas sob lock sobre o registro relido.
+     * Lança para recusar a gravação (nada é escrito).
+     */
+    verificar?: (registro: ItemSobLock) => void;
   }) {
     return this.database.db.transaction(async (tx) => {
       const lerItem = () =>
         tx
           .select({
             item: documentosFiscaisItens,
+            revisao: sql<string>`${documentosFiscaisItens.atualizadoEm}::text`,
             chaveAcesso: documentosFiscais.chaveAcesso,
+            modelo: documentosFiscais.modelo,
+            xmlLeituraStatus: documentosFiscais.xmlLeituraStatus,
             situacao: documentosFiscais.situacao,
             manifestacaoStatus: documentosFiscais.manifestacaoStatus,
             integridadeStatus: documentosFiscais.integridadeStatus,
@@ -519,11 +543,13 @@ export class RegrasFiscaisService {
             await lerItem().for('update', { of: documentosFiscaisItens })
           )[0];
           this.exigirItemEstavel(previo, registro);
+          input.verificar?.(registro);
           const anterior = registro.item.cfop;
           const resolvido = await this.cfopService.resolverCfopManual({
             cfop: input.cfop,
             tipoOperacaoEscriturada: registro.item.tipoOperacaoEscriturada as
               'ENTRADA' | 'SAIDA',
+            cfopXml: registro.item.cfopXml,
           });
           const atualizados = await tx
             .update(documentosFiscaisItens)
@@ -558,6 +584,7 @@ export class RegrasFiscaisService {
               cfopAnterior: anterior,
               cfopNovo: item.cfop,
               motivo: input.motivo?.trim() || null,
+              origem: input.origem ?? 'DETALHE_DOCUMENTO',
             },
           });
           return {

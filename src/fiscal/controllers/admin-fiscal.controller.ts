@@ -65,6 +65,11 @@ import {
 } from '../services/fiscal-itens.service';
 import { FiscalCteService } from '../services/fiscal-cte.service';
 import { RegrasFiscaisService } from '../services/regras-fiscais.service';
+import { RevisaoCfopService } from '../services/revisao-cfop.service';
+import {
+  CorrigirCfopRevisaoDto,
+  QueryRevisaoCfopDto,
+} from '../dto/revisao-cfop.dto';
 import { getRequestId, type RequestWithId } from '../../common/request-id';
 import { AnalisarListagemChavesDto } from '../dto/analisar-listagem-chaves.dto';
 import { ExecutarImportacaoChavesDto } from '../dto/executar-importacao-chaves.dto';
@@ -93,6 +98,7 @@ export class AdminFiscalController {
     private readonly importacaoChavesService: ImportacaoChavesFiscalService,
     private readonly fiscalIssLivroService: FiscalIssLivroService,
     private readonly exclusaoDocumento: ExclusaoDocumentoFiscalService,
+    private readonly revisaoCfop: RevisaoCfopService,
   ) {}
 
   // ─── Certificados ─────────────────────────────────────────────────────────
@@ -532,6 +538,68 @@ export class AdminFiscalController {
     return { data };
   }
 
+  @Get('revisao-cfop/itens')
+  @ApiOperation({
+    summary: 'Fila de revisão de CFOP',
+    description:
+      'Itens correntes de NF-e e NFC-e com pendência de CFOP da empresa, no intervalo de emissão da competência (data de emissão fiscal; sem ela, o dia UTC do timestamp). Uma linha por item, com elegibilidade para correção pela fila, motivo de bloqueio e versão do item.',
+  })
+  async listarRevisaoCfop(@Query() query: QueryRevisaoCfopDto) {
+    const pagination = parsePaginationParams(query);
+    const result = await this.revisaoCfop.listar({
+      clienteId: query.clienteId,
+      competencia: query.competencia,
+      dataInicio: query.dataInicio,
+      dataFim: query.dataFim,
+      filtros: {
+        cfopXml: query.cfopXml,
+        cfop: query.cfop,
+        ncm: query.ncm,
+        motivo: query.motivo,
+        tipoOperacao: query.tipoOperacao,
+        produto: query.produto,
+        numeroDocumento: query.numeroDocumento,
+        elegibilidade: query.elegibilidade,
+      },
+      pagination,
+    });
+    return {
+      ...buildPaginatedResponse(result.data, result.total, pagination),
+      totais: result.totais,
+    };
+  }
+  @Patch('revisao-cfop/itens/:itemId/cfop')
+  @ApiOperation({
+    summary: 'Corrigir o CFOP de um item pela fila de revisão',
+    description:
+      'Mesma validação e gravação da edição no detalhe do documento. Recusa com 409 se o item mudou desde a versão exibida, 422 se deixou de ser elegível e 404 se não pertence à empresa ou ao recorte.',
+  })
+  async corrigirCfopRevisao(
+    @Param('itemId', new ParseUUIDPipe({ version: '4' })) itemId: string,
+    @Body() body: CorrigirCfopRevisaoDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    const data = await this.revisaoCfop.corrigirItem({
+      clienteId: body.clienteId,
+      competencia: body.competencia,
+      dataInicio: body.dataInicio,
+      dataFim: body.dataFim,
+      itemId,
+      cfop: body.cfop,
+      versao: body.versao,
+      motivo: body.motivo,
+      actorUserId: user.id,
+    });
+    this.logger.info('fiscal_cfop_item_editado', {
+      userId: user.id,
+      entityType: 'DOCUMENTO_FISCAL_ITEM',
+      entityId: itemId,
+      operation: 'revisao_cfop_item',
+      cfopAnterior: data.cfop_anterior,
+      cfopNovo: data.cfop,
+    });
+    return { data };
+  }
   @Get('cte')
   @ApiOperation({ summary: 'Listar CT-e e status de escrituração' })
   async listCtes(@Query() query: QueryCteFiscalDto) {

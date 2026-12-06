@@ -362,6 +362,7 @@ describe('RegrasFiscaisService', () => {
         cfopAnterior: '1102',
         cfopNovo: '1556',
         motivo: 'Correção fiscal',
+        origem: 'DETALHE_DOCUMENTO',
       },
     });
 
