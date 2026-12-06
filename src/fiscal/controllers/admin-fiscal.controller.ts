@@ -67,9 +67,12 @@ import { FiscalCteService } from '../services/fiscal-cte.service';
 import { RegrasFiscaisService } from '../services/regras-fiscais.service';
 import { RevisaoCfopService } from '../services/revisao-cfop.service';
 import {
+  AplicarLoteRevisaoCfopDto,
   CorrigirCfopRevisaoDto,
+  PreviaLoteRevisaoCfopDto,
   QueryRevisaoCfopDto,
 } from '../dto/revisao-cfop.dto';
+import { RevisaoCfopLoteService } from '../services/revisao-cfop-lote.service';
 import { getRequestId, type RequestWithId } from '../../common/request-id';
 import { AnalisarListagemChavesDto } from '../dto/analisar-listagem-chaves.dto';
 import { ExecutarImportacaoChavesDto } from '../dto/executar-importacao-chaves.dto';
@@ -99,6 +102,7 @@ export class AdminFiscalController {
     private readonly fiscalIssLivroService: FiscalIssLivroService,
     private readonly exclusaoDocumento: ExclusaoDocumentoFiscalService,
     private readonly revisaoCfop: RevisaoCfopService,
+    private readonly revisaoCfopLote: RevisaoCfopLoteService,
   ) {}
 
   // ─── Certificados ─────────────────────────────────────────────────────────
@@ -561,6 +565,7 @@ export class AdminFiscalController {
         produto: query.produto,
         numeroDocumento: query.numeroDocumento,
         elegibilidade: query.elegibilidade,
+        semelhanteA: query.semelhanteA,
       },
       pagination,
     });
@@ -568,6 +573,78 @@ export class AdminFiscalController {
       ...buildPaginatedResponse(result.data, result.total, pagination),
       totais: result.totais,
     };
+  }
+  @Post('revisao-cfop/previa')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Prévia de um lote de revisão de CFOP',
+    description:
+      'Resolve no servidor o conjunto escolhido (IDs, ou todos os itens dos filtros menos as exclusões), valida cada linha com o CFOP de destino e guarda o plano por 30 minutos. Até 500 itens elegíveis por lote.',
+  })
+  async previaLoteRevisaoCfop(
+    @Body() body: PreviaLoteRevisaoCfopDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    if (Boolean(body.itemIds?.length) === Boolean(body.filtros))
+      throw new BadRequestException(
+        'Informe a seleção por itens (itemIds) ou por filtros, não os dois.',
+      );
+    const data = await this.revisaoCfopLote.criarPrevia({
+      clienteId: body.clienteId,
+      competencia: body.competencia,
+      dataInicio: body.dataInicio,
+      dataFim: body.dataFim,
+      cfop: body.cfop,
+      justificativa: body.justificativa,
+      actorUserId: user.id,
+      selecao: body.itemIds?.length
+        ? { tipo: 'IDS', itemIds: body.itemIds }
+        : {
+            tipo: 'FILTROS',
+            filtros: { ...body.filtros },
+            excluidos: body.excluidos ?? [],
+          },
+    });
+    return { data };
+  }
+  @Get('revisao-cfop/previa/:previaId')
+  @ApiOperation({ summary: 'Página de uma prévia de lote de revisão de CFOP' })
+  async obterPreviaLoteRevisaoCfop(
+    @Param('previaId', new ParseUUIDPipe({ version: '4' })) previaId: string,
+    @Query() query: { page?: string; pageSize?: string },
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    const data = await this.revisaoCfopLote.obterPrevia({
+      previaId,
+      actorUserId: user.id,
+      pagination: parsePaginationParams(query),
+    });
+    return { data };
+  }
+  @Post('revisao-cfop/aplicar')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Aplicar um lote de revisão de CFOP',
+    description:
+      'Grava exatamente os itens elegíveis da prévia, todos ou nenhum. Recusa com 409 se algum item mudou desde a prévia. Repetir com a mesma chave de idempotência devolve o resultado original.',
+  })
+  async aplicarLoteRevisaoCfop(
+    @Body() body: AplicarLoteRevisaoCfopDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    const data = await this.revisaoCfopLote.aplicar({
+      previaId: body.previaId,
+      chaveIdempotencia: body.chaveIdempotencia,
+      actorUserId: user.id,
+    });
+    this.logger.info('fiscal_revisao_cfop_lote_aplicado', {
+      userId: user.id,
+      entityType: 'FISCAL_REVISAO_CFOP_LOTE',
+      entityId: body.previaId,
+      operation: 'revisao_cfop_lote',
+      result: data.repetida ? 'replayed' : 'applied',
+    });
+    return { data };
   }
   @Patch('revisao-cfop/itens/:itemId/cfop')
   @ApiOperation({

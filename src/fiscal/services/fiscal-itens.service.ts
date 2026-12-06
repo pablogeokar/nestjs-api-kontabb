@@ -51,8 +51,12 @@ import {
 
 const cfopsXml = alias(cfops, 'cfops_xml_descricao');
 
-const contraparteEhEmitente = sql`(${documentosFiscais.tipoOperacaoEscriturada} = 'ENTRADA'
+export const contraparteEhEmitente = sql`(${documentosFiscais.tipoOperacaoEscriturada} = 'ENTRADA'
   OR (${documentosFiscais.modelo} = '55' AND ${documentosFiscais.tpNfXml} = '0'))`;
+/** CNPJ/CPF da contraparte do declarante. */
+export const contraparteCnpjCpf = sql<
+  string | null
+>`NULLIF(CASE WHEN ${contraparteEhEmitente} THEN ${documentosFiscais.emitenteCnpjCpf} ELSE ${documentosFiscais.destinatarioCnpjCpf} END, '')`;
 /** Nome da contraparte do declarante (emitente na entrada, destinatário na saída). */
 export const contraparteNome = sql<
   string | null

@@ -9,12 +9,10 @@ import {
   resolverEscopoFechamentoDocumento,
   travarFechamentoEscopo,
 } from './fiscal-lock-protocol';
-import { efeitoRegraDoItem, SEM_EFEITO_DE_REGRA } from './efeito-regra-item';
-import {
-  camposContratoItem,
-  SEM_PENDENCIA_DE_ITEM,
-} from './motivos-item-fiscal';
+import { efeitoRegraDoItem } from './efeito-regra-item';
+import { camposContratoItem } from './motivos-item-fiscal';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+import { gravarCfopManualDoItem } from './confirmacao-cfop-manual';
 import {
   BadRequestException,
   ConflictException,
@@ -551,42 +549,18 @@ export class RegrasFiscaisService {
               'ENTRADA' | 'SAIDA',
             cfopXml: registro.item.cfopXml,
           });
-          const atualizados = await tx
-            .update(documentosFiscaisItens)
-            .set({
-              cfop: resolvido.catalogo.codigo,
-              cfopManual: true,
-              cfopOrigemResolucao: 'MANUAL',
-              // A decisão humana substitui o efeito de qualquer regra anterior.
-              ...SEM_EFEITO_DE_REGRA,
-              ...SEM_PENDENCIA_DE_ITEM,
-              cfopMotivoResolucao: 'CFOP confirmado pelo responsável fiscal.',
-              cfopRevisaoNecessaria: false,
-              atualizadoEm: sql`clock_timestamp()`,
-            })
-            .where(eq(documentosFiscaisItens.id, registro.item.id))
-            .returning();
-
+          const item = await gravarCfopManualDoItem(tx, {
+            item: registro.item,
+            codigo: resolvido.catalogo.codigo,
+            actorUserId: input.actorUserId,
+            motivo: input.motivo,
+            origem: input.origem ?? 'DETALHE_DOCUMENTO',
+          });
           const reavaliacao = await reavaliarDocumentoPosReconciliacao(
             tx,
             registro.item.documentoFiscalId,
           );
           const aptidao = reavaliacao!.aptidao;
-          const item = atualizados[0];
-          await tx.insert(eventosAuditoria).values({
-            atorUserId: input.actorUserId,
-            acao: 'DOCUMENTO_FISCAL_ITEM_CFOP_EDITADO',
-            entidadeTipo: 'DOCUMENTO_FISCAL_ITEM',
-            entidadeId: item.id,
-            dados: {
-              clienteId: registro.item.clienteId,
-              documentoId: item.documentoFiscalId,
-              cfopAnterior: anterior,
-              cfopNovo: item.cfop,
-              motivo: input.motivo?.trim() || null,
-              origem: input.origem ?? 'DETALHE_DOCUMENTO',
-            },
-          });
           return {
             id: item.id,
             documento_fiscal_id: item.documentoFiscalId,

@@ -4,17 +4,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import {
-  and,
-  asc,
-  eq,
-  ilike,
-  inArray,
-  isNull,
-  or,
-  sql,
-  type SQL,
-} from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { PaginationParams } from '../../common/types';
 import { DatabaseService } from '../../database/database.service';
@@ -29,52 +19,30 @@ import {
   contraparteUf,
   sugestaoCfopDoItem,
 } from './fiscal-itens.service';
-import type { MotivoItemFiscal } from './motivos-item-fiscal';
 import {
   RegrasFiscaisService,
   type ItemSobLock,
 } from './regras-fiscais.service';
+import {
+  bloqueioSql,
+  condicaoFiltros,
+  condicaoRecorte,
+  dataEmissaoFilaSql,
+  type FiltrosRevisaoCfop,
+} from './revisao-cfop-consulta';
 import {
   BLOQUEIOS_REVISAO_CFOP,
   bloqueioRevisaoCfop,
   type BloqueioRevisaoCfop,
   dataEmissaoDaFila,
   dentroDoRecorte,
-  MODELOS_REVISAO_CFOP,
   type RecorteRevisaoCfop,
   validarRecorteRevisaoCfop,
 } from './revisao-cfop-elegibilidade';
 
+export type { FiltrosRevisaoCfop };
 const cfopsXml = alias(cfops, 'cfops_xml_revisao');
 const cfopsAtual = alias(cfops, 'cfops_atual_revisao');
-
-export interface FiltrosRevisaoCfop {
-  cfopXml?: string;
-  cfop?: string;
-  ncm?: string;
-  motivo?: MotivoItemFiscal;
-  tipoOperacao?: 'ENTRADA' | 'SAIDA';
-  /** Código ou descrição do produto (contém, sem diferenciar maiúsculas). */
-  produto?: string;
-  numeroDocumento?: string;
-  elegibilidade?: 'ELEGIVEIS' | 'BLOQUEADOS';
-}
-
-/** Data de emissão da fila em SQL; mesma regra de `dataEmissaoDaFila`. */
-const dataEmissaoFilaSql = sql<string>`COALESCE(${documentosFiscais.dataEmissaoFiscal}, (${documentosFiscais.dataEmissao} AT TIME ZONE 'UTC')::date)::text`;
-
-/** Predicado de `bloqueioRevisaoCfop` em SQL, para filtrar e contar no banco. */
-const bloqueioSql = sql<BloqueioRevisaoCfop | null>`CASE
-  WHEN ${documentosFiscais.situacao} <> 'AUTORIZADA' THEN 'SITUACAO_IMPEDITIVA'
-  WHEN ${documentosFiscais.xmlLeituraStatus} = 'IDENTIDADE_DIVERGENTE' THEN 'XML_IDENTIDADE_DIVERGENTE'
-  WHEN 'SENTIDO_INDETERMINADO' = ANY(${documentosFiscaisItens.cfopMotivosRevisao}) THEN 'SENTIDO_INDETERMINADO'
-  WHEN 'REFERENCIA_PENDENTE' = ANY(${documentosFiscaisItens.cfopMotivosRevisao}) THEN 'REFERENCIA_PENDENTE'
-  WHEN 'DECISAO_MANUAL_INCOMPATIVEL' = ANY(${documentosFiscaisItens.cfopMotivosRevisao}) THEN 'DECISAO_MANUAL_INCOMPATIVEL'
-  ELSE NULL END`;
-
-function escaparLike(valor: string) {
-  return valor.replace(/[\\%_]/g, (c) => `\\${c}`);
-}
 
 /**
  * Fila administrativa de revisão de CFOP: itens correntes de NF-e e NFC-e com
@@ -90,66 +58,6 @@ export class RevisaoCfopService {
     private readonly regrasFiscais: RegrasFiscaisService,
   ) {}
 
-  /** Condição do recorte: empresa, modelos, pendência do item e emissão. */
-  private condicaoRecorte(recorte: RecorteRevisaoCfop): SQL {
-    // Forma que aproveita o índice (cliente, data fiscal): data fiscal no
-    // intervalo, ou sem data fiscal e timestamp no intervalo em UTC.
-    const fimExclusivo = new Date(`${recorte.dataFim}T00:00:00Z`);
-    fimExclusivo.setUTCDate(fimExclusivo.getUTCDate() + 1);
-    return and(
-      eq(documentosFiscais.clienteId, recorte.clienteId),
-      inArray(documentosFiscais.modelo, [...MODELOS_REVISAO_CFOP]),
-      eq(documentosFiscaisItens.cfopRevisaoNecessaria, true),
-      or(
-        sql`${documentosFiscais.dataEmissaoFiscal} BETWEEN ${recorte.dataInicio}::date AND ${recorte.dataFim}::date`,
-        and(
-          isNull(documentosFiscais.dataEmissaoFiscal),
-          sql`${documentosFiscais.dataEmissao} >= ${`${recorte.dataInicio}T00:00:00Z`}::timestamptz`,
-          sql`${documentosFiscais.dataEmissao} < ${fimExclusivo.toISOString()}::timestamptz`,
-        ),
-      ),
-    )!;
-  }
-
-  private condicaoFiltros(filtros: FiltrosRevisaoCfop): SQL[] {
-    const condicoes: SQL[] = [];
-    if (filtros.cfopXml)
-      condicoes.push(eq(documentosFiscaisItens.cfopXml, filtros.cfopXml));
-    if (filtros.cfop)
-      condicoes.push(eq(documentosFiscaisItens.cfop, filtros.cfop));
-    if (filtros.ncm)
-      condicoes.push(eq(documentosFiscaisItens.ncm, filtros.ncm));
-    if (filtros.motivo)
-      condicoes.push(
-        sql`${filtros.motivo} = ANY(${documentosFiscaisItens.cfopMotivosRevisao})`,
-      );
-    if (filtros.tipoOperacao)
-      condicoes.push(
-        eq(
-          documentosFiscaisItens.tipoOperacaoEscriturada,
-          filtros.tipoOperacao,
-        ),
-      );
-    if (filtros.produto) {
-      const termo = `%${escaparLike(filtros.produto.trim())}%`;
-      condicoes.push(
-        or(
-          ilike(documentosFiscaisItens.codigoProduto, termo),
-          ilike(documentosFiscaisItens.descricao, termo),
-        )!,
-      );
-    }
-    if (filtros.numeroDocumento)
-      condicoes.push(
-        eq(documentosFiscais.numeroDocumento, filtros.numeroDocumento.trim()),
-      );
-    if (filtros.elegibilidade === 'ELEGIVEIS')
-      condicoes.push(sql`(${bloqueioSql}) IS NULL`);
-    if (filtros.elegibilidade === 'BLOQUEADOS')
-      condicoes.push(sql`(${bloqueioSql}) IS NOT NULL`);
-    return condicoes;
-  }
-
   async listar(
     input: RecorteRevisaoCfop & {
       filtros: FiltrosRevisaoCfop;
@@ -164,8 +72,8 @@ export class RevisaoCfopService {
       .limit(1);
     if (!cliente) throw new NotFoundException('Empresa não encontrada.');
     const where = and(
-      this.condicaoRecorte(input),
-      ...this.condicaoFiltros(input.filtros),
+      condicaoRecorte(input),
+      ...(await condicaoFiltros(this.database.db, input, input.filtros)),
     );
     const [totais] = await this.database.db
       .select({

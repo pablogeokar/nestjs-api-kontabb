@@ -1,11 +1,20 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  ApiProperty,
+  ApiPropertyOptional,
+  IntersectionType,
+} from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsIn,
   IsOptional,
   IsString,
   IsUUID,
   Matches,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
 import {
   MOTIVOS_ITEM_FISCAL,
@@ -44,17 +53,8 @@ export class RecorteRevisaoCfopDto {
   dataFim!: string;
 }
 
-export class QueryRevisaoCfopDto extends RecorteRevisaoCfopDto {
-  @ApiPropertyOptional({ example: '1' })
-  @IsOptional()
-  @IsString()
-  page?: string;
-
-  @ApiPropertyOptional({ example: '25' })
-  @IsOptional()
-  @IsString()
-  pageSize?: string;
-
+/** Filtros da fila, reaproveitados na seleção por filtros do lote. */
+export class FiltrosRevisaoCfopDto {
   @ApiPropertyOptional({ description: 'CFOP do XML', example: '5102' })
   @IsOptional()
   @Matches(/^\d{4}$/)
@@ -98,6 +98,29 @@ export class QueryRevisaoCfopDto extends RecorteRevisaoCfopDto {
   @IsOptional()
   @IsIn(['ELEGIVEIS', 'BLOQUEADOS'])
   elegibilidade?: 'ELEGIVEIS' | 'BLOQUEADOS';
+
+  @ApiPropertyOptional({
+    description:
+      'ID de um item do recorte: traz os itens equivalentes (produto, NCM, CFOP do XML, sentido e contraparte).',
+  })
+  @IsOptional()
+  @IsUUID('4')
+  semelhanteA?: string;
+}
+
+export class QueryRevisaoCfopDto extends IntersectionType(
+  RecorteRevisaoCfopDto,
+  FiltrosRevisaoCfopDto,
+) {
+  @ApiPropertyOptional({ example: '1' })
+  @IsOptional()
+  @IsString()
+  page?: string;
+
+  @ApiPropertyOptional({ example: '25' })
+  @IsOptional()
+  @IsString()
+  pageSize?: string;
 }
 
 export class CorrigirCfopRevisaoDto extends RecorteRevisaoCfopDto {
@@ -118,4 +141,57 @@ export class CorrigirCfopRevisaoDto extends RecorteRevisaoCfopDto {
   @IsString()
   @MaxLength(500)
   motivo?: string;
+}
+
+export class PreviaLoteRevisaoCfopDto extends RecorteRevisaoCfopDto {
+  @ApiProperty({ example: '1102', description: 'CFOP de destino do lote' })
+  @Matches(/^\d{4}$/)
+  cfop!: string;
+
+  @ApiPropertyOptional({ description: 'Justificativa única do lote' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  justificativa?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Seleção por IDs. Informe `itemIds` ou `filtros`, não os dois.',
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(2000)
+  @IsUUID('4', { each: true })
+  itemIds?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Seleção por todos os itens dos filtros, menos `excluidos`.',
+    type: FiltrosRevisaoCfopDto,
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => FiltrosRevisaoCfopDto)
+  filtros?: FiltrosRevisaoCfopDto;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(2000)
+  @IsUUID('4', { each: true })
+  excluidos?: string[];
+}
+
+export class AplicarLoteRevisaoCfopDto {
+  @ApiProperty({ description: 'ID da prévia aprovada' })
+  @IsUUID('4')
+  previaId!: string;
+
+  @ApiProperty({
+    description:
+      'Chave de idempotência gerada pela tela para esta confirmação. Repetir com a mesma chave devolve o resultado original.',
+  })
+  @Matches(/^[A-Za-z0-9-]{16,64}$/)
+  chaveIdempotencia!: string;
 }
