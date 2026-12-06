@@ -464,6 +464,7 @@ export class AdminFiscalController {
     const pagination = parsePaginationParams(query);
     const result = await this.distribuicaoService.listDocumentosFiscais({
       clienteId: query.clienteId,
+      documentoId: query.documentoId,
       tipoDocumento: query.tipoDocumento,
       excluirTipoDocumento: query.excluirTipoDocumento,
       situacao: query.situacao,

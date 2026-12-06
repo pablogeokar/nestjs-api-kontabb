@@ -630,6 +630,8 @@ export class DistribuicaoDfeService {
    */
   async listDocumentosFiscais(input: {
     clienteId?: string;
+    /** Um documento específico (ex.: abrir o detalhe a partir da fila de CFOP). */
+    documentoId?: string;
     tipoDocumento?: string;
     excluirTipoDocumento?: string;
     situacao?: string;
@@ -647,6 +649,9 @@ export class DistribuicaoDfeService {
     const segmentConditions: SQL[] = [];
     if (input.clienteId) {
       conditions.push(eq(documentosFiscais.clienteId, input.clienteId));
+    }
+    if (input.documentoId) {
+      conditions.push(eq(documentosFiscais.id, input.documentoId));
     }
     if (input.tipoDocumento) {
       segmentConditions.push(
