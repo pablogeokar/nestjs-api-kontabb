@@ -565,6 +565,19 @@ suite('revisão de CFOP em lote com PostgreSQL isolado', () => {
       elegiveis: 2,
       bloqueados_por_motivo: { SITUACAO_IMPEDITIVA: 1 },
     });
+    // Todos os produtos dos filtros, menos o iogurte: o conjunto é o resto.
+    const semIogurte = await lote.criarPrevia({
+      ...r,
+      actorUserId: ator,
+      cfop: '1102',
+      selecao: {
+        tipo: 'FILTROS',
+        filtros: { elegibilidade: 'ELEGIVEIS' },
+        excluidos: [],
+        gruposExcluidos: [iogurte.chave],
+      },
+    });
+    expect(semIogurte.totais).toMatchObject({ itens_selecionados: 3 });
     await lote.aplicar({
       previaId: previa.id,
       chaveIdempotencia: chave(),

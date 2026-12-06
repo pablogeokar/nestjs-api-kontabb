@@ -5,7 +5,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { and, asc, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, not, notInArray, or, sql } from 'drizzle-orm';
 import type { PaginationParams } from '../../common/types';
 import { DatabaseService } from '../../database/database.service';
 import {
@@ -55,7 +55,13 @@ export const VALIDADE_PREVIA_MS = 30 * 60 * 1000;
 
 export type SelecaoLote =
   | { tipo: 'IDS'; itemIds: string[] }
-  | { tipo: 'FILTROS'; filtros: FiltrosRevisaoCfop; excluidos: string[] }
+  | {
+      tipo: 'FILTROS';
+      filtros: FiltrosRevisaoCfop;
+      excluidos: string[];
+      /** Produtos da fila agrupada tirados do conjunto. */
+      gruposExcluidos?: ChaveGrupoRevisao[];
+    }
   /** Produtos da fila agrupada, dentro dos filtros atuais. */
   | {
       tipo: 'GRUPOS';
@@ -184,6 +190,9 @@ export class RevisaoCfopLoteService {
               ...(await condicaoFiltros(db, input, selecao.filtros)),
               ...(selecao.excluidos.length
                 ? [notInArray(documentosFiscaisItens.id, selecao.excluidos)]
+                : []),
+              ...(selecao.gruposExcluidos?.length
+                ? [not(or(...selecao.gruposExcluidos.map(condicaoGrupo))!)]
                 : []),
             ];
     const linhas = await db

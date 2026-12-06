@@ -629,6 +629,13 @@ export class AdminFiscalController {
               tipo: 'FILTROS',
               filtros: { ...body.filtros },
               excluidos: body.excluidos ?? [],
+              gruposExcluidos: (body.gruposExcluidos ?? []).map((g) => ({
+                contraparte: g.contraparte ?? null,
+                codigoProduto: g.codigoProduto,
+                ncm: g.ncm ?? null,
+                cfopXml: g.cfopXml ?? null,
+                tipoOperacao: g.tipoOperacao,
+              })),
             },
     });
     return { data };

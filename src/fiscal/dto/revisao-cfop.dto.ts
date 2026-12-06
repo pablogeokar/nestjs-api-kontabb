@@ -230,6 +230,18 @@ export class PreviaLoteRevisaoCfopDto extends RecorteRevisaoCfopDto {
   @ValidateNested({ each: true })
   @Type(() => ChaveGrupoRevisaoDto)
   grupos?: ChaveGrupoRevisaoDto[];
+
+  @ApiPropertyOptional({
+    description:
+      'Com `filtros`: produtos da fila agrupada tirados do conjunto.',
+    type: [ChaveGrupoRevisaoDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ChaveGrupoRevisaoDto)
+  gruposExcluidos?: ChaveGrupoRevisaoDto[];
 }
 
 export class AplicarLoteRevisaoCfopDto {
