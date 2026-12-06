@@ -573,6 +573,8 @@ export class AdminFiscalController {
         numeroDocumento: query.numeroDocumento,
         elegibilidade: query.elegibilidade,
         semelhanteA: query.semelhanteA,
+        codigoProduto: query.codigoProduto,
+        contraparte: query.contraparte,
       },
       pagination,
     });
@@ -592,9 +594,14 @@ export class AdminFiscalController {
     @Body() body: PreviaLoteRevisaoCfopDto,
     @CurrentUser() user: CurrentUserType,
   ) {
-    if (Boolean(body.itemIds?.length) === Boolean(body.filtros))
+    const porGrupos = Boolean(body.grupos?.length);
+    if (
+      porGrupos
+        ? Boolean(body.itemIds?.length)
+        : Boolean(body.itemIds?.length) === Boolean(body.filtros)
+    )
       throw new BadRequestException(
-        'Informe a seleção por itens (itemIds) ou por filtros, não os dois.',
+        'Informe a seleção por itens (itemIds), por filtros ou por produtos (grupos), uma só.',
       );
     const data = await this.revisaoCfopLote.criarPrevia({
       clienteId: body.clienteId,
@@ -604,13 +611,25 @@ export class AdminFiscalController {
       cfop: body.cfop,
       justificativa: body.justificativa,
       actorUserId: user.id,
-      selecao: body.itemIds?.length
-        ? { tipo: 'IDS', itemIds: body.itemIds }
-        : {
-            tipo: 'FILTROS',
+      selecao: porGrupos
+        ? {
+            tipo: 'GRUPOS',
+            grupos: body.grupos!.map((g) => ({
+              contraparte: g.contraparte ?? null,
+              codigoProduto: g.codigoProduto,
+              ncm: g.ncm ?? null,
+              cfopXml: g.cfopXml ?? null,
+              tipoOperacao: g.tipoOperacao,
+            })),
             filtros: { ...body.filtros },
-            excluidos: body.excluidos ?? [],
-          },
+          }
+        : body.itemIds?.length
+          ? { tipo: 'IDS', itemIds: body.itemIds }
+          : {
+              tipo: 'FILTROS',
+              filtros: { ...body.filtros },
+              excluidos: body.excluidos ?? [],
+            },
     });
     return { data };
   }
@@ -733,6 +752,38 @@ export class AdminFiscalController {
         ...body,
         actorUserId: user.id,
       }),
+    };
+  }
+  @Get('revisao-cfop/grupos')
+  @ApiOperation({
+    summary: 'Fila de revisão de CFOP agrupada por produto do fornecedor',
+    description:
+      'Uma linha por fornecedor + código do produto + NCM + CFOP do XML + sentido, com quantidade de itens e notas, CFOPs atuais, motivos e bloqueios. Mesmo recorte e filtros de `revisao-cfop/itens`; as notas de um grupo saem de `revisao-cfop/itens` com `codigoProduto`, `contraparte`, `ncm`, `cfopXml` e `tipoOperacao`.',
+  })
+  async listarGruposRevisaoCfop(@Query() query: QueryRevisaoCfopDto) {
+    const pagination = parsePaginationParams(query);
+    const result = await this.revisaoCfop.listarGrupos({
+      clienteId: query.clienteId,
+      competencia: query.competencia,
+      dataInicio: query.dataInicio,
+      dataFim: query.dataFim,
+      filtros: {
+        cfopXml: query.cfopXml,
+        cfop: query.cfop,
+        ncm: query.ncm,
+        motivo: query.motivo,
+        tipoOperacao: query.tipoOperacao,
+        produto: query.produto,
+        numeroDocumento: query.numeroDocumento,
+        elegibilidade: query.elegibilidade,
+        codigoProduto: query.codigoProduto,
+        contraparte: query.contraparte,
+      },
+      pagination,
+    });
+    return {
+      ...buildPaginatedResponse(result.data, result.total, pagination),
+      totais: result.totais,
     };
   }
   @Patch('revisao-cfop/itens/:itemId/cfop')

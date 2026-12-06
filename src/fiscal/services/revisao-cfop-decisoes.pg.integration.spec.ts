@@ -197,18 +197,21 @@ suite('decisões de CFOP futuras com PostgreSQL isolado', () => {
       ...over,
     });
 
-  it('parte só de item corrigido, exige justificativa e não duplica a decisão ativa', async () => {
+  it('parte só de item corrigido, dispensa justificativa e não duplica a decisão ativa', async () => {
     const p = produto();
     const pendente = await criarDocumento({ produto: p });
     await expect(ativar(pendente.itemId)).rejects.toThrow(
       UnprocessableEntityException,
     );
     const ref = await criarDocumento({ produto: p, corrigido: true });
-    await expect(
-      ativar(ref.itemId, { justificativa: 'curta' }),
-    ).rejects.toThrow('justificativa');
-    const v1 = await ativar(ref.itemId);
-    expect(v1).toMatchObject({ versao: 1, estado: 'ATIVA', cfop: '1102' });
+    // Sem justificativa: autoria e data ficam na trilha de auditoria.
+    const v1 = await ativar(ref.itemId, { justificativa: undefined });
+    expect(v1).toMatchObject({
+      versao: 1,
+      estado: 'ATIVA',
+      cfop: '1102',
+      justificativa: null,
+    });
     await expect(ativar(ref.itemId)).rejects.toThrow(ConflictException);
     const v2 = await ativar(ref.itemId, {
       substituirAtiva: true,

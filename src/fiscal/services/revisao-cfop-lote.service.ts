@@ -5,7 +5,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
 import type { PaginationParams } from '../../common/types';
 import { DatabaseService } from '../../database/database.service';
 import {
@@ -30,6 +30,8 @@ import {
   condicaoFiltros,
   condicaoRecorte,
   dataEmissaoFilaSql,
+  type ChaveGrupoRevisao,
+  condicaoGrupo,
   type FiltrosRevisaoCfop,
 } from './revisao-cfop-consulta';
 import {
@@ -53,7 +55,13 @@ export const VALIDADE_PREVIA_MS = 30 * 60 * 1000;
 
 export type SelecaoLote =
   | { tipo: 'IDS'; itemIds: string[] }
-  | { tipo: 'FILTROS'; filtros: FiltrosRevisaoCfop; excluidos: string[] };
+  | { tipo: 'FILTROS'; filtros: FiltrosRevisaoCfop; excluidos: string[] }
+  /** Produtos da fila agrupada, dentro dos filtros atuais. */
+  | {
+      tipo: 'GRUPOS';
+      grupos: ChaveGrupoRevisao[];
+      filtros: FiltrosRevisaoCfop;
+    };
 
 /** Impedimento de um item escolhido que a prévia não grava. */
 export type BloqueioLote =
@@ -167,12 +175,17 @@ export class RevisaoCfopLoteService {
     const condicoes =
       selecao.tipo === 'IDS'
         ? [inArray(documentosFiscaisItens.id, selecao.itemIds)]
-        : [
-            ...(await condicaoFiltros(db, input, selecao.filtros)),
-            ...(selecao.excluidos.length
-              ? [notInArray(documentosFiscaisItens.id, selecao.excluidos)]
-              : []),
-          ];
+        : selecao.tipo === 'GRUPOS'
+          ? [
+              ...(await condicaoFiltros(db, input, selecao.filtros)),
+              or(...selecao.grupos.map(condicaoGrupo))!,
+            ]
+          : [
+              ...(await condicaoFiltros(db, input, selecao.filtros)),
+              ...(selecao.excluidos.length
+                ? [notInArray(documentosFiscaisItens.id, selecao.excluidos)]
+                : []),
+            ];
     const linhas = await db
       .select({
         itemId: documentosFiscaisItens.id,
@@ -281,11 +294,17 @@ export class RevisaoCfopLoteService {
     const criterio =
       selecao.tipo === 'IDS'
         ? { tipo: 'IDS', quantidade: new Set(selecao.itemIds).size }
-        : {
-            tipo: 'FILTROS',
-            filtros: selecao.filtros,
-            excluidos: selecao.excluidos.length,
-          };
+        : selecao.tipo === 'GRUPOS'
+          ? {
+              tipo: 'GRUPOS',
+              quantidade: selecao.grupos.length,
+              filtros: selecao.filtros,
+            }
+          : {
+              tipo: 'FILTROS',
+              filtros: selecao.filtros,
+              excluidos: selecao.excluidos.length,
+            };
     const versao = createHash('sha256')
       .update(
         JSON.stringify([

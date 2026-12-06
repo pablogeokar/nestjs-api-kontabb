@@ -148,6 +148,13 @@
       "when": 1796571381579,
       "tag": "0020_decisoes_cfop_futuras",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796573335638,
+      "tag": "0021_decisao_futura_justificativa_opcional",
+      "breakpoints": true
     }
   ]
 }

@@ -498,6 +498,86 @@ suite('revisão de CFOP em lote com PostgreSQL isolado', () => {
     );
   });
 
+  it('fila agrupada: o produto do fornecedor aparece uma vez, com as notas, e o grupo é corrigido de uma vez', async () => {
+    const r = novoRecorte();
+    const n1 = await criarDocumento(r, {
+      itens: [{ produto: 'IOGURTE' }, { produto: 'LEITE' }],
+    });
+    const n2 = await criarDocumento(r, { itens: [{ produto: 'IOGURTE' }] });
+    const cancelada = await criarDocumento(r, {
+      situacao: 'CANCELADA',
+      itens: [{ produto: 'IOGURTE' }],
+    });
+    // Mesmo produto com outro NCM ou de outro fornecedor: outras linhas.
+    await criarDocumento(r, {
+      itens: [{ produto: 'IOGURTE', ncm: '04039000' }],
+    });
+    await criarDocumento(r, {
+      emitente: '11222333000181',
+      itens: [{ produto: 'IOGURTE' }],
+    });
+    const grupos = await fila.listarGrupos({
+      ...r,
+      filtros: {},
+      pagination: pagina,
+    });
+    expect(grupos.totais).toMatchObject({ itens: 6, grupos: 4 });
+    const iogurte = grupos.data.find(
+      (g) =>
+        g.produto.codigo === 'IOGURTE' &&
+        g.produto.ncm === '85044010' &&
+        g.operacao.contraparte_cnpj_cpf === '12345678000195',
+    )!;
+    expect(iogurte).toMatchObject({
+      itens: 3,
+      documentos: 3,
+      elegiveis: 2,
+      bloqueios: ['SITUACAO_IMPEDITIVA'],
+      cfops_atuais: ['1949'],
+      motivos_revisao: ['DESTINACAO_AMBIGUA'],
+      item_unico: null,
+    });
+    const leite = grupos.data.find((g) => g.produto.codigo === 'LEITE')!;
+    expect(leite.item_unico).toMatchObject({ id: n1.itens[1] });
+    // As notas do grupo saem da fila por item com a chave do grupo.
+    const notas = await fila.listar({
+      ...r,
+      filtros: {
+        codigoProduto: 'IOGURTE',
+        contraparte: '12345678000195',
+        ncm: '85044010',
+        cfopXml: '5102',
+        tipoOperacao: 'ENTRADA',
+      },
+      pagination: pagina,
+    });
+    expect(notas.data.map((l) => l.id).sort()).toEqual(
+      [n1.itens[0], n2.itens[0], cancelada.itens[0]].sort(),
+    );
+    const previa = await lote.criarPrevia({
+      ...r,
+      actorUserId: ator,
+      cfop: '1102',
+      selecao: { tipo: 'GRUPOS', grupos: [iogurte.chave], filtros: {} },
+    });
+    expect(previa.totais).toMatchObject({
+      itens_selecionados: 3,
+      elegiveis: 2,
+      bloqueados_por_motivo: { SITUACAO_IMPEDITIVA: 1 },
+    });
+    await lote.aplicar({
+      previaId: previa.id,
+      chaveIdempotencia: chave(),
+      actorUserId: ator,
+    });
+    const depois = await fila.listarGrupos({
+      ...r,
+      filtros: {},
+      pagination: pagina,
+    });
+    expect(depois.totais).toMatchObject({ itens: 4, grupos: 4 });
+  });
+
   it(`lote de ${LIMITE_ITENS_LOTE} itens grava numa transação; acima do limite a prévia é recusada`, async () => {
     const r = novoRecorte();
     const docs = await Promise.all(

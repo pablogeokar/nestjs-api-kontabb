@@ -30,6 +30,7 @@ import {
   dataEmissaoFilaSql,
   type FiltrosRevisaoCfop,
 } from './revisao-cfop-consulta';
+import { listarGruposRevisao } from './revisao-cfop-grupos';
 import {
   BLOQUEIOS_REVISAO_CFOP,
   bloqueioRevisaoCfop,
@@ -206,6 +207,23 @@ export class RevisaoCfopService {
       }),
       total: Number(totais?.itens ?? 0),
     };
+  }
+
+  /** Fila agrupada por produto do fornecedor (ver `listarGruposRevisao`). */
+  async listarGrupos(
+    input: RecorteRevisaoCfop & {
+      filtros: FiltrosRevisaoCfop;
+      pagination: PaginationParams;
+    },
+  ) {
+    validarRecorteRevisaoCfop(input);
+    const [cliente] = await this.database.db
+      .select({ id: clientes.id })
+      .from(clientes)
+      .where(eq(clientes.id, input.clienteId))
+      .limit(1);
+    if (!cliente) throw new NotFoundException('Empresa não encontrada.');
+    return listarGruposRevisao(this.database.db, input);
   }
 
   /**

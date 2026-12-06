@@ -52,7 +52,8 @@ export const fiscalDecisoesCfopFuturas = pgTable(
     ativadaEm: timestamp('ativada_em').notNull().defaultNow(),
     encerradaEm: timestamp('encerrada_em'),
     estado: varchar('estado', { length: 12 }).notNull().default('ATIVA'),
-    justificativa: text('justificativa').notNull(),
+    /** Observação opcional; autoria e data ficam na trilha de auditoria. */
+    justificativa: text('justificativa'),
     autorUserId: text('autor_user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'restrict' }),

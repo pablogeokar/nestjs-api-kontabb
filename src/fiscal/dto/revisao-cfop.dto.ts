@@ -107,6 +107,17 @@ export class FiltrosRevisaoCfopDto {
   @IsOptional()
   @IsUUID('4')
   semelhanteA?: string;
+
+  @ApiPropertyOptional({ description: 'Código do produto no emissor (exato)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  codigoProduto?: string;
+
+  @ApiPropertyOptional({ description: 'CNPJ/CPF da contraparte (exato)' })
+  @IsOptional()
+  @Matches(/^[0-9A-Z]{11,14}$/)
+  contraparte?: string;
 }
 
 export class QueryRevisaoCfopDto extends IntersectionType(
@@ -142,6 +153,30 @@ export class CorrigirCfopRevisaoDto extends RecorteRevisaoCfopDto {
   @IsString()
   @MaxLength(500)
   motivo?: string;
+}
+
+/** Produto da fila agrupada (fornecedor + código + NCM + CFOP do XML + sentido). */
+export class ChaveGrupoRevisaoDto {
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @Matches(/^[0-9A-Z]{11,14}$/)
+  contraparte!: string | null;
+
+  @ApiProperty() @IsString() @MaxLength(120) codigoProduto!: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @Matches(/^\d{2,8}$/)
+  ncm!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  @IsOptional()
+  @Matches(/^\d{4}$/)
+  cfopXml!: string | null;
+
+  @ApiProperty({ enum: ['ENTRADA', 'SAIDA'] })
+  @IsIn(['ENTRADA', 'SAIDA'])
+  tipoOperacao!: string;
 }
 
 export class PreviaLoteRevisaoCfopDto extends RecorteRevisaoCfopDto {
@@ -182,6 +217,19 @@ export class PreviaLoteRevisaoCfopDto extends RecorteRevisaoCfopDto {
   @ArrayMaxSize(2000)
   @IsUUID('4', { each: true })
   excluidos?: string[];
+
+  @ApiPropertyOptional({
+    description:
+      'Seleção por produtos da fila agrupada, dentro de `filtros` (opcional).',
+    type: [ChaveGrupoRevisaoDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => ChaveGrupoRevisaoDto)
+  grupos?: ChaveGrupoRevisaoDto[];
 }
 
 export class AplicarLoteRevisaoCfopDto {
@@ -219,10 +267,11 @@ export class SimularDecisaoFuturaDto {
 }
 
 export class CriarDecisaoFuturaDto extends SimularDecisaoFuturaDto {
-  @ApiProperty({ description: 'Justificativa obrigatória da ativação' })
+  @ApiPropertyOptional({ description: 'Observação opcional da ativação' })
+  @IsOptional()
   @IsString()
   @MaxLength(500)
-  justificativa!: string;
+  justificativa?: string;
 
   @ApiPropertyOptional({
     description: 'Substitui a versão ativa com os mesmos critérios',
@@ -240,7 +289,11 @@ export class CriarDecisaoFuturaDto extends SimularDecisaoFuturaDto {
 export class PausarDecisaoFuturaDto {
   @ApiProperty() @IsUUID('4') clienteId!: string;
 
-  @ApiProperty() @IsString() @MaxLength(500) motivo!: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  motivo?: string;
 }
 
 export class NovaVersaoDecisaoFuturaDto {
@@ -254,7 +307,11 @@ export class NovaVersaoDecisaoFuturaDto {
 
   @ApiProperty() @Matches(/^\d{4}-\d{2}-\d{2}$/) dataInicio!: string;
 
-  @ApiProperty() @IsString() @MaxLength(500) justificativa!: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  justificativa?: string;
 }
 
 export class ListarDecisoesFuturasDto {

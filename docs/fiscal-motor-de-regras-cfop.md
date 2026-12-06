@@ -148,3 +148,10 @@ Decisões em `fiscal_decisoes_cfop_futuras` (migration `0020`), uma linha por ve
 - **Pausa e versões:** pausar encerra a janela para novos documentos; documentos que entraram durante a vigência mantêm a decisão em reimportações e reprocessamentos. Alterar ou reativar cria nova versão com nova janela. Uma confirmação manual posterior desfaz o vínculo do item com a decisão.
 - **Rotas:** `GET /admin/fiscal/revisao-cfop/lotes/:loteId/contextos`, `GET /admin/fiscal/revisao-cfop/decisoes-futuras?clienteId`, `POST .../decisoes-futuras/simular`, `POST .../decisoes-futuras`, `POST .../decisoes-futuras/:id/pausar` e `POST .../decisoes-futuras/:id/nova-versao`.
 - **Implantação:** aplicar a migration `0020_decisoes_cfop_futuras` antes da API. A coluna nova em `documentos_fiscais_itens` é nula e não altera itens existentes.
+
+## Fila agrupada por produto do fornecedor
+
+- `GET /admin/fiscal/revisao-cfop/grupos`: mesmo recorte e filtros da fila por item, uma linha por fornecedor (contraparte) + código do produto + NCM + CFOP do XML + sentido. Traz itens, notas, elegíveis, CFOPs atuais, motivos, bloqueios, período de emissão, a sugestão quando todas as ocorrências concordam e, em grupo de uma ocorrência, o item e a versão para correção direta.
+- As notas de um grupo saem de `GET /admin/fiscal/revisao-cfop/itens` com os filtros exatos `codigoProduto`, `contraparte`, `ncm`, `cfopXml` e `tipoOperacao`.
+- A prévia do lote aceita `grupos` (até 200 produtos), dentro dos `filtros` atuais. Ocorrências bloqueadas do grupo ficam de fora com o motivo.
+- A justificativa passou a ser opcional em todas as ações (lote, ativação, pausa e nova versão das decisões futuras). A autoria e a data já ficam em `eventos_auditoria`. Migration `0021_decisao_futura_justificativa_opcional`.

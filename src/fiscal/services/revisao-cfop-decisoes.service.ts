@@ -69,13 +69,12 @@ function validarData(valor: string) {
     );
 }
 
-function validarJustificativa(valor: string | undefined) {
-  const texto = valor?.trim() ?? '';
-  if (texto.length < 10)
-    throw new BadRequestException(
-      'Descreva a justificativa da decisão (mínimo de 10 caracteres).',
-    );
-  return texto;
+/**
+ * Observação opcional. A autoria e a data de cada mudança já ficam na trilha
+ * de auditoria; exigir texto em toda ação só burocratiza a revisão.
+ */
+function observacao(valor: string | undefined | null) {
+  return valor?.trim() || null;
 }
 
 /** Regra de vigência em linguagem operacional, mostrada antes de ativar. */
@@ -417,13 +416,13 @@ export class RevisaoCfopDecisoesService {
     cfop?: string;
     modo: ModoDecisaoFutura;
     dataInicio: string;
-    justificativa: string;
+    justificativa?: string;
     substituirAtiva?: boolean;
     loteId?: string;
     actorUserId: string;
   }) {
     validarData(input.dataInicio);
-    const justificativa = validarJustificativa(input.justificativa);
+    const justificativa = observacao(input.justificativa);
     const contexto = await this.contextoDoItem(input.clienteId, input.itemId);
     if (!contexto.criterios.ok)
       throw erro(
@@ -567,10 +566,10 @@ export class RevisaoCfopDecisoesService {
   async pausar(input: {
     id: string;
     clienteId: string;
-    motivo: string;
+    motivo?: string;
     actorUserId: string;
   }) {
-    const motivo = validarJustificativa(input.motivo);
+    const motivo = observacao(input.motivo);
     return this.database.db.transaction(async (tx) => {
       const [versao] = await tx
         .select()
@@ -626,11 +625,11 @@ export class RevisaoCfopDecisoesService {
     cfop?: string;
     modo: ModoDecisaoFutura;
     dataInicio: string;
-    justificativa: string;
+    justificativa?: string;
     actorUserId: string;
   }) {
     validarData(input.dataInicio);
-    const justificativa = validarJustificativa(input.justificativa);
+    const justificativa = observacao(input.justificativa);
     const [base] = await this.database.db
       .select()
       .from(fiscalDecisoesCfopFuturas)

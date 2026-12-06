@@ -38,6 +38,43 @@ export interface FiltrosRevisaoCfop {
   elegibilidade?: 'ELEGIVEIS' | 'BLOQUEADOS';
   /** ID de um item do recorte: traz os itens equivalentes a ele. */
   semelhanteA?: string;
+  /** Código do produto no emissor, exato (chave do agrupamento por produto). */
+  codigoProduto?: string;
+  /** CNPJ/CPF da contraparte, exato (chave do agrupamento por produto). */
+  contraparte?: string;
+}
+
+/** Identidade de um produto na fila agrupada. */
+export interface ChaveGrupoRevisao {
+  contraparte: string | null;
+  codigoProduto: string;
+  ncm: string | null;
+  cfopXml: string | null;
+  tipoOperacao: string;
+}
+
+/**
+ * Agrupamento da fila: fornecedor (contraparte) + código do produto + NCM +
+ * CFOP do XML + sentido. Mesmo critério de "semelhantes" e das decisões
+ * futuras; uma diferença de NCM ou CFOP do XML separa as linhas.
+ */
+export const colunasGrupo = {
+  contraparte: contraparteCnpjCpf,
+  codigoProduto: documentosFiscaisItens.codigoProduto,
+  ncm: documentosFiscaisItens.ncm,
+  cfopXml: documentosFiscaisItens.cfopXml,
+  tipoOperacao: documentosFiscaisItens.tipoOperacaoEscriturada,
+};
+
+/** Condição de um grupo (igualdade exata, com nulos iguais entre si). */
+export function condicaoGrupo(g: ChaveGrupoRevisao): SQL {
+  return and(
+    sql`${contraparteCnpjCpf} IS NOT DISTINCT FROM ${g.contraparte}`,
+    eq(documentosFiscaisItens.codigoProduto, g.codigoProduto),
+    sql`${documentosFiscaisItens.ncm} IS NOT DISTINCT FROM ${g.ncm}`,
+    sql`${documentosFiscaisItens.cfopXml} IS NOT DISTINCT FROM ${g.cfopXml}`,
+    eq(documentosFiscaisItens.tipoOperacaoEscriturada, g.tipoOperacao),
+  )!;
 }
 
 /** Data de emissão da fila em SQL; mesma regra de `dataEmissaoDaFila`. */
@@ -118,6 +155,12 @@ export async function condicaoFiltros(
     condicoes.push(sql`(${bloqueioSql}) IS NULL`);
   if (filtros.elegibilidade === 'BLOQUEADOS')
     condicoes.push(sql`(${bloqueioSql}) IS NOT NULL`);
+  if (filtros.codigoProduto)
+    condicoes.push(
+      eq(documentosFiscaisItens.codigoProduto, filtros.codigoProduto),
+    );
+  if (filtros.contraparte)
+    condicoes.push(sql`${contraparteCnpjCpf} = ${filtros.contraparte}`);
   if (filtros.semelhanteA) {
     const [referencia] = await db
       .select({
