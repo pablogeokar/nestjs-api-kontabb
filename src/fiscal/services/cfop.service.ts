@@ -6,6 +6,8 @@ import {
 import { efeitoRegraDoItem } from './efeito-regra-item';
 import {
   camposContratoItem,
+  type MotivoAvisoImportacao,
+  motivoDeAvisoNaImportacao,
   type MotivoItemFiscal,
   unirMotivos,
 } from './motivos-item-fiscal';
@@ -88,11 +90,6 @@ export interface CfopResolvido {
     | 'REGRA_CLIENTE'
     | 'REGRA_GLOBAL'
     | 'DESTINACAO_NCM';
-  motivoRevisao?:
-    | 'CFOP_NAO_CADASTRADO'
-    | 'CFOP_DESTINO_NAO_CADASTRADO'
-    | 'CFOP_SAIDA_PENDENTE'
-    | 'SENTIDO_INDETERMINADO';
   cfopSugerido?: string;
   /** Causas estruturadas da revisão (contrato estável de motivos). */
   motivosRevisao?: MotivoItemFiscal[];
@@ -128,8 +125,6 @@ export function marcarSentidoIndeterminado(
   return {
     ...resolvido,
     revisaoNecessaria: true,
-    // Um motivo de revisão mais específico já existente é mantido.
-    motivoRevisao: resolvido.motivoRevisao ?? 'SENTIDO_INDETERMINADO',
     motivosRevisao: unirMotivos(resolvido.motivosRevisao, [
       'SENTIDO_INDETERMINADO',
     ]),
@@ -171,7 +166,7 @@ export interface CfopItemRevisao {
   cfopXml: string;
   cfopAplicado: string;
   cfopSugerido: string | null;
-  motivo: NonNullable<CfopResolvido['motivoRevisao']>;
+  motivo: MotivoAvisoImportacao;
 }
 
 interface CfopMutation {
@@ -322,14 +317,17 @@ export class CfopService {
       }
       if (sentido.indeterminado)
         resolvido = marcarSentidoIndeterminado(resolvido, sentido.motivo);
-      if (resolvido.revisaoNecessaria && resolvido.motivoRevisao) {
+      const aviso = resolvido.revisaoNecessaria
+        ? motivoDeAvisoNaImportacao(resolvido.motivosRevisao)
+        : null;
+      if (aviso) {
         revisoes.push({
           numeroItem: item.numeroItem ?? index + 1,
           descricao: item.descricao ?? null,
           cfopXml: item.cfop,
           cfopAplicado: resolvido.cfop,
           cfopSugerido: resolvido.cfopSugerido ?? null,
-          motivo: resolvido.motivoRevisao,
+          motivo: aviso,
         });
       }
       itens.push({
@@ -573,9 +571,6 @@ export class CfopService {
               cfopSugerido: avaliacao.cfopSugerido,
             }
           : {}),
-        ...(pendenciaDeSaida
-          ? { motivoRevisao: 'CFOP_SAIDA_PENDENTE' as const }
-          : {}),
         origemResolucao:
           avaliacao.origemResolucao as CfopResolvido['origemResolucao'],
         apropriaCreditoIcms: avaliacao.apropriaCreditoIcms,
@@ -698,10 +693,6 @@ export class CfopService {
       cfop: fallbackCfop(primeiroDigito, params.tipoOperacaoEscriturada),
       revisaoNecessaria: true,
       origemResolucao: 'FALLBACK',
-      motivoRevisao:
-        convertido === cfopXml
-          ? 'CFOP_NAO_CADASTRADO'
-          : 'CFOP_DESTINO_NAO_CADASTRADO',
       motivosRevisao: [
         convertido === cfopXml
           ? 'CFOP_NAO_CADASTRADO'
@@ -767,15 +758,16 @@ export class CfopService {
       cfop: fallbackCfop(cfopXml[0], 'SAIDA'),
       revisaoNecessaria: true,
       origemResolucao: 'PENDENTE_CLASSIFICACAO',
-      motivoRevisao: cfopConfirmado
-        ? 'CFOP_DESTINO_NAO_CADASTRADO'
-        : 'CFOP_SAIDA_PENDENTE',
       // Devolução: sem compra localizada é referência pendente; com compra, mas
-      // sem destinação conclusiva, a destinação é ambígua.
+      // sem destinação conclusiva, a destinação é ambígua. Nos dois casos o
+      // CFOP de saída continua pendente.
       motivosRevisao: cfopConfirmado
         ? ['CFOP_DESTINO_NAO_CADASTRADO']
         : devolucao
-          ? [compra ? 'DESTINACAO_AMBIGUA' : 'REFERENCIA_PENDENTE']
+          ? unirMotivos([
+              compra ? 'DESTINACAO_AMBIGUA' : 'REFERENCIA_PENDENTE',
+              'CFOP_SAIDA_PENDENTE',
+            ])
           : ['CFOP_SAIDA_PENDENTE'],
       motivoResolucao: cfopConfirmado
         ? `CFOP ${cfopConfirmado} da devolução indisponível no catálogo.`

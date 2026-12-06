@@ -2,6 +2,7 @@ import {
   camposContratoItem,
   ehMotivoItemFiscal,
   MOTIVOS_ITEM_FISCAL,
+  motivoDeAvisoNaImportacao,
   situacaoDoItem,
   unirMotivos,
 } from './motivos-item-fiscal';
@@ -66,5 +67,18 @@ describe('contrato de motivos do item', () => {
     expect(situacaoDoItem({ ...base, cfopRevisaoNecessaria: true })).toBe(
       'REVISAO',
     );
+  });
+  it('o aviso da importação sai da lista de motivos, pelo mais prioritário', () => {
+    expect(
+      motivoDeAvisoNaImportacao([
+        'SENTIDO_INDETERMINADO',
+        'CFOP_DESTINO_NAO_CADASTRADO',
+      ]),
+    ).toBe('CFOP_DESTINO_NAO_CADASTRADO');
+    expect(
+      motivoDeAvisoNaImportacao(['REFERENCIA_PENDENTE', 'CFOP_SAIDA_PENDENTE']),
+    ).toBe('CFOP_SAIDA_PENDENTE');
+    expect(motivoDeAvisoNaImportacao(['CLASSIFICACAO_PENDENTE'])).toBeNull();
+    expect(motivoDeAvisoNaImportacao(undefined)).toBeNull();
   });
 });

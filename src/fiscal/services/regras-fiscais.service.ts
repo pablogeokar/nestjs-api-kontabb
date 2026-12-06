@@ -142,7 +142,7 @@ export class RegrasFiscaisService {
       cfopSugerido: resolvido.cfopSugerido,
       classificacao: resolvido.classificacao,
       // Acrescentados: o que seria gravado no item e o motivo estruturado.
-      motivoRevisao: resolvido.motivoRevisao ?? null,
+      motivosRevisao: resolvido.motivosRevisao ?? [],
       efeitoRegraGravado: efeitoRegraDoItem(resolvido),
     };
   }

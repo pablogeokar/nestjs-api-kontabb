@@ -48,6 +48,25 @@ export function ehMotivoItemFiscal(valor: unknown): valor is MotivoItemFiscal {
   );
 }
 
+/**
+ * Motivos que viram aviso no resultado da importação de XML, em ordem de
+ * prioridade: um item gera no máximo um aviso, o primeiro desta lista que
+ * estiver entre os seus motivos.
+ */
+export const MOTIVOS_AVISO_IMPORTACAO = [
+  'CFOP_SAIDA_PENDENTE',
+  'CFOP_DESTINO_NAO_CADASTRADO',
+  'CFOP_NAO_CADASTRADO',
+  'SENTIDO_INDETERMINADO',
+] as const satisfies readonly MotivoItemFiscal[];
+export type MotivoAvisoImportacao = (typeof MOTIVOS_AVISO_IMPORTACAO)[number];
+export function motivoDeAvisoNaImportacao(
+  motivos: readonly MotivoItemFiscal[] | undefined,
+): MotivoAvisoImportacao | null {
+  return (
+    MOTIVOS_AVISO_IMPORTACAO.find((m) => motivos?.includes(m) ?? false) ?? null
+  );
+}
 export type SituacaoItemFiscal =
   | 'REVISAO'
   | 'MANUAL'

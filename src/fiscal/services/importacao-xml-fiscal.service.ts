@@ -1317,13 +1317,17 @@ export class ImportacaoXmlFiscalService {
         mensagem:
           codigo === 'CFOP_SAIDA_PENDENTE'
             ? 'A nota corresponde a uma saída para a empresa. O CFOP de saída requer confirmação e foi aplicado um código genérico temporário.'
-            : codigo === 'CFOP_DESTINO_NAO_CADASTRADO'
-              ? `A conversão de CFOP (${mappings}) não encontrou um destino ativo no catálogo. Um CFOP genérico foi aplicado temporariamente.`
-              : `O CFOP ${missingCfops} não está ativo no catálogo da escrituração. Um CFOP genérico foi aplicado temporariamente.`,
+            : codigo === 'SENTIDO_INDETERMINADO'
+              ? 'Não foi possível concluir se a nota é entrada ou saída para a empresa. O CFOP aplicado é provisório.'
+              : codigo === 'CFOP_DESTINO_NAO_CADASTRADO'
+                ? `A conversão de CFOP (${mappings}) não encontrou um destino ativo no catálogo. Um CFOP genérico foi aplicado temporariamente.`
+                : `O CFOP ${missingCfops} não está ativo no catálogo da escrituração. Um CFOP genérico foi aplicado temporariamente.`,
         acao_recomendada:
           codigo === 'CFOP_SAIDA_PENDENTE'
             ? 'Confira a operação original e defina o CFOP de saída na revisão do item.'
-            : 'Cadastre ou ative o CFOP sugerido em Fiscal > Regras CFOP e reprocese o período antes de gerar o SPED.',
+            : codigo === 'SENTIDO_INDETERMINADO'
+              ? 'Confira a operação original e defina o CFOP na revisão do item.'
+              : 'Cadastre ou ative o CFOP sugerido em Fiscal > Regras CFOP e reprocese o período antes de gerar o SPED.',
         ...common,
         itens: revisoes.map((item) => ({
           numero_item: item.numeroItem,

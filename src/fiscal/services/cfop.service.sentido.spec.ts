@@ -89,7 +89,7 @@ describe('marcarSentidoIndeterminado', () => {
     );
     expect(marcado).toMatchObject({
       revisaoNecessaria: true,
-      motivoRevisao: 'SENTIDO_INDETERMINADO',
+      motivosRevisao: ['SENTIDO_INDETERMINADO'],
     });
     expect(marcado.motivoResolucao).toContain('CLIENTE_NAO_PARTICIPA');
     expect(marcado.motivoResolucao).toContain('convertido');
@@ -98,11 +98,11 @@ describe('marcarSentidoIndeterminado', () => {
         {
           cfop: '1949',
           revisaoNecessaria: true,
-          motivoRevisao: 'CFOP_DESTINO_NAO_CADASTRADO',
+          motivosRevisao: ['CFOP_DESTINO_NAO_CADASTRADO'],
           origemResolucao: 'PENDENTE_CLASSIFICACAO',
         },
         'TPNF_INVALIDO',
-      ).motivoRevisao,
-    ).toBe('CFOP_DESTINO_NAO_CADASTRADO');
+      ).motivosRevisao,
+    ).toEqual(['SENTIDO_INDETERMINADO', 'CFOP_DESTINO_NAO_CADASTRADO']);
   });
 });
