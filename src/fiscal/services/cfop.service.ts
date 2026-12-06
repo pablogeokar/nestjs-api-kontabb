@@ -138,6 +138,33 @@ export function marcarSentidoIndeterminado(
   };
 }
 
+/** Parâmetros de `resolverCfopEquivalenteDetalhado`. */
+export type ParametrosResolucaoCfop = Parameters<
+  CfopService['resolverCfopEquivalenteDetalhado']
+>[0];
+
+/**
+ * Chave de memorização de uma resolução dentro de um lote, derivada dos
+ * mesmos parâmetros enviados ao resolvedor: um parâmetro novo entra na chave
+ * sem manutenção paralela. Ficam de fora só:
+ * - `perfilCache`, que é o próprio cache compartilhado do lote;
+ * - `itemId`, usado apenas para excluir a evidência do próprio item no
+ *   histórico. Essa exclusão não muda o resultado de um item memorizado: o
+ *   histórico só conta itens com destinação manual igual à evidência, item com
+ *   destinação manual não passa pelo histórico, e a destinação está na chave.
+ */
+export function chaveDeResolucao(parametros: ParametrosResolucaoCfop): string {
+  const { perfilCache: _cache, itemId: _item, ...contexto } = parametros;
+  void _cache;
+  void _item;
+  // Ausente e nulo significam "não informado": ficam fora da chave.
+  return JSON.stringify(
+    Object.entries(contexto as Record<string, unknown>)
+      .filter(([, valor]) => valor !== null && valor !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+}
+
 export interface CfopItemRevisao {
   numeroItem: number;
   descricao: string | null;

@@ -34,7 +34,11 @@ import {
   type CfopResolvido,
   type TipoOperacaoEscriturada,
 } from './cfop.service';
-import { marcarSentidoIndeterminado } from './cfop.service';
+import {
+  chaveDeResolucao,
+  marcarSentidoIndeterminado,
+  type ParametrosResolucaoCfop,
+} from './cfop.service';
 import {
   documentoTemPendencia,
   type FiltroReprocessamento,
@@ -423,20 +427,24 @@ export class EscrituracaoFiscalService {
         const compraReferenciada = compras?.get(
           parsedItem?.codigoProduto ?? item.codigoProduto,
         );
-        const cacheKey = JSON.stringify([
-          input.clienteId,
-          documento.emitenteCnpjCpf,
-          item.codigoProduto ?? '',
-          item.descricao ?? '',
-          item.destinacaoMercadoria ?? '',
-          tipoOperacao,
+        const parametros: ParametrosResolucaoCfop = {
+          perfilCache,
+          clienteId: input.clienteId,
           cfopXml,
-          parsedItem?.ncm ?? item.ncm ?? '',
-          cstIcmsXml ?? '',
-          csosnXml ?? '',
-          emitenteUf ?? '',
+          tipoOperacaoEscriturada: tipoOperacao,
+          ncm: parsedItem?.ncm ?? item.ncm,
+          itemId: item.id,
+          codigoProduto: item.codigoProduto,
+          descricao: item.descricao,
+          destinacaoMercadoria:
+            item.destinacaoMercadoria as DestinacaoMercadoria | null,
+          emitenteCnpjCpf: documento.emitenteCnpjCpf,
+          emitenteUf,
+          cstIcmsXml,
+          csosnXml,
           compraReferenciada,
-        ]);
+        };
+        const cacheKey = chaveDeResolucao(parametros);
         let resolvido = resolucaoCache.get(cacheKey);
         if (item.cfopManual) {
           if (
@@ -482,23 +490,8 @@ export class EscrituracaoFiscalService {
           }
         }
         if (!resolvido) {
-          resolvido = await this.cfopService.resolverCfopEquivalenteDetalhado({
-            perfilCache,
-            clienteId: input.clienteId,
-            cfopXml,
-            tipoOperacaoEscriturada: tipoOperacao,
-            ncm: parsedItem?.ncm ?? item.ncm,
-            itemId: item.id,
-            codigoProduto: item.codigoProduto,
-            descricao: item.descricao,
-            destinacaoMercadoria:
-              item.destinacaoMercadoria as DestinacaoMercadoria | null,
-            emitenteCnpjCpf: documento.emitenteCnpjCpf,
-            emitenteUf,
-            cstIcmsXml,
-            csosnXml,
-            compraReferenciada,
-          });
+          resolvido =
+            await this.cfopService.resolverCfopEquivalenteDetalhado(parametros);
           resolucaoCache.set(cacheKey, resolvido);
         }
         if (tpNfXml === '1' && tipoOperacao === 'ENTRADA') {
