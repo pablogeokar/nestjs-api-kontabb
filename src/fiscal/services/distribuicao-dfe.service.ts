@@ -22,6 +22,7 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
+import { colunaQualificada } from '../../database/coluna-qualificada';
 import { StorageService } from '../../storage/storage.service';
 import {
   ManifestacaoSefazRejectedError,
@@ -742,37 +743,37 @@ export class DistribuicaoDfeService {
           emitenteRazaoSocial: documentosFiscais.emitenteRazaoSocial,
           emitenteUf: sql<
             string | null
-          >`NULLIF(UPPER(BTRIM(${sql.raw('"documentos_fiscais"."emitente_dados"')} ->> 'uf')), '')`,
+          >`NULLIF(UPPER(BTRIM(${colunaQualificada(documentosFiscais.emitenteDados)} ->> 'uf')), '')`,
           ufOrigem: sql<string | null>`COALESCE(
             (
               SELECT CASE LEFT(cte_origem.codigo_municipio_origem, 2) WHEN '11' THEN 'RO' WHEN '12' THEN 'AC' WHEN '13' THEN 'AM' WHEN '14' THEN 'RR' WHEN '15' THEN 'PA' WHEN '16' THEN 'AP' WHEN '17' THEN 'TO' WHEN '21' THEN 'MA' WHEN '22' THEN 'PI' WHEN '23' THEN 'CE' WHEN '24' THEN 'RN' WHEN '25' THEN 'PB' WHEN '26' THEN 'PE' WHEN '27' THEN 'AL' WHEN '28' THEN 'SE' WHEN '29' THEN 'BA' WHEN '31' THEN 'MG' WHEN '32' THEN 'ES' WHEN '33' THEN 'RJ' WHEN '35' THEN 'SP' WHEN '41' THEN 'PR' WHEN '42' THEN 'SC' WHEN '43' THEN 'RS' WHEN '50' THEN 'MS' WHEN '51' THEN 'MT' WHEN '52' THEN 'GO' WHEN '53' THEN 'DF' END
               FROM documentos_fiscais_cte_escrituracao cte_origem
-              WHERE cte_origem.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
+              WHERE cte_origem.documento_fiscal_id = ${colunaQualificada(documentosFiscais.id)}
             ),
-            NULLIF(UPPER(BTRIM(${sql.raw('"documentos_fiscais"."emitente_dados"')} ->> 'uf')), '')
+            NULLIF(UPPER(BTRIM(${colunaQualificada(documentosFiscais.emitenteDados)} ->> 'uf')), '')
           )`,
           cfopsEscriturados: sql<string[]>`CASE
-            WHEN ${sql.raw('"documentos_fiscais"."modelo"')} = '57' THEN COALESCE((
+            WHEN ${colunaQualificada(documentosFiscais.modelo)} = '57' THEN COALESCE((
               SELECT array_agg(DISTINCT cte_cfop.cfop ORDER BY cte_cfop.cfop)
               FROM documentos_fiscais_cte_escrituracao cte_cfop
-              WHERE cte_cfop.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
+              WHERE cte_cfop.documento_fiscal_id = ${colunaQualificada(documentosFiscais.id)}
             ), ARRAY[]::varchar[])
             ELSE COALESCE((
               SELECT array_agg(DISTINCT item_cfop.cfop ORDER BY item_cfop.cfop)
               FROM documentos_fiscais_itens item_cfop
-              WHERE item_cfop.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
+              WHERE item_cfop.documento_fiscal_id = ${colunaQualificada(documentosFiscais.id)}
             ), ARRAY[]::varchar[])
           END`,
           cfopRevisaoPendente: sql<boolean>`CASE
-            WHEN ${sql.raw('"documentos_fiscais"."modelo"')} = '57' THEN COALESCE((
+            WHEN ${colunaQualificada(documentosFiscais.modelo)} = '57' THEN COALESCE((
               SELECT bool_or(cte_revisao.cfop_revisao_necessaria)
               FROM documentos_fiscais_cte_escrituracao cte_revisao
-              WHERE cte_revisao.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
+              WHERE cte_revisao.documento_fiscal_id = ${colunaQualificada(documentosFiscais.id)}
             ), false)
             ELSE COALESCE((
               SELECT bool_or(item_revisao.cfop_revisao_necessaria)
               FROM documentos_fiscais_itens item_revisao
-              WHERE item_revisao.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
+              WHERE item_revisao.documento_fiscal_id = ${colunaQualificada(documentosFiscais.id)}
             ), false)
           END`,
           devolucaoCompra: devolucaoCompraDocumentoSql(),
