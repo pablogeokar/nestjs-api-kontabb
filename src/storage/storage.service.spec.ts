@@ -54,3 +54,22 @@ describe('StorageService — sanitização de segmentos de chave', () => {
     );
   });
 });
+
+describe('StorageService.download', () => {
+  it('repassa o sinal de cancelamento ao R2', async () => {
+    const service = new StorageService({
+      getOrThrow: (key: string) => `test-${key}`,
+    } as unknown as ConfigService);
+    const send = jest.fn().mockResolvedValue({
+      Body: [new TextEncoder().encode('<xml/>')],
+    });
+    (service as unknown as { r2: { send: jest.Mock } }).r2 = { send };
+    const controle = new AbortController();
+    await expect(
+      service.download('k', { signal: controle.signal }),
+    ).resolves.toEqual(Buffer.from('<xml/>'));
+    expect(send).toHaveBeenCalledWith(expect.anything(), {
+      abortSignal: controle.signal,
+    });
+  });
+});

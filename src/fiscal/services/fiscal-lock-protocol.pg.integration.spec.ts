@@ -124,22 +124,30 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
     return { id, chaveAcesso };
   }
 
+  type Resolver = (params: { itemId?: string }) => Promise<unknown>;
   function criarReprocessador(
     download: () => Promise<Buffer>,
     cfopResolvido: () => string = () => '1102',
+    opcoes: {
+      /** Substitui a resolução; recebe a resolução padrão para delegar. */
+      resolver?: (params: { itemId?: string }, padrao: Resolver) => unknown;
+      limiteDocumentosPrevia?: number;
+    } = {},
   ) {
+    const padrao: Resolver = () =>
+      Promise.resolve({
+        cfop: cfopResolvido(),
+        revisaoNecessaria: false,
+        origemResolucao: 'GLOBAL',
+      });
     const cfopService = {
       determinarTipoOperacaoEscriturada: () => 'ENTRADA',
       analisarSentidoOperacao: () => ({
         tipo: 'ENTRADA',
         indeterminado: false,
       }),
-      resolverCfopEquivalenteDetalhado: () =>
-        Promise.resolve({
-          cfop: cfopResolvido(),
-          revisaoNecessaria: false,
-          origemResolucao: 'GLOBAL',
-        }),
+      resolverCfopEquivalenteDetalhado: (params: { itemId?: string }) =>
+        opcoes.resolver ? opcoes.resolver(params, padrao) : padrao(params),
       carregarCompraReferenciada: () => Promise.resolve(null),
     };
     const closing = new FiscalClosingService(
@@ -152,6 +160,7 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
       cfopService as never,
       {} as never,
       closing,
+      opcoes.limiteDocumentosPrevia,
     );
   }
 
@@ -504,8 +513,9 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
     it('recorte acima do teto é recusado antes de ler qualquer XML, na prévia e na aplicação versionada', async () => {
       const docs = await Promise.all([criarDocumento(), criarDocumento()]);
       const download = jest.fn(xmlIndisponivel);
-      const servico = criarReprocessador(download);
-      servico.limiteDocumentosPrevia = 1;
+      const servico = criarReprocessador(download, undefined, {
+        limiteDocumentosPrevia: 1,
+      });
       await expect(servico.previa({ clienteId })).rejects.toThrow(
         'sem período (todas as datas)',
       );
@@ -588,26 +598,17 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
         .where(eq(schema.documentosFiscaisItens.documentoFiscalId, a.id));
       // Documento B: o CFOP muda de 5102 para 1102.
       const b = await criarDocumento();
-      const servico = criarReprocessador(xmlIndisponivel);
-      const cfop = (
-        servico as unknown as {
-          cfopService: {
-            resolverCfopEquivalenteDetalhado: (p: {
-              itemId?: string;
-            }) => unknown;
-          };
-        }
-      ).cfopService;
-      const original = cfop.resolverCfopEquivalenteDetalhado;
-      cfop.resolverCfopEquivalenteDetalhado = (params) =>
-        params.itemId === itemA.id
-          ? Promise.resolve({
-              cfop: '1102',
-              revisaoNecessaria: true,
-              origemResolucao: 'PENDENTE_CLASSIFICACAO',
-              motivosRevisao: ['DESTINACAO_AMBIGUA'],
-            })
-          : original(params);
+      const servico = criarReprocessador(xmlIndisponivel, undefined, {
+        resolver: (params, padrao) =>
+          params.itemId === itemA.id
+            ? Promise.resolve({
+                cfop: '1102',
+                revisaoNecessaria: true,
+                origemResolucao: 'PENDENTE_CLASSIFICACAO',
+                motivosRevisao: ['DESTINACAO_AMBIGUA'],
+              })
+            : padrao(params),
+      });
       const filtro = {
         clienteId,
         dataInicio: new Date('2026-10-05T00:00:00'),
@@ -682,13 +683,9 @@ suite('protocolo de locks com PostgreSQL isolado', () => {
         origemResolucao: 'PENDENTE_CLASSIFICACAO',
         motivosRevisao: ['DESTINACAO_AMBIGUA'],
       };
-      const servico = criarReprocessador(xmlIndisponivel);
-      (
-        servico as unknown as {
-          cfopService: { resolverCfopEquivalenteDetalhado: () => unknown };
-        }
-      ).cfopService.resolverCfopEquivalenteDetalhado = () =>
-        Promise.resolve(pendente);
+      const servico = criarReprocessador(xmlIndisponivel, undefined, {
+        resolver: () => Promise.resolve(pendente),
+      });
       const previa = await servico.previa({ clienteId, documentoId: doc.id });
       const [linha] = previa.documentos.itens as Array<{
         itens: Array<Record<string, unknown>>;

@@ -5,7 +5,6 @@ import {
   eventosAuditoria,
 } from '../../database/schema';
 import {
-  comPrazo,
   EscrituracaoFiscalService,
   XML_PARSE_BATCH_SIZE,
 } from './escrituracao-fiscal.service';
@@ -148,7 +147,10 @@ describe('EscrituracaoFiscalService', () => {
       tipoOperacaoEscriturada: 'ENTRADA',
       cfopRevisaoNecessaria: false,
     });
-    expect(storage.download).toHaveBeenCalledWith('documento.xml');
+    // Cada leitura leva um prazo que cancela o download, não só a espera.
+    expect(storage.download).toHaveBeenCalledWith('documento.xml', {
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it('falha temporária de XML não grava integridade nem decide a aptidão no cabeçalho', async () => {
@@ -266,7 +268,10 @@ describe('EscrituracaoFiscalService', () => {
       tipoOperacaoEscriturada: 'ENTRADA',
       cfopRevisaoNecessaria: false,
     });
-    expect(storage.download).toHaveBeenCalledWith('documento.xml');
+    expect(storage.download).toHaveBeenCalledWith(
+      'documento.xml',
+      expect.anything(),
+    );
   });
 
   it('tpNF presumido sem XML deixa o sentido indeterminado e os itens em revisão', async () => {
@@ -396,7 +401,10 @@ describe('EscrituracaoFiscalService', () => {
       tipoOperacaoEscriturada: 'ENTRADA',
       cfopRevisaoNecessaria: true,
     });
-    expect(storage.download).toHaveBeenCalledWith('documento.xml');
+    expect(storage.download).toHaveBeenCalledWith(
+      'documento.xml',
+      expect.anything(),
+    );
   });
 
   it('reprocessar nota com operação não realizada deixa o bloqueio para a reavaliação', async () => {
@@ -514,7 +522,10 @@ describe('EscrituracaoFiscalService', () => {
       tipoOperacaoEscriturada: 'ENTRADA',
       cfopRevisaoNecessaria: false,
     });
-    expect(storage.download).toHaveBeenCalledWith('documento.xml');
+    expect(storage.download).toHaveBeenCalledWith(
+      'documento.xml',
+      expect.anything(),
+    );
   });
 
   it('limita os downloads de XML e preserva a ordem de processamento', async () => {
@@ -955,19 +966,3 @@ function reprocessFixture(
     updates,
   };
 }
-
-describe('comPrazo (leitura de XML no reprocessamento)', () => {
-  afterEach(() => jest.useRealTimers());
-
-  it('leitura que não responde vira erro no prazo, e o lote segue como XML indisponível', async () => {
-    jest.useFakeTimers();
-    const nunca = new Promise<Buffer>(() => undefined);
-    const leitura = comPrazo(nunca, 10_000);
-    jest.advanceTimersByTime(10_000);
-    await expect(leitura).rejects.toThrow('Prazo de leitura do XML esgotado.');
-  });
-
-  it('leitura dentro do prazo devolve o conteúdo', async () => {
-    await expect(comPrazo(Promise.resolve('ok'), 10_000)).resolves.toBe('ok');
-  });
-});

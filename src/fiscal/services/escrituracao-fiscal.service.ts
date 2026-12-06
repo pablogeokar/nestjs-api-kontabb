@@ -15,8 +15,10 @@ import type {
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { and, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
@@ -90,19 +92,16 @@ export const XML_PARSE_BATCH_SIZE = 8;
  * divididos por período até existir execução assíncrona persistida.
  */
 export const LIMITE_DOCUMENTOS_PREVIA = 400;
-/** Prazo de cada leitura de XML no storage durante o reprocessamento. */
-const PRAZO_LEITURA_XML_MS = 10_000;
-
-export function comPrazo<T>(promessa: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const prazo = new Promise<never>((_, rejeitar) => {
-    timer = setTimeout(
-      () => rejeitar(new Error('Prazo de leitura do XML esgotado.')),
-      ms,
-    );
-  });
-  return Promise.race([promessa, prazo]).finally(() => clearTimeout(timer));
-}
+/**
+ * Prazo de cada leitura de XML no storage durante o reprocessamento. Esgotado,
+ * o download é cancelado (não fica ocupando conexão) e a leitura conta como
+ * XML indisponível.
+ */
+export const PRAZO_LEITURA_XML_MS = 10_000;
+/** Token opcional para trocar o teto da prévia (usado por testes). */
+export const LIMITE_DOCUMENTOS_PREVIA_TOKEN = Symbol(
+  'LIMITE_DOCUMENTOS_PREVIA',
+);
 
 function formatarDia(data: Date) {
   return data.toISOString().slice(0, 10).split('-').reverse().join('/');
@@ -136,10 +135,10 @@ export class EscrituracaoFiscalService {
     private readonly cfopService: CfopService,
     private readonly fiscalCteService: FiscalCteService,
     private readonly closing: FiscalClosingService,
+    @Optional()
+    @Inject(LIMITE_DOCUMENTOS_PREVIA_TOKEN)
+    private readonly limiteDocumentosPrevia: number = LIMITE_DOCUMENTOS_PREVIA,
   ) {}
-
-  /** Ajustável em testes; produção usa `LIMITE_DOCUMENTOS_PREVIA`. */
-  limiteDocumentosPrevia = LIMITE_DOCUMENTOS_PREVIA;
 
   async reprocessar(input: ExecucaoReprocessamento) {
     validarFiltro(input);
@@ -840,7 +839,9 @@ export class EscrituracaoFiscalService {
     // Um storage lento ou um bucket sem o objeto não pode prender a prévia
     // inteira: cada leitura tem prazo e, vencido, conta como indisponível.
     const leitura = await lerXmlArmazenado(documento, (key) =>
-      comPrazo(this.storage.download(key), PRAZO_LEITURA_XML_MS),
+      this.storage.download(key, {
+        signal: AbortSignal.timeout(PRAZO_LEITURA_XML_MS),
+      }),
     );
     // CT-e só aceita XML de CT-e; qualquer outro documento é conteúdo inválido.
     if (
