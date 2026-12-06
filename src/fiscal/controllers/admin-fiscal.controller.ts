@@ -79,6 +79,7 @@ import {
 } from '../dto/revisao-cfop.dto';
 import { RevisaoCfopLoteService } from '../services/revisao-cfop-lote.service';
 import { RevisaoCfopDecisoesService } from '../services/revisao-cfop-decisoes.service';
+import { RevisaoCfopReaplicacaoService } from '../services/revisao-cfop-reaplicacao.service';
 import { getRequestId, type RequestWithId } from '../../common/request-id';
 import { AnalisarListagemChavesDto } from '../dto/analisar-listagem-chaves.dto';
 import { ExecutarImportacaoChavesDto } from '../dto/executar-importacao-chaves.dto';
@@ -110,6 +111,7 @@ export class AdminFiscalController {
     private readonly revisaoCfop: RevisaoCfopService,
     private readonly revisaoCfopLote: RevisaoCfopLoteService,
     private readonly decisoesFuturas: RevisaoCfopDecisoesService,
+    private readonly reaplicacao: RevisaoCfopReaplicacaoService,
   ) {}
 
   // ─── Certificados ─────────────────────────────────────────────────────────
@@ -638,7 +640,9 @@ export class AdminFiscalController {
               })),
             },
     });
-    return { data };
+    // Regras para notas futuras que a confirmação gravaria (opção marcada).
+    const regras_futuras = await this.reaplicacao.planejarPrevia(data.id);
+    return { data: { ...data, regras_futuras } };
   }
   @Get('revisao-cfop/previa/:previaId')
   @ApiOperation({ summary: 'Página de uma prévia de lote de revisão de CFOP' })
@@ -670,6 +674,13 @@ export class AdminFiscalController {
       chaveIdempotencia: body.chaveIdempotencia,
       actorUserId: user.id,
     });
+    // Depois da revisão confirmada: a falha de uma regra não desfaz o lote.
+    const regras_futuras = body.reaplicarFuturos
+      ? await this.reaplicacao.reaplicarLote({
+          loteId: data.protocolo,
+          actorUserId: user.id,
+        })
+      : null;
     this.logger.info('fiscal_revisao_cfop_lote_aplicado', {
       userId: user.id,
       entityType: 'FISCAL_REVISAO_CFOP_LOTE',
@@ -677,7 +688,7 @@ export class AdminFiscalController {
       operation: 'revisao_cfop_lote',
       result: data.repetida ? 'replayed' : 'applied',
     });
-    return { data };
+    return { data: { ...data, regras_futuras } };
   }
   @Get('revisao-cfop/lotes/:loteId/contextos')
   @ApiOperation({
@@ -815,6 +826,15 @@ export class AdminFiscalController {
       motivo: body.motivo,
       actorUserId: user.id,
     });
+    const regras_futuras = body.reaplicarFuturos
+      ? await this.reaplicacao.reaplicarItem({
+          clienteId: body.clienteId,
+          itemId,
+          cfop: data.cfop,
+          dataInicio: body.dataInicio,
+          actorUserId: user.id,
+        })
+      : null;
     this.logger.info('fiscal_cfop_item_editado', {
       userId: user.id,
       entityType: 'DOCUMENTO_FISCAL_ITEM',
@@ -823,7 +843,7 @@ export class AdminFiscalController {
       cfopAnterior: data.cfop_anterior,
       cfopNovo: data.cfop,
     });
-    return { data };
+    return { data: { ...data, regras_futuras } };
   }
   @Get('cte')
   @ApiOperation({ summary: 'Listar CT-e e status de escrituração' })

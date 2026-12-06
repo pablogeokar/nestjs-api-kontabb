@@ -153,6 +153,14 @@ export class CorrigirCfopRevisaoDto extends RecorteRevisaoCfopDto {
   @IsString()
   @MaxLength(500)
   motivo?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Grava também regras para notas futuras dos mesmos produtos dos mesmos fornecedores (automáticas quando o contexto permite; substituem a regra ativa diferente).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  reaplicarFuturos?: boolean;
 }
 
 /** Produto da fila agrupada (fornecedor + código + NCM + CFOP do XML + sentido). */
@@ -255,6 +263,14 @@ export class AplicarLoteRevisaoCfopDto {
   })
   @Matches(/^[A-Za-z0-9-]{16,64}$/)
   chaveIdempotencia!: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Grava também regras para notas futuras dos mesmos produtos dos mesmos fornecedores (automáticas quando o contexto permite; substituem a regra ativa diferente).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  reaplicarFuturos?: boolean;
 }
 
 export class SimularDecisaoFuturaDto {
