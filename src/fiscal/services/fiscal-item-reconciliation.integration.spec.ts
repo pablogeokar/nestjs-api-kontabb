@@ -212,14 +212,18 @@ describe('Reconciliação de itens — integração de serviço (F01, R1.1–R1.
       ] as never[],
     });
 
-    expect(resultado).toEqual({ atualizados: 2, inseridos: 0, ausentes: 0 });
+    expect(resultado).toMatchObject({
+      atualizados: 2,
+      inseridos: 0,
+      ausentes: 0,
+    });
     expect(store.deleteChamado).toBe(false);
     // Ids preservados e nenhum item novo criado.
     expect(store.itens.map((i) => i.id).sort()).toEqual(['item-1', 'item-2']);
     expect(store.itens).toHaveLength(2);
   });
 
-  it('R1.1/R1.4: item removido do XML é marcado ausente e NUNCA deletado', async () => {
+  it('R1.1/R1.4: item removido do XML sai do conjunto corrente via arquivamento', async () => {
     const store = criarStore({
       documentoFiscalId: DOC,
       itens: [
@@ -229,19 +233,40 @@ describe('Reconciliação de itens — integração de serviço (F01, R1.1–R1.
     });
 
     // XML reimportado sem o item 2.
-    const resultado = await reconciliarItensDocumento(store.tx, {
-      documentoFiscalId: DOC,
-      clienteId: CLIENTE,
-      itens: [
-        { numeroItem: 1, codigoProduto: 'PROD-A', cfop: '5102' },
-      ] as never[],
-    });
+    // O arquivamento real é coberto no teste com PostgreSQL; aqui o stub só
+    // retira a linha do store, como o arquivador faz na tabela corrente.
+    const arquivador = jest.fn(
+      (_tx: unknown, p: { itens: Array<{ id: string }> }) => {
+        store.itens = store.itens.filter(
+          (i) => !p.itens.some((a) => a.id === i.id),
+        );
+        return Promise.resolve({
+          arquivados: p.itens.length,
+          bloqueadosCiap: [],
+        });
+      },
+    );
+    const resultado = await reconciliarItensDocumento(
+      store.tx,
+      {
+        documentoFiscalId: DOC,
+        clienteId: CLIENTE,
+        itens: [
+          { numeroItem: 1, codigoProduto: 'PROD-A', cfop: '5102' },
+        ] as never[],
+      },
+      arquivador as never,
+    );
 
-    expect(resultado).toEqual({ atualizados: 1, inseridos: 0, ausentes: 1 });
+    expect(resultado).toMatchObject({
+      atualizados: 1,
+      inseridos: 0,
+      ausentes: 1,
+      arquivados: 1,
+    });
     expect(store.deleteChamado).toBe(false);
-    // O item ausente permanece fisicamente no store (não foi apagado).
-    expect(store.itens.find((i) => i.id === 'item-2')).toBeDefined();
-    expect(store.itens).toHaveLength(2);
+    // Item ausente sai do conjunto corrente (total do documento).
+    expect(store.itens.map((i) => i.id)).toEqual(['item-1']);
   });
 
   it('R1.1: item novo no XML é inserido preservando os existentes', async () => {
@@ -261,7 +286,11 @@ describe('Reconciliação de itens — integração de serviço (F01, R1.1–R1.
       ] as never[],
     });
 
-    expect(resultado).toEqual({ atualizados: 1, inseridos: 1, ausentes: 0 });
+    expect(resultado).toMatchObject({
+      atualizados: 1,
+      inseridos: 1,
+      ausentes: 0,
+    });
     expect(store.deleteChamado).toBe(false);
     expect(store.itens).toHaveLength(2);
     const novo = store.itens.find((i) => i.codigoProduto === 'PROD-B');

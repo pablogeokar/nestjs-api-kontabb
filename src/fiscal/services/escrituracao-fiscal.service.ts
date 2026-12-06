@@ -2,11 +2,22 @@ import {
   camposClassificacao,
   type PerfilClassificacaoCache,
 } from './classificacao-destinacao.service';
+import {
+  integridadeParaLeituraFalha,
+  lerXmlArmazenado,
+  type LeituraXmlArmazenado,
+} from './leitura-xml-armazenado';
+import {
+  aptidaoParaUpdate,
+  decidirAptidaoDocumento,
+} from './politica-aptidao-documento';
 import type { DestinacaoMercadoria } from './fiscal-rule-engine.service';
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { and, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
@@ -14,23 +25,34 @@ import {
   clientes,
   documentosFiscais,
   documentosFiscaisItens,
+  regrasFiscais,
 } from '../../database/schema';
 import { StorageService } from '../../storage/storage.service';
-import {
-  parseManualFiscalXml,
-  type ParsedDocumentoFiscal,
-} from './dfe-document.parser';
+import { type ParsedDocumentoFiscal } from './dfe-document.parser';
 import {
   CfopService,
   type CfopResolvido,
   type TipoOperacaoEscriturada,
 } from './cfop.service';
-import { FiscalCteService } from './fiscal-cte.service';
-import type { RegimeTributario } from '../../clientes/clientes.types';
+import { marcarSentidoIndeterminado } from './cfop.service';
 import {
-  buildDocumentoFiscalSpedMetadata,
-  documentoNfePrecisaRevisao,
-} from './documento-fiscal-sped-metadata';
+  documentoTemPendencia,
+  type FiltroReprocessamento,
+  resumirPlano,
+  validarFiltro,
+  versaoDoPlano,
+} from './reprocessamento-previa';
+import { FiscalCteService } from './fiscal-cte.service';
+import { efeitoRegraDoItem } from './efeito-regra-item';
+import { camposContratoItem, unirMotivos } from './motivos-item-fiscal';
+import { FiscalClosingService } from './fiscal-closing.service';
+import {
+  adquirirLockDocumento,
+  ordenarDocumentosParaLock,
+  resolverEscopoFechamentoDocumento,
+} from './fiscal-lock-protocol';
+import type { RegimeTributario } from '../../clientes/clientes.types';
+import { buildDocumentoFiscalSpedMetadata } from './documento-fiscal-sped-metadata';
 
 interface DocumentoReprocessado {
   id: string;
@@ -41,11 +63,59 @@ interface DocumentoReprocessado {
   documentosReferenciados: typeof documentosFiscais.$inferSelect.documentosReferenciados;
   modelo: string;
   situacao: string;
+  manifestacaoStatus: string;
+  integridadeStatus: string;
+  numeroDocumento: string;
+  escrituracaoStatus: string;
   tpNfXml: string | null;
   xmlKey: string;
+  dataEmissaoFiscal: string | null;
+  dataEmissao: Date;
+  /** `atualizado_em` lido no plano; deve permanecer igual sob lock. */
+  revisao: string;
 }
 
-const XML_PARSE_BATCH_SIZE = 4;
+// Downloads simultâneos de XML. Sobe de 4 para 8 para caber no prazo de 30 s do
+// proxy do frontend; valor ainda não medido contra o R2 em lote real.
+export const XML_PARSE_BATCH_SIZE = 8;
+/**
+ * Máximo de documentos por prévia e por aplicação versionada. O reprocessamento
+ * lê todos os XMLs do recorte antes de calcular, e uma chamada HTTP acima do
+ * prazo do proxy (30 s) cai com `socket hang up`. Recortes maiores devem ser
+ * divididos por período até existir execução assíncrona persistida.
+ */
+export const LIMITE_DOCUMENTOS_PREVIA = 400;
+/** Prazo de cada leitura de XML no storage durante o reprocessamento. */
+const PRAZO_LEITURA_XML_MS = 10_000;
+
+export function comPrazo<T>(promessa: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const prazo = new Promise<never>((_, rejeitar) => {
+    timer = setTimeout(
+      () => rejeitar(new Error('Prazo de leitura do XML esgotado.')),
+      ms,
+    );
+  });
+  return Promise.race([promessa, prazo]).finally(() => clearTimeout(timer));
+}
+
+function formatarDia(data: Date) {
+  return data.toISOString().slice(0, 10).split('-').reverse().join('/');
+}
+
+/** Descreve o período recebido, para que o usuário confira o que foi filtrado. */
+function descreverRecorte(filtro: FiltroReprocessamento) {
+  if (filtro.documentoId) return 'do documento selecionado';
+  if (filtro.dataInicio && filtro.dataFim)
+    return `de ${formatarDia(filtro.dataInicio)} a ${formatarDia(filtro.dataFim)}`;
+  if (filtro.dataInicio) return `a partir de ${formatarDia(filtro.dataInicio)}`;
+  if (filtro.dataFim) return `até ${formatarDia(filtro.dataFim)}`;
+  return 'sem período (todas as datas)';
+}
+type PlanoComDados = Extract<
+  Awaited<ReturnType<EscrituracaoFiscalService['montarPlano']>>,
+  { vazio: false }
+>;
 
 @Injectable()
 export class EscrituracaoFiscalService {
@@ -54,14 +124,60 @@ export class EscrituracaoFiscalService {
     private readonly storage: StorageService,
     private readonly cfopService: CfopService,
     private readonly fiscalCteService: FiscalCteService,
+    private readonly closing: FiscalClosingService,
   ) {}
 
-  async reprocessar(input: {
-    clienteId: string;
-    documentoId?: string;
-    dataInicio?: Date;
-    dataFim?: Date;
-  }) {
+  /** Ajustável em testes; produção usa `LIMITE_DOCUMENTOS_PREVIA`. */
+  limiteDocumentosPrevia = LIMITE_DOCUMENTOS_PREVIA;
+
+  async reprocessar(
+    input: FiltroReprocessamento & {
+      /** Versão devolvida pela prévia; quando informada, é verificada. */
+      versaoPrevia?: string;
+    },
+  ) {
+    validarFiltro(input);
+    // O fluxo versionado (prévia + confirmação) tem teto; o legado sem prévia
+    // segue como antes.
+    const plano = await this.montarPlano(
+      input,
+      input.versaoPrevia ? this.limiteDocumentosPrevia : undefined,
+    );
+    if (input.versaoPrevia && input.versaoPrevia !== plano.versao)
+      throw new ConflictException(
+        'Os dados mudaram desde a prévia. Gere uma nova prévia antes de aplicar.',
+      );
+    if (plano.vazio) return plano.resultado;
+    return this.aplicarPlano(input.clienteId, plano);
+  }
+
+  /** Prévia somente leitura: o que o reprocessamento mudaria, sem gravar. */
+  async previa(
+    input: FiltroReprocessamento & {
+      pagina?: number;
+      tamanhoPagina?: number;
+      somenteFiscais?: boolean;
+    },
+  ) {
+    validarFiltro(input);
+    const plano = await this.montarPlano(input, this.limiteDocumentosPrevia);
+    return resumirPlano(
+      input,
+      plano,
+      new Map(
+        plano.vazio
+          ? []
+          : plano.documentos.map((d) => [d.id, d.integridadeStatus]),
+      ),
+    );
+  }
+
+  /**
+   * Monta o plano de reprocessamento sem gravar nada: lê documentos, itens e
+   * XMLs, resolve cada item e calcula a aptidão resultante. É a única fonte do
+   * que a prévia mostra e do que a aplicação grava.
+   */
+  async montarPlano(input: FiltroReprocessamento, limiteDocumentos?: number) {
     const clienteRows = await this.database.db
       .select({
         id: clientes.id,
@@ -97,22 +213,37 @@ export class EscrituracaoFiscalService {
         documentosReferenciados: documentosFiscais.documentosReferenciados,
         modelo: documentosFiscais.modelo,
         situacao: documentosFiscais.situacao,
+        manifestacaoStatus: documentosFiscais.manifestacaoStatus,
+        integridadeStatus: documentosFiscais.integridadeStatus,
+        numeroDocumento: documentosFiscais.numeroDocumento,
+        escrituracaoStatus: documentosFiscais.escrituracaoStatus,
         tpNfXml: documentosFiscais.tpNfXml,
         xmlKey: documentosFiscais.xmlKey,
+        dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
+        dataEmissao: documentosFiscais.dataEmissao,
+        revisao: sql<string>`${documentosFiscais.atualizadoEm}::text`,
       })
       .from(documentosFiscais)
       .where(and(...conditions));
+    if (limiteDocumentos !== undefined && documentos.length > limiteDocumentos)
+      throw new UnprocessableEntityException(
+        `O recorte ${descreverRecorte(input)} tem ${documentos.length} documentos e o máximo por prévia é ${limiteDocumentos}. Escolha um período menor, por exemplo um mês.`,
+      );
 
     if (documentos.length === 0) {
       return {
-        documentosProcessados: 0,
-        itensAtualizados: 0,
-        itensParaRevisao: 0,
-        documentosComTpNfInferido: 0,
-        documentosComFalhaIntegridade: 0,
-        ctesAtualizados: 0,
-        ctesComFalha: 0,
-        sucesso: true as const,
+        vazio: true as const,
+        versao: versaoDoPlano(input, []),
+        resultado: {
+          documentosProcessados: 0,
+          itensAtualizados: 0,
+          itensParaRevisao: 0,
+          documentosComTpNfInferido: 0,
+          documentosComFalhaIntegridade: 0,
+          ctesAtualizados: 0,
+          ctesComFalha: 0,
+          sucesso: true as const,
+        },
       };
     }
 
@@ -128,6 +259,11 @@ export class EscrituracaoFiscalService {
         descricao: documentosFiscaisItens.descricao,
         destinacaoMercadoria: documentosFiscaisItens.destinacaoMercadoria,
         cfopManual: documentosFiscaisItens.cfopManual,
+        regraAplicadaId: documentosFiscaisItens.regraAplicadaId,
+        cfopRevisaoNecessaria: documentosFiscaisItens.cfopRevisaoNecessaria,
+        cfopMotivosRevisao: documentosFiscaisItens.cfopMotivosRevisao,
+        cfopSugerido: documentosFiscaisItens.cfopSugerido,
+        tipoOperacaoEscriturada: documentosFiscaisItens.tipoOperacaoEscriturada,
         revisao: sql<string>`${documentosFiscaisItens.atualizadoEm}::text`,
         cstIcms: documentosFiscaisItens.cstIcms,
         csosnIcms: documentosFiscaisItens.csosnIcms,
@@ -147,6 +283,28 @@ export class EscrituracaoFiscalService {
       current.push(item);
       itensPorDocumento.set(item.documentoFiscalId, current);
     }
+    // Regras que decidiram itens em execuções anteriores e hoje estão inativas
+    // ou removidas: o item não pode mudar de decisão sem que isso fique visível.
+    const idsDeRegra = [
+      ...new Set(
+        itens.flatMap((i) => (i.regraAplicadaId ? [i.regraAplicadaId] : [])),
+      ),
+    ];
+    const regrasAtivas = new Set<string>(
+      idsDeRegra.length
+        ? (
+            await this.database.db
+              .select({ id: regrasFiscais.id })
+              .from(regrasFiscais)
+              .where(
+                and(
+                  inArray(regrasFiscais.id, idsDeRegra),
+                  eq(regrasFiscais.ativo, true),
+                ),
+              )
+          ).map((r) => r.id)
+        : [],
+    );
     const perfilCache: PerfilClassificacaoCache = new Map();
     const resolucaoCache = new Map<string, CfopResolvido>();
     const itensRecalculados = new Map<string, CfopResolvido>();
@@ -166,6 +324,7 @@ export class EscrituracaoFiscalService {
         cstCofins: string | null;
       }>;
       parsed: ParsedDocumentoFiscal | null;
+      leitura: LeituraXmlArmazenado;
     }> = [];
     const ctesPreparadas: Array<{
       documento: DocumentoReprocessado;
@@ -176,30 +335,26 @@ export class EscrituracaoFiscalService {
 
     // O parse não modifica o banco. Lotes pequenos limitam downloads simultâneos
     // do R2; Promise.all preserva a posição original de cada documento.
-    const parsedDocumentos: Array<ParsedDocumentoFiscal | null> = [];
+    const leituras: LeituraXmlArmazenado[] = [];
     for (
       let inicio = 0;
       inicio < documentos.length;
       inicio += XML_PARSE_BATCH_SIZE
     ) {
       const lote = documentos.slice(inicio, inicio + XML_PARSE_BATCH_SIZE);
-      parsedDocumentos.push(
-        ...(await Promise.all(
-          lote.map((documento) =>
-            documento.modelo === '57'
-              ? this.parseStoredCte(documento)
-              : this.parseStoredDocument(documento),
-          ),
-        )),
+      leituras.push(
+        ...(await Promise.all(lote.map((documento) => this.lerXml(documento)))),
       );
     }
 
     const lotes = documentos.map((documento, indice) => {
-      const parsed = parsedDocumentos[indice] ?? null;
+      const leitura = leituras[indice];
+      // Só um XML íntegro e da mesma identidade alimenta a classificação.
+      const parsed = leitura.estado === 'LIDO' ? leitura.parsed : null;
       const tpNfXml = isTpNf(documento.tpNfXml)
         ? documento.tpNfXml
         : (parsed?.tpNfXml ?? '1');
-      return { documento, parsed, tpNfXml };
+      return { documento, parsed, tpNfXml, leitura };
     });
     // As compras com tpNF=1 precisam ter a classificação calculada antes das
     // devoluções com tpNF=0 que as referenciam, dentro da mesma execução.
@@ -207,7 +362,7 @@ export class EscrituracaoFiscalService {
       ...lotes.filter(({ tpNfXml }) => tpNfXml === '1'),
       ...lotes.filter(({ tpNfXml }) => tpNfXml === '0'),
     ];
-    for (const { documento, parsed, tpNfXml } of ordem) {
+    for (const { documento, parsed, tpNfXml, leitura } of ordem) {
       if (documento.modelo === '57') {
         if (!parsed?.cteEscrituracao) {
           ctesComFalha += 1;
@@ -230,14 +385,18 @@ export class EscrituracaoFiscalService {
         });
         continue;
       }
-      const tipoOperacao = this.cfopService.determinarTipoOperacaoEscriturada(
+      // `tpNfXml` presumido (documento antigo sem dado recuperável) não é fato:
+      // o sentido fica indeterminado em vez de assumir saída/entrada.
+      const tpNfPresumido = !isTpNf(documento.tpNfXml) && !parsed;
+      const sentido = this.cfopService.analisarSentidoOperacao(
         cliente.cnpj,
         documento.emitenteCnpjCpf,
-        tpNfXml,
+        tpNfPresumido ? null : tpNfXml,
         documento.modelo === '55'
           ? (parsed?.destinatarioCnpjCpf ?? documento.destinatarioCnpjCpf)
           : undefined,
       );
+      const tipoOperacao = sentido.tipo;
       const compras =
         tipoOperacao === 'SAIDA' && tpNfXml === '0'
           ? await this.cfopService.carregarCompraReferenciada({
@@ -291,18 +450,35 @@ export class EscrituracaoFiscalService {
               origemResolucao: 'MANUAL',
               motivoResolucao:
                 'O CFOP manual precisa ser revisto porque a operação é uma saída para a empresa.',
+              motivosRevisao: ['DECISAO_MANUAL_INCOMPATIVEL'],
             };
           } else {
-            const manual = await this.cfopService.resolverCfopManual({
-              cfop: item.cfop,
-              tipoOperacaoEscriturada: tipoOperacao,
-            });
-            resolvido = {
-              cfop: manual.catalogo.codigo,
-              revisaoNecessaria: false,
-              origemResolucao: 'MANUAL',
-              motivoResolucao: 'CFOP manual preservado no reprocessamento.',
-            };
+            try {
+              const manual = await this.cfopService.resolverCfopManual({
+                cfop: item.cfop,
+                tipoOperacaoEscriturada: tipoOperacao,
+              });
+              resolvido = {
+                cfop: manual.catalogo.codigo,
+                revisaoNecessaria: false,
+                origemResolucao: 'MANUAL',
+                motivoResolucao: 'CFOP manual preservado no reprocessamento.',
+              };
+            } catch (erro) {
+              // Código inativo ou de outro sentido: a decisão humana é mantida
+              // como está, o item vai para revisão e o resto do lote segue.
+              if (!(erro instanceof BadRequestException)) throw erro;
+              const inativo = erro.message.includes('inativo');
+              resolvido = {
+                cfop: item.cfop,
+                revisaoNecessaria: true,
+                origemResolucao: 'MANUAL',
+                motivoResolucao: `A decisão manual já não serve ao contexto: ${erro.message}`,
+                motivosRevisao: [
+                  inativo ? 'REGRA_INATIVA' : 'DECISAO_MANUAL_INCOMPATIVEL',
+                ],
+              };
+            }
           }
         }
         if (!resolvido) {
@@ -332,7 +508,14 @@ export class EscrituracaoFiscalService {
           id: item.id,
           revisao: item.revisao,
           cfopXml,
-          resolvido,
+          resolvido: this.aplicarMarcasDeContexto(resolvido, {
+            sentido,
+            manual: item.cfopManual,
+            regraAnteriorInativa:
+              Boolean(item.regraAplicadaId) &&
+              !regrasAtivas.has(item.regraAplicadaId!) &&
+              resolvido.regraAplicadaId !== item.regraAplicadaId,
+          }),
           cstIcms: parsedItem?.cstIcms ?? item.cstIcms,
           csosnIcms: parsedItem?.csosnIcms ?? item.csosnIcms,
           cstPis: parsedItem?.cstPis ?? item.cstPis,
@@ -346,21 +529,84 @@ export class EscrituracaoFiscalService {
         tpNfInferido: !isTpNf(documento.tpNfXml) && !parsed,
         itens: itensPreparados,
         parsed,
+        leitura,
       });
     }
 
+    const cfopOriginalPorItem = new Map(itens.map((i) => [i.id, i.cfop]));
+    return {
+      vazio: false as const,
+      versao: versaoDoPlano(input, [
+        ...documentosPreparados.map((preparado) => [
+          'nfe',
+          preparado.documento.id,
+          preparado.documento.revisao,
+          preparado.leitura.estado,
+          preparado.tipoOperacao,
+          preparado.tpNfXml,
+          preparado.itens.map((item) => [
+            item.id,
+            item.revisao,
+            item.resolvido.cfop,
+            item.resolvido.revisaoNecessaria,
+            item.resolvido.origemResolucao,
+            item.resolvido.motivosRevisao ?? [],
+            item.resolvido.cfopSugerido ?? null,
+            item.resolvido.regraAplicadaId ?? null,
+            item.resolvido.cstIcmsEscriturado ?? null,
+            item.resolvido.csosnEscriturado ?? null,
+          ]),
+        ]),
+        ...ctesPreparadas.map(({ documento, preparada }) => [
+          'cte',
+          documento.id,
+          documento.revisao,
+          JSON.stringify(preparada),
+        ]),
+        ['cte-falhas', ctesComFalha],
+      ]),
+      documentos,
+      itens,
+      documentosPreparados,
+      ctesPreparadas,
+      ctesComFalha,
+      cfopOriginalPorItem,
+    };
+  }
+
+  /** Grava um plano já montado, sob os locks do protocolo e com revalidação. */
+  private async aplicarPlano(clienteId: string, plano: PlanoComDados) {
+    const {
+      itens,
+      documentosPreparados,
+      ctesPreparadas,
+      ctesComFalha,
+      cfopOriginalPorItem,
+    } = plano;
     let itensParaRevisao = 0;
     await this.database.db.transaction(async (tx) => {
+      await this.travarEExigirPlanoVigente(tx, clienteId, {
+        documentos: [
+          ...documentosPreparados.map((preparado) => ({
+            documento: preparado.documento,
+            // Só sinaliza revisão pós-fechamento onde a escrituração muda.
+            altera: preparado.itens.some(
+              (item) =>
+                item.resolvido.cfop !== cfopOriginalPorItem.get(item.id) ||
+                item.resolvido.revisaoNecessaria,
+            ),
+          })),
+          ...ctesPreparadas.map(({ documento }) => ({
+            documento,
+            altera: true,
+          })),
+        ],
+      });
       for (const preparado of documentosPreparados) {
-        const pendingReview =
-          !preparado.parsed ||
-          preparado.itens.some((item) => item.resolvido.revisaoNecessaria) ||
-          documentoNfePrecisaRevisao(
-            preparado.parsed,
-            preparado.itens.map((item) => ({
-              cfopRevisaoNecessaria: item.resolvido.revisaoNecessaria,
-            })),
-          );
+        const pendingReview = documentoTemPendencia(
+          preparado,
+          preparado.documento.integridadeStatus,
+        );
         for (const item of preparado.itens) {
           if (item.resolvido.revisaoNecessaria) itensParaRevisao += 1;
           const alterados = await tx
@@ -372,7 +618,9 @@ export class EscrituracaoFiscalService {
                 ? {}
                 : camposClassificacao(item.resolvido.classificacao)),
               cfopOrigemResolucao: item.resolvido.origemResolucao,
+              ...efeitoRegraDoItem(item.resolvido),
               cfopMotivoResolucao: item.resolvido.motivoResolucao ?? null,
+              ...camposContratoItem(item.resolvido),
               cstIcms: item.resolvido.cstIcmsEscriturado
                 ? item.resolvido.cstIcmsEscriturado
                 : item.resolvido.csosnEscriturado
@@ -406,19 +654,23 @@ export class EscrituracaoFiscalService {
           .set({
             tpNfXml: preparado.tpNfXml,
             tipoOperacaoEscriturada: preparado.tipoOperacao,
-            escriturado: preparado.documento.situacao === 'AUTORIZADA',
-            escrituracaoStatus:
-              preparado.documento.situacao !== 'AUTORIZADA'
-                ? 'NAO_ESCRITURAVEL'
-                : pendingReview
-                  ? 'PENDENTE_REVISAO'
-                  : 'ESCRITURADO',
+            ...aptidaoParaUpdate(
+              decidirAptidaoDocumento({
+                situacao: preparado.documento.situacao,
+                manifestacaoStatus: preparado.documento.manifestacaoStatus,
+                itensPendentes: pendingReview ? 1 : 0,
+              }),
+            ),
             ...(preparado.parsed
               ? buildDocumentoFiscalSpedMetadata(preparado.parsed)
-              : {
-                  integridadeConferida: false,
-                  integridadeStatus: 'NAO_CONFERIDA' as const,
-                }),
+              : preparado.leitura.estado === 'LIDO'
+                ? {}
+                : {
+                    ...(integridadeParaLeituraFalha(preparado.leitura) ?? {}),
+                    // A tentativa fica registrada à parte da integridade.
+                    xmlLeituraStatus: preparado.leitura.estado,
+                    xmlLeituraEm: new Date(),
+                  }),
             atualizadoEm: sql`clock_timestamp()`,
           })
           .where(eq(documentosFiscais.id, preparado.documento.id));
@@ -434,13 +686,16 @@ export class EscrituracaoFiscalService {
           .where(eq(documentosFiscais.id, cte.documento.id));
         await this.fiscalCteService.persistirEscrituracao(tx, {
           documentoFiscalId: cte.documento.id,
-          clienteId: input.clienteId,
+          clienteId: clienteId,
           chaveAcesso: cte.documento.chaveAcesso,
           preparada: cte.preparada,
         });
       }
     });
 
+    const contarLeituras = (estado: LeituraXmlArmazenado['estado']) =>
+      documentosPreparados.filter((item) => item.leitura.estado === estado)
+        .length;
     return {
       documentosProcessados:
         documentosPreparados.length + ctesPreparadas.length,
@@ -452,36 +707,139 @@ export class EscrituracaoFiscalService {
       documentosComFalhaIntegridade: documentosPreparados.filter(
         (item) => !item.parsed,
       ).length,
+      documentosComXmlIndisponivel: contarLeituras('XML_INDISPONIVEL'),
+      documentosComXmlMalformado: contarLeituras('XML_MALFORMADO'),
+      documentosComIdentidadeDivergente: contarLeituras(
+        'IDENTIDADE_DIVERGENTE',
+      ),
+      documentosComIntegridadeDivergente: documentosPreparados.filter(
+        (item) => item.parsed?.integridade.status === 'DIVERGENTE',
+      ).length,
       ctesAtualizados: ctesPreparadas.length,
       ctesComFalha,
       sucesso: true as const,
     };
   }
 
-  private async parseStoredDocument(documento: DocumentoReprocessado) {
-    try {
-      const xml = await this.storage.download(documento.xmlKey);
-      const parsed = parseManualFiscalXml(xml.toString('utf8'));
-      return parsed.status === 'DOCUMENTO' ? parsed.documento : null;
-    } catch {
-      return null;
+  /**
+   * Protocolo de locks (fiscal-lock-protocol.ts): todos os documentos do lote,
+   * em ordem de chave, e depois os escopos de fechamento, em ordem de chave.
+   * Com os locks, relê a revisão de cada documento: se outro canal (DF-e,
+   * manifestação, edição, importação) alterou o documento depois do plano, o
+   * lote inteiro é recusado sem gravar nada, em vez de combinar versões.
+   */
+  private async travarEExigirPlanoVigente(
+    tx: Parameters<Parameters<DatabaseService['db']['transaction']>[0]>[0],
+    clienteId: string,
+    plano: {
+      documentos: Array<{ documento: DocumentoReprocessado; altera: boolean }>;
+    },
+  ) {
+    const ordenados = ordenarDocumentosParaLock(
+      plano.documentos.map(({ documento }) => ({
+        clienteId,
+        chaveAcesso: documento.chaveAcesso,
+      })),
+    );
+    for (const { chaveAcesso } of ordenados)
+      await adquirirLockDocumento(tx, clienteId, chaveAcesso);
+    const escopos = new Map<
+      string,
+      {
+        escopo: NonNullable<
+          ReturnType<typeof resolverEscopoFechamentoDocumento>
+        >;
+        altera: boolean;
+      }
+    >();
+    for (const { documento, altera } of plano.documentos) {
+      if (documento.modelo === 'NFSE') continue;
+      const escopo = resolverEscopoFechamentoDocumento({
+        clienteId,
+        dataEmissaoFiscal: documento.dataEmissaoFiscal,
+        dataEmissao: documento.dataEmissao,
+      });
+      if (!escopo) continue;
+      const chave = FiscalClosingService.chaveLockEscopo(escopo);
+      const atual = escopos.get(chave);
+      escopos.set(chave, { escopo, altera: altera || Boolean(atual?.altera) });
     }
+    for (const chave of [...escopos.keys()].sort()) {
+      const { escopo, altera } = escopos.get(chave)!;
+      await this.closing.withEscopoLock(tx, escopo, async () => {
+        if (altera)
+          await this.closing.sinalizarRevisaoPosFechamento(tx, escopo);
+      });
+    }
+    if (plano.documentos.length === 0) return;
+    const vigentes = await tx
+      .select({
+        id: documentosFiscais.id,
+        revisao: sql<string>`${documentosFiscais.atualizadoEm}::text`,
+      })
+      .from(documentosFiscais)
+      .where(
+        inArray(
+          documentosFiscais.id,
+          plano.documentos.map(({ documento }) => documento.id),
+        ),
+      );
+    const revisaoVigente = new Map(
+      vigentes.map((row) => [row.id, row.revisao]),
+    );
+    const alterados = plano.documentos.filter(
+      ({ documento }) => revisaoVigente.get(documento.id) !== documento.revisao,
+    ).length;
+    if (alterados > 0)
+      throw new ConflictException(
+        `${alterados} documento(s) foram alterados durante o reprocessamento. Nada foi gravado; execute novamente.`,
+      );
   }
-
-  private async parseStoredCte(documento: DocumentoReprocessado) {
-    try {
-      const xml = await this.storage.download(documento.xmlKey);
-      const parsed = parseManualFiscalXml(xml.toString('utf8'));
-      return parsed.status === 'DOCUMENTO' &&
-        parsed.documento.tipoDocumento === 'CTE'
-        ? parsed.documento
-        : null;
-    } catch {
-      return null;
-    }
+  /**
+   * Marcas que dependem do contexto do documento e não entram no cache de
+   * resolução: sentido indeterminado e regra anterior que deixou de valer.
+   * Decisões manuais seguem a própria política e não são rebaixadas aqui.
+   */
+  private aplicarMarcasDeContexto(
+    resolvido: CfopResolvido,
+    contexto: {
+      sentido: ReturnType<CfopService['analisarSentidoOperacao']>;
+      manual: boolean;
+      regraAnteriorInativa: boolean;
+    },
+  ): CfopResolvido {
+    if (contexto.manual) return resolvido;
+    let atual = resolvido;
+    if (contexto.regraAnteriorInativa)
+      atual = {
+        ...atual,
+        revisaoNecessaria: true,
+        motivoResolucao:
+          `A regra que decidiu este item foi inativada ou removida. ${atual.motivoResolucao ?? ''}`.trim(),
+        motivosRevisao: unirMotivos(atual.motivosRevisao, ['REGRA_INATIVA']),
+      };
+    if (contexto.sentido.indeterminado)
+      atual = marcarSentidoIndeterminado(atual, contexto.sentido.motivo);
+    return atual;
+  }
+  private async lerXml(
+    documento: DocumentoReprocessado,
+  ): Promise<LeituraXmlArmazenado> {
+    // Um storage lento ou um bucket sem o objeto não pode prender a prévia
+    // inteira: cada leitura tem prazo e, vencido, conta como indisponível.
+    const leitura = await lerXmlArmazenado(documento, (key) =>
+      comPrazo(this.storage.download(key), PRAZO_LEITURA_XML_MS),
+    );
+    // CT-e só aceita XML de CT-e; qualquer outro documento é conteúdo inválido.
+    if (
+      leitura.estado === 'LIDO' &&
+      documento.modelo === '57' &&
+      leitura.parsed.tipoDocumento !== 'CTE'
+    )
+      return { estado: 'XML_MALFORMADO' };
+    return leitura;
   }
 }
-
 function readUf(value: Record<string, unknown> | null) {
   const uf = value?.uf;
   return typeof uf === 'string' && uf.trim() ? uf.trim().toUpperCase() : null;

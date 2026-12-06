@@ -85,6 +85,41 @@
       "when": 1796352919087,
       "tag": "0011_flashy_kabuki",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796497918746,
+      "tag": "0012_itens_historico",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796500107483,
+      "tag": "0013_itens_efeito_regra",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796503116158,
+      "tag": "0014_itens_contrato_motivos",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796505400643,
+      "tag": "0015_documentos_xml_leitura",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796509005129,
+      "tag": "0016_itens_cfop_sentido_definitivo",
+      "breakpoints": true
     }
   ]
 }

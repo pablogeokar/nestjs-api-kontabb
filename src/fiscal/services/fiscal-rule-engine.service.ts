@@ -4,6 +4,7 @@ import { DatabaseService } from '../../database/database.service';
 import { cfopEquivalencias, cfops, regrasFiscais } from '../../database/schema';
 import type { AbrangenciaCfop, TipoOperacaoEscriturada } from './cfop.service';
 import { cfopVedaCreditoIcms } from './decisao-credito';
+import type { MotivoItemFiscal } from './motivos-item-fiscal';
 import {
   convertDirection,
   ehVendaStComRetencaoAnterior,
@@ -73,6 +74,8 @@ export interface RuleEvaluationResult {
   motivoResolucao: string;
   regraAplicadaId?: string;
   cfopSugerido?: string;
+  /** Causa estruturada de a decisão não ser definitiva. */
+  motivosRevisao?: MotivoItemFiscal[];
 }
 
 type CfopRow = typeof cfops.$inferSelect;
@@ -140,12 +143,26 @@ export class FiscalRuleEngineService {
           pendente(
             cfopXml,
             'Destinação manual incompatível com a operação ou catálogo.',
+            'DECISAO_MANUAL_INCOMPATIVEL',
           )),
         classificacao,
       };
     }
 
-    const regra = await this.findMatchingRule(input, cfopXml);
+    // Hierarquia aprovada em 05/12/2026: o cadastro da própria empresa vence
+    // o geral. Regra da empresa, depois equivalência da empresa, depois regra
+    // global. Ver docs/fiscal-motor-de-regras-cfop.md.
+    const candidatas = await this.carregarRegras(input);
+    let escolha = this.escolherRegra(candidatas, input, cfopXml, 'CLIENTE');
+    if (!escolha.regra) {
+      const equivalenciaEmpresa = await this.resolverEquivalenciaDaEmpresa(
+        input,
+        cfopXml,
+      );
+      if (equivalenciaEmpresa) return equivalenciaEmpresa;
+      escolha = this.escolherRegra(candidatas, input, cfopXml, 'GLOBAL');
+    }
+    const { regra, conflito, desempate } = escolha;
     if (regra) {
       const destino = await this.getCfop(regra.cfopDestino);
       if (
@@ -157,9 +174,23 @@ export class FiscalRuleEngineService {
         return pendente(
           cfopXml,
           'Regra fiscal aponta para CFOP inexistente, inativo ou incompatível.',
+          'REGRA_INATIVA',
         );
       }
-      return this.buildFromRule(regra, destino);
+      const resultado = this.buildFromRule(regra, destino);
+      if (conflito)
+        return {
+          ...resultado,
+          pendenteClassificacao: true,
+          motivoResolucao: `${resultado.motivoResolucao} Há outra regra de mesma prioridade e mesma especificidade com resultado diferente; revise as regras.`,
+          motivosRevisao: ['REGRA_CONFLITANTE'],
+        };
+      return desempate
+        ? {
+            ...resultado,
+            motivoResolucao: `${resultado.motivoResolucao} Escolhida por ser a mais específica entre regras de mesma prioridade com resultados diferentes.`,
+          }
+        : resultado;
     }
 
     // Não converter devoluções, transferências, remessas, combustíveis ou serviços
@@ -169,41 +200,8 @@ export class FiscalRuleEngineService {
       input.tipoOperacaoEscriturada === 'ENTRADA' &&
       compraClassificavel(cfopXml)
     ) {
-      // Equivalência específica do cliente é uma decisão explícita. Equivalências
-      // globais legadas não devem anular a evidência de destinação.
-      const equivalencias = await this.database.db
-        .select()
-        .from(cfopEquivalencias)
-        .where(
-          and(
-            eq(cfopEquivalencias.ativo, true),
-            eq(cfopEquivalencias.cfopOrigem, cfopXml),
-            eq(cfopEquivalencias.tipoOperacao, 'SAIDA_PARA_ENTRADA'),
-            eq(cfopEquivalencias.clienteId, input.clienteId),
-          ),
-        )
-        .orderBy(asc(cfopEquivalencias.id));
-      const equivalencia = equivalencias[0];
-      if (equivalencia) {
-        const destino = await this.getCfop(equivalencia.cfopDestino);
-        if (
-          !destino?.ativo ||
-          tipoOperacaoFromCodigo(destino.codigo) !== 'ENTRADA' ||
-          abrangenciaFromCodigo(destino.codigo) !==
-            abrangenciaFromCodigo(cfopXml)
-        ) {
-          return pendente(
-            cfopXml,
-            'Equivalência cadastrada aponta para CFOP inativo ou incompatível.',
-          );
-        }
-        return this.buildFromCatalog(
-          destino.codigo,
-          destino,
-          'EQUIVALENCIA',
-          'Equivalência explícita cadastrada aplicada antes da inferência.',
-        );
-      }
+      // A equivalência da empresa já foi consultada antes da regra global.
+      // Equivalências globais legadas não anulam a evidência de destinação.
       const classificacao = await this.classificacao.classificar(input);
       if (classificacao.destinacao && !classificacao.requerConfirmacao) {
         const contextual = await this.findMatchingRule(
@@ -223,6 +221,7 @@ export class FiscalRuleEngineService {
               ...pendente(
                 cfopXml,
                 'Regra contextual aponta para CFOP inválido.',
+                'REGRA_INATIVA',
               ),
               classificacao,
             };
@@ -240,6 +239,7 @@ export class FiscalRuleEngineService {
             pendente(
               cfopXml,
               'CFOP da destinação não disponível no catálogo.',
+              'CFOP_DESTINO_NAO_CADASTRADO',
             )),
           classificacao,
         };
@@ -251,7 +251,7 @@ export class FiscalRuleEngineService {
       );
       if (equivalenciaSt) return equivalenciaSt;
       return {
-        ...pendente(cfopXml, classificacao.justificativa),
+        ...pendente(cfopXml, classificacao.justificativa, 'DESTINACAO_AMBIGUA'),
         classificacao,
       };
     }
@@ -297,6 +297,7 @@ export class FiscalRuleEngineService {
       origemResolucao: 'PENDENTE_CLASSIFICACAO',
       motivoResolucao:
         'Nenhuma regra ou equivalência encontrada. Item requer classificação manual.',
+      motivosRevisao: ['CLASSIFICACAO_PENDENTE'],
       cfopSugerido: convertido !== cfopXml ? convertido : undefined,
     };
   }
@@ -319,34 +320,130 @@ export class FiscalRuleEngineService {
     );
   }
 
+  /**
+   * Indica se uma regra da própria empresa casa com o item. Usado pela
+   * hierarquia: só a regra da empresa precede a compra referenciada numa
+   * devolução.
+   */
+  async regraDaEmpresaDecide(input: RuleEvaluationInput): Promise<boolean> {
+    const candidatas = await this.carregarRegras(input);
+    return Boolean(
+      this.escolherRegra(
+        candidatas,
+        input,
+        normalizeCfop(input.cfopXml),
+        'CLIENTE',
+      ).regra,
+    );
+  }
+
   private async findMatchingRule(
     input: RuleEvaluationInput,
     cfopXml: string,
   ): Promise<RegraRow | null> {
-    // Busca candidatas do cliente e globais; ordena por escopo (cliente antes
-    // de global) e prioridade (menor número = maior prioridade).
+    const candidatas = await this.carregarRegras(input);
+    return (
+      this.escolherRegra(candidatas, input, cfopXml, 'CLIENTE').regra ??
+      this.escolherRegra(candidatas, input, cfopXml, 'GLOBAL').regra
+    );
+  }
+
+  /** Regras ativas da empresa e globais, em ordem de prioridade e id. */
+  private async carregarRegras(input: RuleEvaluationInput) {
     const escopo: SQL = or(
       eq(regrasFiscais.clienteId, input.clienteId),
       isNull(regrasFiscais.clienteId),
     )!;
-
-    const candidatas = await this.database.db
+    return this.database.db
       .select()
       .from(regrasFiscais)
       .where(and(escopo, eq(regrasFiscais.ativo, true)))
       .orderBy(asc(regrasFiscais.prioridade), asc(regrasFiscais.id));
+  }
 
-    const cliente = candidatas
-      .filter((r) => r.clienteId === input.clienteId)
-      .sort((a, b) => a.prioridade - b.prioridade);
-    const global = candidatas
-      .filter((r) => r.clienteId === null)
-      .sort((a, b) => a.prioridade - b.prioridade);
+  /**
+   * Escolhe a regra de um escopo. Vale a menor prioridade numérica. Entre
+   * regras da mesma prioridade que casam com o item e chegam a resultados
+   * diferentes (REGRA_CONFLITANTE), vence a mais específica, isto é, a que
+   * tem mais critérios entre CFOP, NCM, fornecedor, UF e destinação. Empate
+   * também na especificidade continua como conflito, para revisão.
+   */
+  private escolherRegra(
+    candidatas: RegraRow[],
+    input: RuleEvaluationInput,
+    cfopXml: string,
+    escopo: 'CLIENTE' | 'GLOBAL',
+  ): { regra: RegraRow | null; conflito: boolean; desempate: boolean } {
+    const doEscopo = candidatas
+      .filter((r) =>
+        escopo === 'CLIENTE'
+          ? r.clienteId === input.clienteId
+          : r.clienteId === null,
+      )
+      .filter((r) => this.ruleMatches(r, input, cfopXml))
+      .sort((a, b) => a.prioridade - b.prioridade || (a.id < b.id ? -1 : 1));
+    const primeira = doEscopo[0];
+    if (!primeira) return { regra: null, conflito: false, desempate: false };
+    const empatadas = doEscopo.filter(
+      (r) => r.prioridade === primeira.prioridade,
+    );
+    if (!empatadas.some((r) => !mesmoResultado(r, primeira)))
+      return { regra: primeira, conflito: false, desempate: false };
+    const maior = Math.max(...empatadas.map(especificidadeDaRegra));
+    const topo = empatadas.filter((r) => especificidadeDaRegra(r) === maior);
+    const escolhida = topo[0];
+    return {
+      regra: escolhida,
+      conflito: topo.some((r) => !mesmoResultado(r, escolhida)),
+      desempate: true,
+    };
+  }
 
-    for (const regra of [...cliente, ...global]) {
-      if (this.ruleMatches(regra, input, cfopXml)) return regra;
-    }
-    return null;
+  /**
+   * Equivalência cadastrada pela própria empresa para o CFOP do XML, no
+   * sentido escriturado. Destino inativo ou incompatível vira REGRA_INATIVA.
+   */
+  private async resolverEquivalenciaDaEmpresa(
+    input: RuleEvaluationInput,
+    cfopXml: string,
+  ): Promise<RuleEvaluationResult | null> {
+    const equivalencias = await this.database.db
+      .select()
+      .from(cfopEquivalencias)
+      .where(
+        and(
+          eq(cfopEquivalencias.ativo, true),
+          eq(cfopEquivalencias.cfopOrigem, cfopXml),
+          eq(
+            cfopEquivalencias.tipoOperacao,
+            input.tipoOperacaoEscriturada === 'ENTRADA'
+              ? 'SAIDA_PARA_ENTRADA'
+              : 'ENTRADA_PARA_SAIDA',
+          ),
+          eq(cfopEquivalencias.clienteId, input.clienteId),
+        ),
+      )
+      .orderBy(asc(cfopEquivalencias.id));
+    const equivalencia = equivalencias[0];
+    if (!equivalencia) return null;
+    const destino = await this.getCfop(equivalencia.cfopDestino);
+    if (
+      !destino?.ativo ||
+      tipoOperacaoFromCodigo(destino.codigo) !==
+        input.tipoOperacaoEscriturada ||
+      abrangenciaFromCodigo(destino.codigo) !== abrangenciaFromCodigo(cfopXml)
+    )
+      return pendente(
+        cfopXml,
+        'Equivalência da empresa aponta para CFOP inativo ou incompatível.',
+        'REGRA_INATIVA',
+      );
+    return this.buildFromCatalog(
+      destino.codigo,
+      destino,
+      'EQUIVALENCIA',
+      'Equivalência cadastrada pela empresa, aplicada antes das regras globais.',
+    );
   }
 
   private ruleMatches(
@@ -636,16 +733,54 @@ function temSt(input: RuleEvaluationInput): boolean {
     /^[1256](401|403|405|406|407)$/.test(input.cfopXml)
   );
 }
-function pendente(cfop: string, motivo: string): RuleEvaluationResult {
+function pendente(
+  cfop: string,
+  motivo: string,
+  codigo: MotivoItemFiscal = 'CLASSIFICACAO_PENDENTE',
+): RuleEvaluationResult {
   return {
     cfopEscriturado: cfop,
     pendenteClassificacao: true,
     bloqueiaFallback: true,
     origemResolucao: 'PENDENTE_CLASSIFICACAO',
     motivoResolucao: motivo,
+    motivosRevisao: [codigo],
     apropriaCreditoIcms: false,
     apropriaCreditoIpi: false,
     exigeCiap: false,
     exigeDifalEntrada: false,
   };
+}
+
+/**
+ * Critérios que tornam uma regra mais específica no desempate de regras
+ * conflitantes (decisão de 05/12/2026): CFOP, NCM, fornecedor, UF e destinação.
+ */
+export function especificidadeDaRegra(
+  regra: Pick<
+    RegraRow,
+    | 'cfopOrigem'
+    | 'ncm'
+    | 'fornecedorCnpjCpf'
+    | 'ufOrigem'
+    | 'destinacaoMercadoria'
+  >,
+): number {
+  return [
+    regra.cfopOrigem,
+    regra.ncm,
+    regra.fornecedorCnpjCpf,
+    regra.ufOrigem,
+    regra.destinacaoMercadoria,
+  ].filter((valor) => valor !== null && valor !== undefined && valor !== '')
+    .length;
+}
+
+function mesmoResultado(a: RegraRow, b: RegraRow): boolean {
+  return (
+    a.cfopDestino === b.cfopDestino &&
+    a.cstIcmsDestino === b.cstIcmsDestino &&
+    a.csosnDestino === b.csosnDestino &&
+    a.apropriaCreditoIcms === b.apropriaCreditoIcms
+  );
 }

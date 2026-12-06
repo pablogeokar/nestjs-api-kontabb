@@ -1680,7 +1680,7 @@ function itemOperationValue(row: ItemRow): bigint {
   );
 }
 
-function totalIcmsDocumentos(
+export function totalIcmsDocumentos(
   documentos: SpedDocumentoNfeBuilderData[],
   operacao: 'ENTRADA' | 'SAIDA',
   issues?: SpedInconsistencia[],
@@ -1707,6 +1707,11 @@ function totalIcmsDocumentos(
             csosnIcms: row.csosnIcms,
             valorIcms: row.valorIcms,
             valorCreditoIcmsSn: row.valorCreditoIcmsSn,
+            // Regra explícita gravada no item: vedação por regra vale também aqui.
+            regra: {
+              apropriaCreditoIcms: row.regraApropriaCreditoIcms,
+              regraVersaoId: row.regraAplicadaId,
+            },
           });
           // EXIGE_REVISAO mantém a inconsistência ICMS_CREDITO_EXIGE_REVISAO do
           // fluxo anterior: destaque presente mas CST/CSOSN não autoriza a

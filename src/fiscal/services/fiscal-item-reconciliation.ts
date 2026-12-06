@@ -1,10 +1,16 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { ConflictException } from '@nestjs/common';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { DatabaseService } from '../../database/database.service';
 import {
   documentosFiscais,
   documentosFiscaisItens,
 } from '../../database/schema';
 
+import {
+  arquivarItensObsoletos,
+  type ItemParaArquivar,
+  type MotivoArquivamentoItem,
+} from './fiscal-item-archive';
 type DatabaseExecutor =
   | DatabaseService['db']
   | Parameters<Parameters<DatabaseService['db']['transaction']>[0]>[0];
@@ -27,9 +33,12 @@ type DatabaseExecutor =
  *  - Itens existentes (mesma identidade) são ATUALIZADOS in-place, mantendo o
  *    `id` e as colunas de decisão humana.
  *  - Itens novos são INSERIDOS.
- *  - Itens que sumiram do XML são MARCADOS como ausentes (retornados em
- *    `ausentes`), nunca deletados fisicamente, para não acionar o cascade
- *    sobre as decisões humanas nem quebrar o vínculo com o CIAP.
+ *  - Itens que sumiram do XML, ou cuja posição passou a ser ocupada por outro
+ *    produto, são ARQUIVADOS (snapshot do item, do aprendizado e das decisões
+ *    em `documentos_fiscais_itens_historico`) e saem da tabela corrente, para
+ *    não compor totais nem colidir com `uidx_item_doc_num`. Itens vinculados
+ *    ao CIAP nunca são removidos: ficam em revisão e, se a posição for
+ *    reusada, a reimportação é rejeitada com conflito explícito.
  *
  * Colunas NUNCA sobrescritas (decisão humana / identidade):
  *  - id, criadoEm (identidade e origem)
@@ -46,6 +55,13 @@ const CAMPOS_DECISAO_MANUAL = [
   'cfop',
   'cfopOrigemResolucao',
   'cfopMotivoResolucao',
+  'cfopSugerido',
+  'cfopMotivosRevisao',
+  'regraAplicadaId',
+  'regraApropriaCreditoIcms',
+  'regraApropriaCreditoIpi',
+  'regraExigeCiap',
+  'regraExigeDifalEntrada',
   'destinacaoInferida',
   'destinacaoConfianca',
   'destinacaoJustificativa',
@@ -57,6 +73,8 @@ const CAMPOS_DECISAO_MANUAL = [
 
 // Colunas que nunca vêm do XML reimportado e representam decisão/identidade;
 // removidas do patch de atualização em qualquer caso.
+// Limite do CHECK `chk_item_numero` (1..990) em documentos_fiscais_itens.
+const MAX_NUMERO_ITEM = 990;
 const CAMPOS_PROTEGIDOS = new Set<string>([
   'id',
   'documentoFiscalId',
@@ -86,7 +104,11 @@ interface ExistingItem {
 export interface ReconciliacaoResultado {
   atualizados: number;
   inseridos: number;
+  movidos: number;
   ausentes: number;
+  arquivados: number;
+  /** Itens ausentes mantidos por vínculo de CIAP, marcados para revisão. */
+  bloqueadosCiap: number;
 }
 
 /**
@@ -128,6 +150,9 @@ export function montarPatchAtualizacao(
   if (mantemCfopManualNaSaida(item, existente)) {
     const incompativel = !/^[567]/.test(existente.cfop ?? '');
     patch.cfopRevisaoNecessaria = incompativel;
+    patch.cfopMotivosRevisao = incompativel
+      ? ['DECISAO_MANUAL_INCOMPATIVEL']
+      : [];
     if (incompativel) {
       patch.cfopMotivoResolucao =
         'O CFOP manual precisa ser revisto porque a operação é uma saída para a empresa.';
@@ -161,6 +186,13 @@ export function planejarReconciliacao<T extends ItemInsert>(
   atualizar: Array<{ existente: ExistingItem; item: T }>;
   inserir: T[];
   ausentes: ExistingItem[];
+  arquivar: Array<{ existente: ExistingItem; motivo: MotivoArquivamentoItem }>;
+  /**
+   * Itens que mudaram de posição mantendo o produto. Também constam em
+   * `atualizar`; `temporario` é a posição livre usada na fase intermediária
+   * para que trocas de posição não colidam com `uidx_item_doc_num`.
+   */
+  movidos: Array<{ existente: ExistingItem; temporario: number }>;
 } {
   const existentesPorChave = new Map<string, ExistingItem>();
   for (const e of existentes) {
@@ -189,19 +221,79 @@ export function planejarReconciliacao<T extends ItemInsert>(
     }
   }
 
-  const ausentes = existentes.filter((e) => {
+  let ausentes = existentes.filter((e) => {
     const chave = chaveIdentidadeItem(e);
     return chave === null || !chavesNovas.has(chave);
   });
+  // Segunda passada: o mesmo produto em outra posição é reordenação, não
+  // item novo + item removido. Só quando o par é inequívoco (um item sobrando
+  // de cada lado para o código) e há posições livres para a troca em duas fases.
+  const movidos: Array<{ existente: ExistingItem; temporario: number }> = [];
+  const candidatos: Array<{ existente: ExistingItem; item: T }> = [];
+  const existentesPorProduto = new Map<string, ExistingItem[]>();
+  for (const e of ausentes)
+    existentesPorProduto.set(e.codigoProduto, [
+      ...(existentesPorProduto.get(e.codigoProduto) ?? []),
+      e,
+    ]);
+  const novosPorProduto = new Map<string, T[]>();
+  for (const item of inserir)
+    if (item.codigoProduto && typeof item.numeroItem === 'number')
+      novosPorProduto.set(item.codigoProduto, [
+        ...(novosPorProduto.get(item.codigoProduto) ?? []),
+        item,
+      ]);
+  for (const [produto, antigos] of existentesPorProduto) {
+    const novosDoProduto = novosPorProduto.get(produto) ?? [];
+    if (antigos.length === 1 && novosDoProduto.length === 1)
+      candidatos.push({ existente: antigos[0], item: novosDoProduto[0] });
+  }
+  if (candidatos.length > 0) {
+    const usadas = new Set<number>([
+      ...existentes.map((e) => e.numeroItem),
+      ...novos
+        .map((item) => item.numeroItem)
+        .filter((n): n is number => typeof n === 'number'),
+    ]);
+    const livres: number[] = [];
+    for (
+      let n = 1;
+      n <= MAX_NUMERO_ITEM && livres.length < candidatos.length;
+      n++
+    )
+      if (!usadas.has(n)) livres.push(n);
+    if (livres.length >= candidatos.length) {
+      for (const [indice, { existente, item }] of candidatos.entries()) {
+        atualizar.push({ existente, item });
+        movidos.push({ existente, temporario: livres[indice] });
+      }
+      const movidosIds = new Set(candidatos.map((c) => c.existente.id));
+      const itensMovidos = new Set<T>(candidatos.map((c) => c.item));
+      ausentes = ausentes.filter((e) => !movidosIds.has(e.id));
+      for (let i = inserir.length - 1; i >= 0; i--)
+        if (itensMovidos.has(inserir[i])) inserir.splice(i, 1);
+    }
+  }
 
-  return { atualizar, inserir, ausentes };
+  const posicoesNovas = new Set(
+    inserir
+      .map((item) => item.numeroItem)
+      .filter((n): n is number => typeof n === 'number'),
+  );
+  const arquivar = ausentes.map((existente) => ({
+    existente,
+    motivo: posicoesNovas.has(existente.numeroItem)
+      ? ('POSICAO_REUSADA' as const)
+      : ('AUSENTE_NO_XML' as const),
+  }));
+  return { atualizar, inserir, ausentes, arquivar, movidos };
 }
 
 /**
  * Executa a reconciliação idempotente dos itens de um documento fiscal dentro
- * de uma transação. Preserva ids e decisões humanas e NUNCA deleta itens: os
- * que sumiram do XML permanecem intactos (marcados como ausentes no resultado)
- * para não acionar o cascade sobre as decisões humanas.
+ * de uma transação. Preserva ids e decisões humanas dos itens que continuam no
+ * XML. Os que saíram são arquivados antes de qualquer inserção, o que libera a
+ * posição para o novo produto sem violar o índice único.
  */
 export async function reconciliarItensDocumento<T extends ItemInsert>(
   tx: DatabaseExecutor,
@@ -210,6 +302,7 @@ export async function reconciliarItensDocumento<T extends ItemInsert>(
     clienteId: string;
     itens: T[];
   },
+  arquivador: typeof arquivarItensObsoletos = arquivarItensObsoletos,
 ): Promise<ReconciliacaoResultado> {
   const existentes: ExistingItem[] = await tx
     .select({
@@ -224,11 +317,51 @@ export async function reconciliarItensDocumento<T extends ItemInsert>(
       eq(documentosFiscaisItens.documentoFiscalId, params.documentoFiscalId),
     );
 
-  const { atualizar, inserir, ausentes } = planejarReconciliacao(
-    params.itens,
-    existentes,
-  );
+  const { atualizar, inserir, ausentes, arquivar, movidos } =
+    planejarReconciliacao(params.itens, existentes);
 
+  const arquivamento = await arquivador(tx, {
+    documentoFiscalId: params.documentoFiscalId,
+    clienteId: params.clienteId,
+    itens: arquivar.map(({ existente, motivo }): ItemParaArquivar => ({
+      id: existente.id,
+      motivo,
+    })),
+  });
+  if (arquivamento.bloqueadosCiap.length > 0) {
+    const bloqueados = new Set(arquivamento.bloqueadosCiap);
+    const posicoesNovas = new Set(inserir.map((item) => item.numeroItem));
+    const colisao = arquivar.find(
+      ({ existente }) =>
+        bloqueados.has(existente.id) && posicoesNovas.has(existente.numeroItem),
+    );
+    if (colisao)
+      throw new ConflictException(
+        `O item ${colisao.existente.numeroItem} está vinculado ao CIAP e a reimportação trouxe outro produto nessa posição. Resolva o vínculo antes de reimportar.`,
+      );
+    await tx
+      .update(documentosFiscaisItens)
+      .set({
+        cfopRevisaoNecessaria: true,
+        cfopMotivoResolucao:
+          'Item ausente no XML reimportado e vinculado ao CIAP; requer revisão.',
+        atualizadoEm: new Date(),
+      })
+      .where(inArray(documentosFiscaisItens.id, arquivamento.bloqueadosCiap));
+    await tx
+      .update(documentosFiscais)
+      .set({
+        escrituracaoStatus: sql`CASE WHEN ${documentosFiscais.escriturado} THEN 'PENDENTE_REVISAO' ELSE ${documentosFiscais.escrituracaoStatus} END`,
+      })
+      .where(eq(documentosFiscais.id, params.documentoFiscalId));
+  }
+  // Fase 1 da movimentação: libera as posições de origem. Nenhum item mantido
+  // ocupa uma posição temporária, e as posições finais só são gravadas na fase 2.
+  for (const { existente, temporario } of movidos)
+    await tx
+      .update(documentosFiscaisItens)
+      .set({ numeroItem: temporario })
+      .where(eq(documentosFiscaisItens.id, existente.id));
   for (const { existente, item } of atualizar) {
     const patch = montarPatchAtualizacao(item, existente);
     patch.atualizadoEm = new Date();
@@ -270,13 +403,12 @@ export async function reconciliarItensDocumento<T extends ItemInsert>(
       );
   }
 
-  // Itens ausentes NUNCA são deletados nesta fase (F01): mantê-los preserva as
-  // decisões humanas e o vínculo com o CIAP. A marcação persistente é tratada
-  // em uma etapa aditiva posterior.
-
   return {
     atualizados: atualizar.length,
     inseridos: inserir.length,
+    movidos: movidos.length,
     ausentes: ausentes.length,
+    arquivados: arquivamento.arquivados,
+    bloqueadosCiap: arquivamento.bloqueadosCiap.length,
   };
 }

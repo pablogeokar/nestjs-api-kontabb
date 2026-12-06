@@ -3,6 +3,12 @@ import {
   type DestinacaoInferida,
   type PerfilClassificacaoCache,
 } from './classificacao-destinacao.service';
+import { efeitoRegraDoItem } from './efeito-regra-item';
+import {
+  camposContratoItem,
+  type MotivoItemFiscal,
+  unirMotivos,
+} from './motivos-item-fiscal';
 import {
   BadRequestException,
   ConflictException,
@@ -85,8 +91,11 @@ export interface CfopResolvido {
   motivoRevisao?:
     | 'CFOP_NAO_CADASTRADO'
     | 'CFOP_DESTINO_NAO_CADASTRADO'
-    | 'CFOP_SAIDA_PENDENTE';
+    | 'CFOP_SAIDA_PENDENTE'
+    | 'SENTIDO_INDETERMINADO';
   cfopSugerido?: string;
+  /** Causas estruturadas da revisão (contrato estável de motivos). */
+  motivosRevisao?: MotivoItemFiscal[];
   // Efeitos tributários resolvidos pelo motor de regras (opcionais para
   // compatibilidade com chamadas legadas que só resolvem o código).
   apropriaCreditoIcms?: boolean;
@@ -98,6 +107,35 @@ export interface CfopResolvido {
   csosnEscriturado?: string | null;
   cstPisEscriturado?: string | null;
   cstCofinsEscriturado?: string | null;
+}
+
+export type SentidoOperacao =
+  | { tipo: TipoOperacaoEscriturada; indeterminado: false }
+  | {
+      tipo: TipoOperacaoEscriturada;
+      indeterminado: true;
+      motivo: 'TPNF_INVALIDO' | 'CLIENTE_NAO_PARTICIPA';
+    };
+
+/**
+ * Sentido indeterminado nunca vira decisão definitiva: o item fica em revisão
+ * com motivo estruturado, e o motivo original da resolução é preservado.
+ */
+export function marcarSentidoIndeterminado(
+  resolvido: CfopResolvido,
+  motivo: 'TPNF_INVALIDO' | 'CLIENTE_NAO_PARTICIPA',
+): CfopResolvido {
+  return {
+    ...resolvido,
+    revisaoNecessaria: true,
+    // Um motivo de revisão mais específico já existente é mantido.
+    motivoRevisao: resolvido.motivoRevisao ?? 'SENTIDO_INDETERMINADO',
+    motivosRevisao: unirMotivos(resolvido.motivosRevisao, [
+      'SENTIDO_INDETERMINADO',
+    ]),
+    motivoResolucao:
+      `Sentido da operação indeterminado (${motivo}). ${resolvido.motivoResolucao ?? ''}`.trim(),
+  };
 }
 
 export interface CfopItemRevisao {
@@ -152,6 +190,37 @@ export class CfopService {
       : 'ENTRADA';
   }
 
+  /**
+   * Sentido da escrituração com a certeza da conclusão. O sentido só é
+   * conclusivo quando o declarante participa do documento (emitente ou
+   * destinatário) e `tpNF` é 0 ou 1. Fora disso o tipo devolvido é o padrão
+   * legado (`determinarTipoOperacaoEscriturada`), mas marcado como
+   * indeterminado, para que o pipeline exija revisão em vez de tratar a
+   * suposição como fato.
+   */
+  analisarSentidoOperacao(
+    clienteCnpjCpf: string,
+    emitenteCnpjCpf: string,
+    tpNfXml: string | null | undefined,
+    destinatarioCnpjCpf?: string,
+  ): SentidoOperacao {
+    const tipo = this.determinarTipoOperacaoEscriturada(
+      clienteCnpjCpf,
+      emitenteCnpjCpf,
+      tpNfXml ?? '',
+      destinatarioCnpjCpf,
+    );
+    if (tpNfXml !== '0' && tpNfXml !== '1')
+      return { tipo, indeterminado: true, motivo: 'TPNF_INVALIDO' };
+    const cliente = normalizeTaxId(clienteCnpjCpf);
+    const participa =
+      cliente &&
+      (normalizeTaxId(emitenteCnpjCpf) === cliente ||
+        normalizeTaxId(destinatarioCnpjCpf ?? '') === cliente);
+    if (!participa)
+      return { tipo, indeterminado: true, motivo: 'CLIENTE_NAO_PARTICIPA' };
+    return { tipo, indeterminado: false };
+  }
   async prepararItensEscrituracao<
     T extends {
       cfop: string;
@@ -174,12 +243,13 @@ export class CfopService {
     documentosReferenciados?: ReferenciasDocumento;
     itens: T[];
   }) {
-    const tipoOperacaoEscriturada = this.determinarTipoOperacaoEscriturada(
+    const sentido = this.analisarSentidoOperacao(
       params.clienteCnpjCpf,
       params.emitenteCnpjCpf,
       params.tpNfXml,
       params.destinatarioCnpjCpf,
     );
+    const tipoOperacaoEscriturada = sentido.tipo;
     const compras =
       tipoOperacaoEscriturada === 'SAIDA' && params.tpNfXml === '0'
         ? await this.carregarCompraReferenciada(params)
@@ -223,6 +293,8 @@ export class CfopService {
         });
         resolvidos.set(cacheKey, resolvido);
       }
+      if (sentido.indeterminado)
+        resolvido = marcarSentidoIndeterminado(resolvido, sentido.motivo);
       if (resolvido.revisaoNecessaria && resolvido.motivoRevisao) {
         revisoes.push({
           numeroItem: item.numeroItem ?? index + 1,
@@ -240,6 +312,8 @@ export class CfopService {
         ...camposClassificacao(resolvido.classificacao),
         cfopOrigemResolucao: resolvido.origemResolucao,
         cfopMotivoResolucao: resolvido.motivoResolucao ?? null,
+        ...efeitoRegraDoItem(resolvido),
+        ...camposContratoItem(resolvido),
         // Precedência dos códigos: regra do cliente > regra global > XML.
         ...(resolvido.cstIcmsEscriturado
           ? {
@@ -265,6 +339,7 @@ export class CfopService {
 
     return {
       tipoOperacaoEscriturada,
+      sentido,
       itens,
       revisoes,
     };
@@ -375,6 +450,34 @@ export class CfopService {
     csosnXml?: string | null;
     compraReferenciada?: CompraReferenciada | null;
   }): Promise<CfopResolvido> {
+    // Hierarquia aprovada em 05/12/2026: numa devolução com a compra de origem
+    // localizada e confirmada, a compra referenciada é evidência do próprio
+    // documento e vem logo depois da regra da empresa, antes da equivalência
+    // da empresa, da regra global e das demais correspondências.
+    if (
+      params.tipoOperacaoEscriturada === 'SAIDA' &&
+      params.compraReferenciada
+    ) {
+      const pelaCompra = await this.resolverDevolucaoPorCompra(
+        normalizeCfop(params.cfopXml),
+        params.compraReferenciada,
+      );
+      if (
+        pelaCompra &&
+        !(await this.ruleEngine.regraDaEmpresaDecide({
+          clienteId: params.clienteId,
+          tipoOperacaoEscriturada: params.tipoOperacaoEscriturada,
+          cfopXml: params.cfopXml,
+          ncm: params.ncm,
+          destinacaoMercadoria: params.destinacaoMercadoria,
+          emitenteCnpjCpf: params.emitenteCnpjCpf,
+          emitenteUf: params.emitenteUf,
+          cstIcmsXml: params.cstIcmsXml,
+          csosnXml: params.csosnXml,
+        }))
+      )
+        return pelaCompra;
+    }
     // Nova esteira: consulta o motor de regras (regras do cliente/global +
     // destinação econômica). Só recorre à cascata legada quando o motor não
     // encontra correspondência segura.
@@ -402,20 +505,24 @@ export class CfopService {
       avaliacao.origemResolucao === 'REGRA_GLOBAL' ||
       avaliacao.origemResolucao === 'DESTINACAO_NCM'
     ) {
-      const pendenciaDeSaida =
-        params.tipoOperacaoEscriturada === 'SAIDA' &&
+      // Resultado pendente nunca grava o CFOP do outro sentido: o código do
+      // XML continua em `cfop_xml`, e o escriturado recebe o provisório
+      // genérico do sentido e da abrangência corretos (x949), em revisão.
+      const provisorioNoSentidoErrado =
         avaliacao.pendenteClassificacao &&
         !this.isDirectionCompatible(
           avaliacao.cfopEscriturado,
           params.tipoOperacaoEscriturada,
         );
+      const pendenciaDeSaida =
+        params.tipoOperacaoEscriturada === 'SAIDA' && provisorioNoSentidoErrado;
       const pendenciaDeCompraSt =
         params.tipoOperacaoEscriturada === 'ENTRADA' &&
         avaliacao.pendenteClassificacao &&
         ehVendaStComRetencaoAnterior(normalizeCfop(params.cfopXml));
       return {
         cfop:
-          pendenciaDeSaida || pendenciaDeCompraSt
+          provisorioNoSentidoErrado || pendenciaDeCompraSt
             ? fallbackCfop(
                 normalizeCfop(params.cfopXml)[0],
                 params.tipoOperacaoEscriturada,
@@ -424,6 +531,21 @@ export class CfopService {
         classificacao: avaliacao.classificacao,
         motivoResolucao: avaliacao.motivoResolucao,
         revisaoNecessaria: avaliacao.pendenteClassificacao,
+        ...(avaliacao.pendenteClassificacao
+          ? {
+              motivosRevisao: unirMotivos(
+                avaliacao.motivosRevisao,
+                pendenciaDeSaida ? ['CFOP_SAIDA_PENDENTE'] : undefined,
+                pendenciaDeCompraSt ? ['DESTINACAO_AMBIGUA'] : undefined,
+                !avaliacao.motivosRevisao?.length &&
+                  !pendenciaDeSaida &&
+                  !pendenciaDeCompraSt
+                  ? ['CLASSIFICACAO_PENDENTE']
+                  : undefined,
+              ),
+              cfopSugerido: avaliacao.cfopSugerido,
+            }
+          : {}),
         ...(pendenciaDeSaida
           ? { motivoRevisao: 'CFOP_SAIDA_PENDENTE' as const }
           : {}),
@@ -553,7 +675,43 @@ export class CfopService {
         convertido === cfopXml
           ? 'CFOP_NAO_CADASTRADO'
           : 'CFOP_DESTINO_NAO_CADASTRADO',
+      motivosRevisao: [
+        convertido === cfopXml
+          ? 'CFOP_NAO_CADASTRADO'
+          : 'CFOP_DESTINO_NAO_CADASTRADO',
+      ],
       cfopSugerido: convertido,
+    };
+  }
+
+  /**
+   * CFOP de devolução determinado pela compra de origem confirmada (ex.: compra
+   * 1403 → devolução 5411). `null` quando não é devolução, a compra não foi
+   * localizada, não tem correspondência ou o CFOP resultante está inativo.
+   */
+  private async resolverDevolucaoPorCompra(
+    cfopXml: string,
+    compra?: CompraReferenciada | null,
+  ): Promise<CfopResolvido | null> {
+    if (!ehCfopDevolucaoVenda(cfopXml)) return null;
+    const cfopCompra = compra?.cfop;
+    const sufixo =
+      cfopCompra?.[0] === cfopXml[0]
+        ? CFOP_DEVOLUCAO_POR_COMPRA[cfopCompra.slice(1)]
+        : undefined;
+    if (!sufixo) return null;
+    const cfopConfirmado = `${cfopXml[0] === '2' ? '6' : '5'}${sufixo}`;
+    const efeitos = await this.ruleEngine.evaluateManualCfop(cfopConfirmado);
+    if (!efeitos) return null;
+    return {
+      cfop: cfopConfirmado,
+      revisaoNecessaria: false,
+      origemResolucao: 'EQUIVALENCIA',
+      motivoResolucao: `CFOP de devolução determinado pela compra referenciada (${cfopCompra}).`,
+      apropriaCreditoIcms: efeitos.apropriaCreditoIcms,
+      apropriaCreditoIpi: efeitos.apropriaCreditoIpi,
+      exigeCiap: efeitos.exigeCiap,
+      exigeDifalEntrada: efeitos.exigeDifalEntrada,
     };
   }
 
@@ -570,21 +728,8 @@ export class CfopService {
         : undefined;
     const cfopConfirmado =
       devolucao && sufixo ? `${prefixo}${sufixo}` : undefined;
-    if (cfopConfirmado) {
-      const efeitos = await this.ruleEngine.evaluateManualCfop(cfopConfirmado);
-      if (efeitos) {
-        return {
-          cfop: cfopConfirmado,
-          revisaoNecessaria: false,
-          origemResolucao: 'EQUIVALENCIA',
-          motivoResolucao: `CFOP de devolução determinado pela compra referenciada (${cfopCompra}).`,
-          apropriaCreditoIcms: efeitos.apropriaCreditoIcms,
-          apropriaCreditoIpi: efeitos.apropriaCreditoIpi,
-          exigeCiap: efeitos.exigeCiap,
-          exigeDifalEntrada: efeitos.exigeDifalEntrada,
-        };
-      }
-    }
+    const pelaCompra = await this.resolverDevolucaoPorCompra(cfopXml, compra);
+    if (pelaCompra) return pelaCompra;
 
     const sugestaoRevenda =
       devolucao && compra?.destinacaoSugerida === 'REVENDA'
@@ -598,6 +743,13 @@ export class CfopService {
       motivoRevisao: cfopConfirmado
         ? 'CFOP_DESTINO_NAO_CADASTRADO'
         : 'CFOP_SAIDA_PENDENTE',
+      // Devolução: sem compra localizada é referência pendente; com compra, mas
+      // sem destinação conclusiva, a destinação é ambígua.
+      motivosRevisao: cfopConfirmado
+        ? ['CFOP_DESTINO_NAO_CADASTRADO']
+        : devolucao
+          ? [compra ? 'DESTINACAO_AMBIGUA' : 'REFERENCIA_PENDENTE']
+          : ['CFOP_SAIDA_PENDENTE'],
       motivoResolucao: cfopConfirmado
         ? `CFOP ${cfopConfirmado} da devolução indisponível no catálogo.`
         : devolucao

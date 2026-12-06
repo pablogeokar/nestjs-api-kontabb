@@ -1,4 +1,7 @@
-import { FiscalRuleEngineService } from './fiscal-rule-engine.service';
+import {
+  especificidadeDaRegra,
+  FiscalRuleEngineService,
+} from './fiscal-rule-engine.service';
 import type { DestinacaoInferida } from './classificacao-destinacao.service';
 import {
   CFOP_FINAIS_VEDA_CREDITO,
@@ -426,6 +429,7 @@ describe('vedação de crédito por CFOP compartilhada simulador ↔ apuração 
 
       const engine = createEngine([
         [], // sem regras
+        [], // sem equivalência da empresa
         [{ codigo: cfop }], // isCfopAtivo(cfop) -> ativo
         [
           {
@@ -473,5 +477,322 @@ describe('vedação de crédito por CFOP compartilhada simulador ↔ apuração 
     });
 
     expect(result.apropriaCreditoIcms).toBe(true);
+  });
+});
+
+describe('motivos estruturados do motor de regras', () => {
+  const regraBase = {
+    clienteId: 'c1',
+    ativo: true,
+    prioridade: 10,
+    tipoOperacaoOrigem: null,
+    cfopOrigem: '5102',
+    ncm: null,
+    cstIcmsOrigem: null,
+    csosnOrigem: null,
+    fornecedorCnpjCpf: null,
+    ufOrigem: null,
+    destinacaoMercadoria: null,
+    cstIcmsDestino: null,
+    csosnDestino: null,
+    cstPisDestino: null,
+    cstCofinsDestino: null,
+    apropriaCreditoIcms: true,
+    apropriaCreditoIpi: false,
+    exigeCiap: false,
+    exigeDifalEntrada: false,
+    nomeRegra: 'r',
+  };
+  const catalogo = (codigo: string) => ({
+    codigo,
+    ativo: true,
+    categoriaFiscal: 'REVENDA',
+    geraCreditoIcmsPadrao: true,
+  });
+  const entrada = {
+    clienteId: 'c1',
+    tipoOperacaoEscriturada: 'ENTRADA' as const,
+    cfopXml: '5102',
+  };
+
+  it('regras de mesma prioridade e escopo com resultados diferentes viram REGRA_CONFLITANTE', async () => {
+    const engine = createEngine([
+      [
+        { ...regraBase, id: 'a', cfopDestino: '1102' },
+        { ...regraBase, id: 'b', cfopDestino: '1556' },
+      ],
+      [catalogo('1102')],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r.pendenteClassificacao).toBe(true);
+    expect(r.motivosRevisao).toEqual(['REGRA_CONFLITANTE']);
+    expect(r.cfopEscriturado).toBe('1102');
+  });
+
+  it('prioridades diferentes não são conflito: a de maior prioridade decide', async () => {
+    const engine = createEngine([
+      [
+        { ...regraBase, id: 'a', cfopDestino: '1102' },
+        { ...regraBase, id: 'b', cfopDestino: '1556', prioridade: 20 },
+      ],
+      [catalogo('1102')],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r.pendenteClassificacao).toBe(false);
+    expect(r.motivosRevisao).toBeUndefined();
+  });
+
+  it('regras idênticas no resultado não conflitam', async () => {
+    const engine = createEngine([
+      [
+        { ...regraBase, id: 'a', cfopDestino: '1102' },
+        { ...regraBase, id: 'b', cfopDestino: '1102' },
+      ],
+      [catalogo('1102')],
+    ]);
+    expect((await engine.evaluate(entrada)).pendenteClassificacao).toBe(false);
+  });
+
+  it('regra que aponta para CFOP inativo vira REGRA_INATIVA', async () => {
+    const engine = createEngine([
+      [{ ...regraBase, id: 'a', cfopDestino: '1102' }],
+      [{ ...catalogo('1102'), ativo: false }],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r.pendenteClassificacao).toBe(true);
+    expect(r.motivosRevisao).toEqual(['REGRA_INATIVA']);
+  });
+
+  it('sem regra nem equivalência segura vira CLASSIFICACAO_PENDENTE', async () => {
+    const engine = createEngine([[], [], [], []]);
+    const r = await engine.evaluate({ ...entrada, cfopXml: '5949' });
+    expect(r.pendenteClassificacao).toBe(true);
+    expect(r.motivosRevisao).toEqual(
+      expect.arrayContaining(['CLASSIFICACAO_PENDENTE']),
+    );
+  });
+});
+
+describe('hierarquia de precedência aprovada em 05/12/2026', () => {
+  const base = {
+    ativo: true,
+    prioridade: 10,
+    tipoOperacaoOrigem: null,
+    cfopOrigem: null,
+    ncm: null,
+    cstIcmsOrigem: null,
+    csosnOrigem: null,
+    fornecedorCnpjCpf: null,
+    ufOrigem: null,
+    destinacaoMercadoria: null,
+    cstIcmsDestino: null,
+    csosnDestino: null,
+    cstPisDestino: null,
+    cstCofinsDestino: null,
+    apropriaCreditoIcms: true,
+    apropriaCreditoIpi: false,
+    exigeCiap: false,
+    exigeDifalEntrada: false,
+    nomeRegra: 'r',
+  };
+  const empresa = (o: Record<string, unknown>) => ({
+    ...base,
+    clienteId: 'c1',
+    ...o,
+  });
+  const global = (o: Record<string, unknown>) => ({
+    ...base,
+    clienteId: null,
+    ...o,
+  });
+  const catalogo = (codigo: string) => ({
+    codigo,
+    ativo: true,
+    categoriaFiscal: 'REVENDA',
+    geraCreditoIcmsPadrao: true,
+  });
+  const entrada = {
+    clienteId: 'c1',
+    tipoOperacaoEscriturada: 'ENTRADA' as const,
+    cfopXml: '5102',
+    ncm: '84713012',
+    emitenteCnpjCpf: '98765432000110',
+    emitenteUf: 'SP',
+  };
+
+  it('equivalência da empresa vence a regra global', async () => {
+    const engine = createEngine([
+      [global({ id: 'g', cfopOrigem: '5102', cfopDestino: '1556' })],
+      [{ id: 'e', cfopOrigem: '5102', cfopDestino: '1102', clienteId: 'c1' }],
+      [catalogo('1102')],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r).toMatchObject({
+      cfopEscriturado: '1102',
+      origemResolucao: 'EQUIVALENCIA',
+      pendenteClassificacao: false,
+    });
+    expect(r.motivoResolucao).toContain('antes das regras globais');
+  });
+
+  it('regra da empresa vence a equivalência da empresa', async () => {
+    const engine = createEngine([
+      [empresa({ id: 'r', cfopOrigem: '5102', cfopDestino: '1556' })],
+      [{ ...catalogo('1556'), categoriaFiscal: 'USO_CONSUMO' }],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r).toMatchObject({
+      cfopEscriturado: '1556',
+      origemResolucao: 'REGRA_CLIENTE',
+    });
+  });
+
+  it('sem regra da empresa nem equivalência, a regra global decide', async () => {
+    const engine = createEngine([
+      [global({ id: 'g', cfopOrigem: '5102', cfopDestino: '1102' })],
+      [],
+      [catalogo('1102')],
+    ]);
+    expect(await engine.evaluate(entrada)).toMatchObject({
+      cfopEscriturado: '1102',
+      origemResolucao: 'REGRA_GLOBAL',
+    });
+  });
+
+  it('na saída, a equivalência da empresa também vem antes da regra global', async () => {
+    const engine = createEngine([
+      [global({ id: 'g', cfopOrigem: '1202', cfopDestino: '5949' })],
+      [{ id: 'e', cfopOrigem: '1202', cfopDestino: '5202', clienteId: 'c1' }],
+      [catalogo('5202')],
+    ]);
+    expect(
+      await engine.evaluate({
+        clienteId: 'c1',
+        tipoOperacaoEscriturada: 'SAIDA',
+        cfopXml: '1202',
+      }),
+    ).toMatchObject({
+      cfopEscriturado: '5202',
+      origemResolucao: 'EQUIVALENCIA',
+    });
+  });
+
+  it('conflito de mesma prioridade: vence a regra com mais critérios, sem revisão', async () => {
+    const engine = createEngine([
+      [
+        empresa({ id: 'a', cfopOrigem: '5102', cfopDestino: '1556' }),
+        empresa({
+          id: 'b',
+          cfopOrigem: '5102',
+          ncm: '84713012',
+          fornecedorCnpjCpf: '98765432000110',
+          cfopDestino: '1102',
+        }),
+      ],
+      [catalogo('1102')],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r).toMatchObject({
+      cfopEscriturado: '1102',
+      pendenteClassificacao: false,
+    });
+    expect(r.motivosRevisao).toBeUndefined();
+    expect(r.motivoResolucao).toContain('mais específica');
+  });
+
+  it('mesma prioridade e mesma especificidade com resultados diferentes continua REGRA_CONFLITANTE', async () => {
+    const engine = createEngine([
+      [
+        empresa({
+          id: 'a',
+          cfopOrigem: '5102',
+          ncm: '84713012',
+          cfopDestino: '1556',
+        }),
+        empresa({
+          id: 'b',
+          cfopOrigem: '5102',
+          ufOrigem: 'SP',
+          cfopDestino: '1102',
+        }),
+      ],
+      [{ ...catalogo('1556'), categoriaFiscal: 'USO_CONSUMO' }],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r.pendenteClassificacao).toBe(true);
+    expect(r.motivosRevisao).toEqual(['REGRA_CONFLITANTE']);
+  });
+
+  it('prioridade continua mandando: regra mais ampla de prioridade maior vence a mais específica, sem conflito', async () => {
+    const engine = createEngine([
+      [
+        empresa({ id: 'a', prioridade: 1, cfopDestino: '1556' }),
+        empresa({
+          id: 'b',
+          prioridade: 50,
+          cfopOrigem: '5102',
+          ncm: '84713012',
+          cfopDestino: '1102',
+        }),
+      ],
+      [{ ...catalogo('1556'), categoriaFiscal: 'USO_CONSUMO' }],
+    ]);
+    const r = await engine.evaluate(entrada);
+    expect(r).toMatchObject({
+      cfopEscriturado: '1556',
+      pendenteClassificacao: false,
+    });
+  });
+
+  it('regraDaEmpresaDecide só reconhece regra da própria empresa que casa com o item', async () => {
+    const saida = {
+      clienteId: 'c1',
+      tipoOperacaoEscriturada: 'SAIDA' as const,
+      cfopXml: '1411',
+    };
+    await expect(
+      createEngine([
+        [global({ id: 'g', cfopOrigem: '1411', cfopDestino: '5949' })],
+      ]).regraDaEmpresaDecide(saida),
+    ).resolves.toBe(false);
+    await expect(
+      createEngine([
+        [empresa({ id: 'e', cfopOrigem: '1202', cfopDestino: '5202' })],
+      ]).regraDaEmpresaDecide(saida),
+    ).resolves.toBe(false);
+    await expect(
+      createEngine([
+        [empresa({ id: 'e', cfopOrigem: '1411', cfopDestino: '5413' })],
+      ]).regraDaEmpresaDecide(saida),
+    ).resolves.toBe(true);
+  });
+
+  it('a especificidade conta só CFOP, NCM, fornecedor, UF e destinação', () => {
+    expect(
+      especificidadeDaRegra({
+        cfopOrigem: '5102',
+        ncm: '84713012',
+        fornecedorCnpjCpf: '98765432000110',
+        ufOrigem: 'SP',
+        destinacaoMercadoria: 'REVENDA',
+      }),
+    ).toBe(5);
+    expect(
+      especificidadeDaRegra({
+        cfopOrigem: null,
+        ncm: '',
+        fornecedorCnpjCpf: null,
+        ufOrigem: null,
+        destinacaoMercadoria: null,
+      }),
+    ).toBe(0);
+    // CST de origem e tipo de operação filtram a regra, mas não pesam no desempate.
+    expect(
+      especificidadeDaRegra({
+        ...base,
+        cstIcmsOrigem: '00',
+        tipoOperacaoOrigem: 'ENTRADA',
+      } as never),
+    ).toBe(0);
   });
 });

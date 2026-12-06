@@ -427,7 +427,12 @@ describe('ImportacaoXmlFiscalService', () => {
     // Reconciliação (F01): consulta os itens existentes (nenhum, doc novo).
     const txSelect = jest.fn().mockReturnValue({
       from: jest.fn().mockReturnValue({
-        where: jest.fn().mockResolvedValue([]),
+        // Aceita `await where(...)` (reconciliação) e `.limit(1)` (reavaliação).
+        where: jest.fn().mockImplementation(() =>
+          Object.assign(Promise.resolve([]), {
+            limit: () => Promise.resolve([]),
+          }),
+        ),
       }),
     });
     const txExecute = jest.fn().mockResolvedValue(undefined);

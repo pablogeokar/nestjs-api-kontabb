@@ -4,13 +4,17 @@ import {
   IsBooleanString,
   IsDateString,
   IsIn,
+  IsInt,
   IsOptional,
   IsString,
   IsUUID,
   Matches,
+  Max,
   MaxLength,
+  Min,
   MinLength,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 
 const CFOP_PATTERN = /^[123567]\d{3}$/;
 const TIPOS_OPERACAO = ['ENTRADA', 'SAIDA'] as const;
@@ -233,4 +237,51 @@ export class ReprocessarEscrituracaoDto {
   @IsOptional()
   @IsDateString({ strict: true })
   dataFim?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Versão devolvida pela prévia. Quando informada, a aplicação só segue se os dados e as decisões continuarem os mesmos.',
+  })
+  @IsOptional()
+  @Matches(/^[a-f0-9]{32}$/)
+  versaoPrevia?: string;
+}
+
+export class PreviaReprocessamentoDto {
+  @ApiProperty()
+  @IsUUID('4')
+  clienteId!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString({ strict: true })
+  dataInicio?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsDateString({ strict: true })
+  dataFim?: string;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  pagina?: number;
+
+  @ApiPropertyOptional({ example: 25 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  tamanhoPagina?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Lista só documentos com mudança de CFOP, CST/CSOSN, sentido ou revisão. As contagens e a versão não mudam.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  somenteFiscais?: boolean;
 }

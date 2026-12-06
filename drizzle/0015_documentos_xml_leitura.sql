@@ -1,0 +1,3 @@
+ALTER TABLE "documentos_fiscais" ADD COLUMN "xml_leitura_status" varchar(30);--> statement-breakpoint
+ALTER TABLE "documentos_fiscais" ADD COLUMN "xml_leitura_em" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "documentos_fiscais" ADD CONSTRAINT "chk_docs_fiscais_xml_leitura_status" CHECK ("documentos_fiscais"."xml_leitura_status" IS NULL OR "documentos_fiscais"."xml_leitura_status" IN ('LIDO', 'XML_INDISPONIVEL', 'XML_MALFORMADO', 'IDENTIDADE_DIVERGENTE'));

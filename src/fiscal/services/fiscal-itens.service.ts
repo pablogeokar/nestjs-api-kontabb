@@ -1,4 +1,5 @@
 import { alias } from 'drizzle-orm/pg-core';
+import { type MotivoItemFiscal, situacaoDoItem } from './motivos-item-fiscal';
 import { descricaoCst } from './cst-catalogo';
 import { Injectable } from '@nestjs/common';
 import {
@@ -102,6 +103,7 @@ interface ItemFilters {
   dataInicio?: Date;
   dataFim?: Date;
   revisaoNecessaria?: boolean;
+  motivoRevisao?: MotivoItemFiscal;
 }
 
 @Injectable()
@@ -545,7 +547,8 @@ export class FiscalItensService {
   private creditoIcmsPermitidoSql(): SQL {
     const csts = CST_ICMS_ENTRADA_CREDITO.map((c) => `'${c}'`).join(', ');
     const csosns = CSOSN_ICMS_PERMITE_CREDITO.map((c) => `'${c}'`).join(', ');
-    return sql`((${documentosFiscaisItens.cstIcms} IN (${sql.raw(csts)}) AND NOT ${this.cfopVedaCreditoIcmsSql()}) OR ${documentosFiscaisItens.csosnIcms} IN (${sql.raw(csosns)}))`;
+    // Regra explícita que veda o crédito vence CFOP/CST/CSOSN (decidirCreditoIcms, passo 1).
+    return sql`(((${documentosFiscaisItens.cstIcms} IN (${sql.raw(csts)}) AND NOT ${this.cfopVedaCreditoIcmsSql()}) OR ${documentosFiscaisItens.csosnIcms} IN (${sql.raw(csosns)})) AND ${documentosFiscaisItens.regraApropriaCreditoIcms} IS DISTINCT FROM false)`;
   }
 
   /**
@@ -668,6 +671,11 @@ export class FiscalItensService {
         ),
       );
     }
+    if (input.motivoRevisao) {
+      conditions.push(
+        sql`${input.motivoRevisao} = ANY(${documentosFiscaisItens.cfopMotivosRevisao})`,
+      );
+    }
     if (input.dataInicio) {
       conditions.push(gte(documentosFiscais.dataEmissao, input.dataInicio));
     }
@@ -692,6 +700,13 @@ export class FiscalItensService {
           item.tipoOperacaoEscriturada as 'ENTRADA' | 'SAIDA',
         )
       : null;
+    const legado =
+      item.cfopRevisaoNecessaria &&
+      item.cfopMotivosRevisao.length === 0 &&
+      cfopConvertido !== item.cfopXml &&
+      item.cfopOrigemResolucao !== 'PENDENTE_CLASSIFICACAO' &&
+      !item.cfopManual;
+    const cfopSugerido = item.cfopSugerido ?? (legado ? cfopConvertido : null);
     return {
       id: item.id,
       documento_fiscal_id: item.documentoFiscalId,
@@ -705,13 +720,17 @@ export class FiscalItensService {
         cfop_xml: item.cfopXml,
         cfop: item.cfop,
         revisao_necessaria: item.cfopRevisaoNecessaria,
-        cfop_sugerido:
-          item.cfopRevisaoNecessaria &&
-          cfopConvertido !== item.cfopXml &&
-          item.cfopOrigemResolucao !== 'PENDENTE_CLASSIFICACAO' &&
-          !item.cfopManual
-            ? cfopConvertido
+        cfop_sugerido: cfopSugerido,
+        // PERSISTIDO: gravado pela decisão. DERIVADO_LEGADO: item anterior ao
+        // contrato de motivos, sugestão reconstruída por troca de prefixo até
+        // o próximo reprocessamento.
+        cfop_sugerido_origem: item.cfopSugerido
+          ? 'PERSISTIDO'
+          : cfopSugerido
+            ? 'DERIVADO_LEGADO'
             : null,
+        motivos_revisao: item.cfopMotivosRevisao,
+        situacao_item: situacaoDoItem(item),
         destinacao_mercadoria: item.destinacaoMercadoria,
         destinacao_efetiva:
           item.destinacaoMercadoria ??

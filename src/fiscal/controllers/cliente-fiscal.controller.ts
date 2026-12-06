@@ -414,6 +414,7 @@ export class ClienteFiscalController {
       dataInicio: parseFiscalStartDate(query.dataInicio),
       dataFim: parseFiscalEndDate(query.dataFim),
       revisaoNecessaria: parseOptionalBoolean(query.revisaoNecessaria),
+      motivoRevisao: query.motivoRevisao,
       pagination,
     });
     return buildPaginatedResponse(result.data, result.total, pagination);
@@ -475,6 +476,7 @@ export class ClienteFiscalController {
       dataInicio: parseFiscalStartDate(query.dataInicio),
       dataFim: parseFiscalEndDate(query.dataFim),
       revisaoNecessaria: parseOptionalBoolean(query.revisaoNecessaria),
+      motivoRevisao: query.motivoRevisao,
       pagination,
     });
     return buildPaginatedResponse(result.data, result.total, pagination);

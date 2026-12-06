@@ -1,0 +1,11 @@
+-- Item fora de revisão precisa ter CFOP do sentido escriturado.
+-- NOT VALID: vale para toda escrita nova sem exigir que o legado já esteja
+-- limpo. Antes de validar em cada ambiente, confira as violações:
+--   SELECT count(*) FROM documentos_fiscais_itens
+--   WHERE NOT (cfop_revisao_necessaria
+--     OR (tipo_operacao_escriturada = 'ENTRADA' AND cfop ~ '^[123]')
+--     OR (tipo_operacao_escriturada = 'SAIDA' AND cfop ~ '^[567]'));
+-- e, com zero, rode:
+--   ALTER TABLE documentos_fiscais_itens
+--     VALIDATE CONSTRAINT chk_item_cfop_sentido_definitivo;
+ALTER TABLE "documentos_fiscais_itens" ADD CONSTRAINT "chk_item_cfop_sentido_definitivo" CHECK ("documentos_fiscais_itens"."cfop_revisao_necessaria" OR ("documentos_fiscais_itens"."tipo_operacao_escriturada" = 'ENTRADA' AND "documentos_fiscais_itens"."cfop" ~ '^[123]') OR ("documentos_fiscais_itens"."tipo_operacao_escriturada" = 'SAIDA' AND "documentos_fiscais_itens"."cfop" ~ '^[567]')) NOT VALID;

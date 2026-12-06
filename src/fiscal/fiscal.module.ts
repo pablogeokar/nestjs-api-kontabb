@@ -24,6 +24,7 @@ import { FiscalItensService } from './services/fiscal-itens.service';
 import { CfopService } from './services/cfop.service';
 import { FiscalRuleEngineService } from './services/fiscal-rule-engine.service';
 import { EscrituracaoFiscalService } from './services/escrituracao-fiscal.service';
+import { ExclusaoDocumentoFiscalService } from './services/exclusao-documento-fiscal.service';
 import { CiapService } from './services/ciap.service';
 import { DifalEntradaService } from './services/difal-entrada.service';
 import { FiscalGuiasService } from './services/fiscal-guias.service';
@@ -125,6 +126,7 @@ import { RecuperacaoPortalService } from './services/recuperacao-portal.service'
     FiscalRuleEngineService,
     FiscalCteService,
     EscrituracaoFiscalService,
+    ExclusaoDocumentoFiscalService,
     EfdIcmsIpiService,
     SpedConfiguracaoService,
     SpedApuracaoContextoService,

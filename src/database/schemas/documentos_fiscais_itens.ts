@@ -55,6 +55,23 @@ export const documentosFiscaisItens = pgTable(
     cfopManual: boolean('cfop_manual').notNull().default(false),
     cfopOrigemResolucao: varchar('cfop_origem_resolucao', { length: 30 }),
     cfopMotivoResolucao: text('cfop_motivo_resolucao'),
+    // Contrato de revisão do item: sugestão persistida (com a evidência de que
+    // foi calculada) e motivos estáveis (ver fiscal/services/motivos-item-fiscal.ts).
+    cfopSugerido: varchar('cfop_sugerido', { length: 4 }),
+    cfopMotivosRevisao: text('cfop_motivos_revisao')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    // Efeito tributário da REGRA FISCAL explícita que decidiu o CFOP do item.
+    // Só é preenchido quando a origem é regra de cliente/global; `NULL` significa
+    // "sem regra explícita" e os consumidores seguem CFOP + CST/CSOSN. Um valor
+    // `false` em `regra_apropria_credito_icms` veda o crédito de ICMS nos
+    // livros, na apuração e na EFD, como já faz o simulador.
+    regraAplicadaId: uuid('regra_aplicada_id'),
+    regraApropriaCreditoIcms: boolean('regra_apropria_credito_icms'),
+    regraApropriaCreditoIpi: boolean('regra_apropria_credito_ipi'),
+    regraExigeCiap: boolean('regra_exige_ciap'),
+    regraExigeDifalEntrada: boolean('regra_exige_difal_entrada'),
 
     unidadeComercial: varchar('unidade_comercial', { length: 10 }).notNull(),
     quantidadeComercial: numeric('quantidade_comercial', {
@@ -343,6 +360,13 @@ export const documentosFiscaisItens = pgTable(
       sql`${table.origemMercadoria} IS NULL OR ${table.origemMercadoria} ~ '^[0-8]$'`,
     ),
     check('chk_item_cfop', sql`${table.cfop} ~ '^[1-7][0-9]{3}$'`),
+    // Item definitivo (fora de revisão) tem CFOP do sentido escriturado.
+    // Pendentes podem guardar um provisório, inclusive a decisão manual
+    // preservada que ficou incompatível. Migração adiciona como NOT VALID.
+    check(
+      'chk_item_cfop_sentido_definitivo',
+      sql`${table.cfopRevisaoNecessaria} OR (${table.tipoOperacaoEscriturada} = 'ENTRADA' AND ${table.cfop} ~ '^[123]') OR (${table.tipoOperacaoEscriturada} = 'SAIDA' AND ${table.cfop} ~ '^[567]')`,
+    ),
     check(
       'chk_item_cfop_xml',
       sql`${table.cfopXml} IS NULL OR ${table.cfopXml} ~ '^[1-7][0-9]{3}$'`,

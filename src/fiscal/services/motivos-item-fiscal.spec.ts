@@ -1,0 +1,70 @@
+import {
+  camposContratoItem,
+  ehMotivoItemFiscal,
+  MOTIVOS_ITEM_FISCAL,
+  situacaoDoItem,
+  unirMotivos,
+} from './motivos-item-fiscal';
+
+describe('contrato de motivos do item', () => {
+  it('mantém os códigos estáveis exigidos pelo contrato', () => {
+    expect([...MOTIVOS_ITEM_FISCAL]).toEqual(
+      expect.arrayContaining([
+        'SENTIDO_INDETERMINADO',
+        'XML_INDISPONIVEL',
+        'XML_DIVERGENTE',
+        'REFERENCIA_PENDENTE',
+        'DESTINACAO_AMBIGUA',
+        'REGRA_INATIVA',
+        'REGRA_CONFLITANTE',
+        'DECISAO_MANUAL_INCOMPATIVEL',
+      ]),
+    );
+    expect(ehMotivoItemFiscal('REGRA_CONFLITANTE')).toBe(true);
+    expect(ehMotivoItemFiscal('qualquer')).toBe(false);
+  });
+
+  it('une motivos sem duplicar, em ordem estável do catálogo', () => {
+    expect(
+      unirMotivos(['REGRA_INATIVA', 'SENTIDO_INDETERMINADO'], undefined, [
+        'REGRA_INATIVA',
+      ]),
+    ).toEqual(['SENTIDO_INDETERMINADO', 'REGRA_INATIVA']);
+  });
+
+  it('só grava sugestão e motivos quando o item está em revisão', () => {
+    expect(
+      camposContratoItem({
+        revisaoNecessaria: true,
+        cfopSugerido: '1403',
+        motivosRevisao: ['DESTINACAO_AMBIGUA'],
+      }),
+    ).toEqual({
+      cfopSugerido: '1403',
+      cfopMotivosRevisao: ['DESTINACAO_AMBIGUA'],
+    });
+    expect(
+      camposContratoItem({
+        revisaoNecessaria: false,
+        cfopSugerido: '1403',
+        motivosRevisao: ['DESTINACAO_AMBIGUA'],
+      }),
+    ).toEqual({ cfopSugerido: null, cfopMotivosRevisao: [] });
+  });
+
+  it('situação do item não promove legado a definitivo', () => {
+    const base = {
+      cfopRevisaoNecessaria: false,
+      cfopManual: false,
+      cfopOrigemResolucao: 'GLOBAL',
+    };
+    expect(situacaoDoItem(base)).toBe('DEFINITIVO');
+    expect(situacaoDoItem({ ...base, cfopOrigemResolucao: null })).toBe(
+      'LEGADO',
+    );
+    expect(situacaoDoItem({ ...base, cfopManual: true })).toBe('MANUAL');
+    expect(situacaoDoItem({ ...base, cfopRevisaoNecessaria: true })).toBe(
+      'REVISAO',
+    );
+  });
+});
