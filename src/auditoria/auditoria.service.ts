@@ -63,7 +63,10 @@ function contem(busca: string) {
 }
 
 function termoDaAcao(busca: string) {
-  return busca.normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/\s+/g, '_');
+  return busca
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/\s+/g, '_');
 }
 
 @Injectable()
