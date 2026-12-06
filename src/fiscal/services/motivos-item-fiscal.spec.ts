@@ -9,18 +9,23 @@ import {
 
 describe('contrato de motivos do item', () => {
   it('mantém os códigos estáveis exigidos pelo contrato', () => {
-    expect([...MOTIVOS_ITEM_FISCAL]).toEqual(
-      expect.arrayContaining([
-        'SENTIDO_INDETERMINADO',
-        'XML_INDISPONIVEL',
-        'XML_DIVERGENTE',
-        'REFERENCIA_PENDENTE',
-        'DESTINACAO_AMBIGUA',
-        'REGRA_INATIVA',
-        'REGRA_CONFLITANTE',
-        'DECISAO_MANUAL_INCOMPATIVEL',
-      ]),
-    );
+    // Lista completa e na ordem do catálogo. Mudou? Atualize também
+    // web/components/fiscal/motivos-revisao.ts e o teste do frontend
+    // (docs/fiscal-escrituracao-inteligente.md, "Catálogo de motivos").
+    expect([...MOTIVOS_ITEM_FISCAL]).toEqual([
+      'SENTIDO_INDETERMINADO',
+      'XML_INDISPONIVEL',
+      'XML_DIVERGENTE',
+      'REFERENCIA_PENDENTE',
+      'DESTINACAO_AMBIGUA',
+      'REGRA_INATIVA',
+      'REGRA_CONFLITANTE',
+      'DECISAO_MANUAL_INCOMPATIVEL',
+      'CLASSIFICACAO_PENDENTE',
+      'CFOP_NAO_CADASTRADO',
+      'CFOP_DESTINO_NAO_CADASTRADO',
+      'CFOP_SAIDA_PENDENTE',
+    ]);
     expect(ehMotivoItemFiscal('REGRA_CONFLITANTE')).toBe(true);
     expect(ehMotivoItemFiscal('qualquer')).toBe(false);
   });
