@@ -2,7 +2,12 @@ import {
   camposClassificacao,
   normalizarFornecedor,
 } from './classificacao-destinacao.service';
-import { adquirirLockDocumento } from './fiscal-lock-protocol';
+import {
+  adquirirLockDocumento,
+  competenciaFechamentoDocumento,
+  resolverEscopoFechamentoDocumento,
+  travarFechamentoEscopo,
+} from './fiscal-lock-protocol';
 import { efeitoRegraDoItem, SEM_EFEITO_DE_REGRA } from './efeito-regra-item';
 import {
   camposContratoItem,
@@ -30,10 +35,7 @@ import {
   FiscalRuleEngineService,
   type DestinacaoMercadoria,
 } from './fiscal-rule-engine.service';
-import {
-  FiscalClosingService,
-  type FechamentoEscopo,
-} from './fiscal-closing.service';
+import { FiscalClosingService } from './fiscal-closing.service';
 
 // Handle de transação do drizzle, derivado do callback de `db.transaction`.
 // Usado para encadear a participação no lock de escopo (R1.6) dentro da mesma
@@ -46,7 +48,6 @@ type FiscalTx = Parameters<
 // documento de uma competência, logo altera as ENTRADAS do fechamento da EFD
 // ICMS/IPI daquele período. Mutações desses dados devem participar do lock do
 // mesmo escopo (R1.6).
-const OBRIGACAO_FECHAMENTO_REGRA = 'EFD_ICMS_IPI' as const;
 
 type RegraRow = typeof regrasFiscais.$inferSelect;
 
@@ -598,6 +599,41 @@ export class RegrasFiscaisService {
   }
 
   /**
+   * A releitura sob lock deve encontrar o mesmo documento e a mesma
+   * competência da leitura que escolheu os locks; se mudou, os locks
+   * adquiridos não protegem o escopo certo e a edição precisa ser refeita.
+   */
+  private exigirItemEstavel(
+    previo: {
+      dataEmissaoFiscal: string | null;
+      dataEmissao: Date | null;
+      chaveAcesso: string;
+    },
+    atual:
+      | {
+          dataEmissaoFiscal: string | null;
+          dataEmissao: Date | null;
+          chaveAcesso: string;
+        }
+      | undefined,
+  ): asserts atual is NonNullable<typeof atual> {
+    if (!atual) throw new NotFoundException('Item fiscal não encontrado.');
+    if (
+      previo.chaveAcesso !== atual.chaveAcesso ||
+      competenciaFechamentoDocumento(
+        previo.dataEmissaoFiscal,
+        previo.dataEmissao,
+      ) !==
+        competenciaFechamentoDocumento(
+          atual.dataEmissaoFiscal,
+          atual.dataEmissao,
+        )
+    )
+      throw new ConflictException(
+        'O documento foi alterado por outra operação. Recarregue e tente novamente.',
+      );
+  }
+  /**
    * Participação da edição de regra/CFOP no lock/versionamento do fechamento
    * (R1.6, tarefa 3.4).
    *
@@ -624,35 +660,6 @@ export class RegrasFiscaisService {
    * é correto porque sem (cliente, competência) não existe uma chave de escopo
    * para serializar.
    */
-  /**
-   * A releitura sob lock deve encontrar o mesmo documento e a mesma
-   * competência da leitura que escolheu os locks; se mudou, os locks
-   * adquiridos não protegem o escopo certo e a edição precisa ser refeita.
-   */
-  private exigirItemEstavel(
-    previo: {
-      dataEmissaoFiscal: string | null;
-      dataEmissao: Date | null;
-      chaveAcesso: string;
-    },
-    atual:
-      | {
-          dataEmissaoFiscal: string | null;
-          dataEmissao: Date | null;
-          chaveAcesso: string;
-        }
-      | undefined,
-  ): asserts atual is NonNullable<typeof atual> {
-    if (!atual) throw new NotFoundException('Item fiscal não encontrado.');
-    if (
-      previo.chaveAcesso !== atual.chaveAcesso ||
-      this.competenciaEmissao(previo.dataEmissaoFiscal, previo.dataEmissao) !==
-        this.competenciaEmissao(atual.dataEmissaoFiscal, atual.dataEmissao)
-    )
-      throw new ConflictException(
-        'O documento foi alterado por outra operação. Recarregue e tente novamente.',
-      );
-  }
   private async comLockFechamentoItem<T>(
     tx: FiscalTx,
     origem: {
@@ -666,62 +673,11 @@ export class RegrasFiscaisService {
   ): Promise<T> {
     if (origem.clienteId && origem.chaveAcesso)
       await adquirirLockDocumento(tx, origem.clienteId, origem.chaveAcesso);
-    const escopo = this.resolverEscopoFechamento(origem);
-    if (!escopo) {
-      // Sem (cliente, competência) a escrita não mapeia para um fechamento
-      // concreto — nada a serializar; segue direto.
-      return fn();
-    }
-    return this.closing.withEscopoLock(tx, escopo, async () => {
-      await this.closing.sinalizarRevisaoPosFechamento(tx, escopo);
-      return fn();
-    });
-  }
-
-  /**
-   * Resolve o escopo de fechamento (cliente/EFD ICMS-IPI/competência) a partir
-   * da data fiscal de emissão do documento, ou `null` quando não há escopo
-   * concreto (sem cliente ou sem data de emissão). A competência é 'AAAA-MM'
-   * derivada de `dataEmissaoFiscal` (preferida) ou do timestamp `dataEmissao`.
-   */
-  private resolverEscopoFechamento(origem: {
-    clienteId: string | null;
-    dataEmissaoFiscal: string | null;
-    dataEmissao: Date | null;
-  }): FechamentoEscopo | null {
-    if (!origem.clienteId) return null;
-    const competencia = this.competenciaEmissao(
-      origem.dataEmissaoFiscal,
-      origem.dataEmissao,
-    );
-    if (!competencia) return null;
-    return {
-      clienteId: origem.clienteId,
-      obrigacao: OBRIGACAO_FECHAMENTO_REGRA,
-      competencia,
-    };
-  }
-
-  /**
-   * Deriva a competência 'AAAA-MM' da emissão fiscal: prioriza a data fiscal
-   * `date` ('AAAA-MM-DD') e cai para o mês (UTC) do timestamp de emissão,
-   * espelhando o recorte de EMISSAO da seleção de período. Retorna `null`
-   * quando nenhuma das duas está disponível.
-   */
-  private competenciaEmissao(
-    dataEmissaoFiscal: string | null,
-    dataEmissao: Date | null,
-  ): string | null {
-    const match = /^(\d{4})-(0[1-9]|1[0-2])-\d{2}$/.exec(
-      dataEmissaoFiscal ?? '',
-    );
-    if (match) return `${match[1]}-${match[2]}`;
-    if (dataEmissao instanceof Date && !Number.isNaN(dataEmissao.getTime())) {
-      return `${dataEmissao.getUTCFullYear()}-${String(
-        dataEmissao.getUTCMonth() + 1,
-      ).padStart(2, '0')}`;
-    }
-    return null;
+    // Sem (cliente, competência) a escrita não mapeia para um fechamento
+    // concreto: nada a serializar.
+    const escopo = resolverEscopoFechamentoDocumento(origem);
+    if (escopo) await travarFechamentoEscopo(this.closing, tx, escopo);
+    return fn();
   }
 
   private async buscarRegra(
