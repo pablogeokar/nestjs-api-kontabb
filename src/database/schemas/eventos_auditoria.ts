@@ -31,5 +31,6 @@ export const eventosAuditoria = pgTable(
       table.criadoEm,
     ),
     index('idx_eventos_auditoria_ator').on(table.atorUserId, table.criadoEm),
+    index('idx_eventos_auditoria_criacao').on(table.criadoEm, table.id),
   ],
 );

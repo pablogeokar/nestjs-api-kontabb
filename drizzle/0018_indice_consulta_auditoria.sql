@@ -1,0 +1,1 @@
+CREATE INDEX "idx_eventos_auditoria_criacao" ON "eventos_auditoria" USING btree ("criado_em","id");
