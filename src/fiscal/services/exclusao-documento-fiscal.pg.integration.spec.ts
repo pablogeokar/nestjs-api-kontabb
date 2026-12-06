@@ -12,6 +12,7 @@ import {
   ExclusaoDocumentoFiscalService,
   MOTIVO_CTE_EXCLUIVEL,
 } from './exclusao-documento-fiscal.service';
+import { DistribuicaoDfeService } from './distribuicao-dfe.service';
 import { FiscalClosingService } from './fiscal-closing.service';
 import { FiscalPeriodSelectionService } from './fiscal-period-selection.service';
 
@@ -224,6 +225,29 @@ suite('exclusão de documento fiscal com PostgreSQL isolado', () => {
     ).rejects.toThrow(ConflictException);
     expect(await existe(id)).toBe(true);
     expect(deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('a listagem de documentos marca exclusao_permitida só no CT-e elegível', async () => {
+    const elegivel = await criarCte();
+    const outroMotivo = await criarCte({ motivo: 'CTE_CANCELADO' });
+    const nfe = await criarCte({ tipoDocumento: 'NFE' });
+    const distribuicao = new DistribuicaoDfeService(
+      { db } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const lista = await distribuicao.listDocumentosFiscais({
+      clienteId,
+      pagination: { page: 1, limit: 100, offset: 0 },
+    } as never);
+    const flag = (id: string) =>
+      lista.data.find((d) => d.id === id)?.exclusao_permitida;
+    expect(flag(elegivel.id)).toBe(true);
+    expect(flag(outroMotivo.id)).toBe(false);
+    expect(flag(nfe.id)).toBe(false);
   });
 
   it('documento inexistente é 404', async () => {

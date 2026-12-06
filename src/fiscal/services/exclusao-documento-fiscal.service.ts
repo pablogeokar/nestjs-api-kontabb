@@ -50,11 +50,14 @@ export function documentoPodeSerExcluido(documento: {
  * informar à tela onde mostrar o botão. O backend revalida na exclusão.
  */
 export function documentoPodeSerExcluidoSql() {
-  return sql<boolean>`(${documentosFiscais.tipoDocumento} = 'CTE'
-    AND ${documentosFiscais.escrituracaoStatus} = 'NAO_ESCRITURAVEL'
+  // Colunas qualificadas à mão: numa consulta de tabela única o Drizzle omite
+  // o nome da tabela, e `"id"` dentro da subconsulta passaria a apontar para a
+  // própria escrituração do CT-e (o EXISTS daria sempre falso).
+  return sql<boolean>`(${sql.raw('"documentos_fiscais"."tipo_documento"')} = 'CTE'
+    AND ${sql.raw('"documentos_fiscais"."escrituracao_status"')} = 'NAO_ESCRITURAVEL'
     AND EXISTS (
       SELECT 1 FROM documentos_fiscais_cte_escrituracao cte_exclusao
-      WHERE cte_exclusao.documento_fiscal_id = ${documentosFiscais.id}
+      WHERE cte_exclusao.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
         AND cte_exclusao.escrituravel = false
         AND cte_exclusao.motivo_nao_escrituravel = ${MOTIVO_CTE_EXCLUIVEL}
     ))`;
