@@ -8,6 +8,12 @@ import {
   EscrituracaoFiscalService,
   XML_PARSE_BATCH_SIZE,
 } from './escrituracao-fiscal.service';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+// A aptidão é gravada pela reavaliação única (coberta com PostgreSQL); a
+// projeção que a prévia mostra é testada em `reprocessamento-previa.spec.ts`.
+jest.mock('./fiscal-aptidao-pos-reconciliacao', () => ({
+  reavaliarDocumentoPosReconciliacao: jest.fn().mockResolvedValue(null),
+}));
 
 describe('EscrituracaoFiscalService', () => {
   it('reprocessa cabeçalho e itens preservando CFOP XML e gravando o equivalente', async () => {
@@ -104,10 +110,15 @@ describe('EscrituracaoFiscalService', () => {
     });
     expect(updates).toHaveLength(2);
     expect(updates[1].table).toBe(documentosFiscais);
+    // O cabeçalho não decide a aptidão; a reavaliação única decide depois.
+    expect(updates[1].values).not.toHaveProperty('escrituracaoStatus');
+    expect(reavaliarDocumentoPosReconciliacao).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'doc-1',
+    );
     expect(updates[1].values).toMatchObject({
       tpNfXml: '1',
       tipoOperacaoEscriturada: 'ENTRADA',
-      escrituracaoStatus: 'PENDENTE_REVISAO',
     });
     // Falha de leitura não grava integridade: não há conferência a regredir.
     expect(updates[1].values).not.toHaveProperty('integridadeStatus');
@@ -126,7 +137,7 @@ describe('EscrituracaoFiscalService', () => {
     expect(storage.download).toHaveBeenCalledWith('documento.xml');
   });
 
-  it('falha temporária de XML preserva a conferência anterior OK e a aptidão', async () => {
+  it('falha temporária de XML não grava integridade nem decide a aptidão no cabeçalho', async () => {
     const queryResults = [
       [{ id: 'cliente-1', cnpj: '12345678000195' }],
       [
@@ -222,10 +233,15 @@ describe('EscrituracaoFiscalService', () => {
     });
     expect(updates).toHaveLength(2);
     expect(updates[1].table).toBe(documentosFiscais);
+    // O cabeçalho não decide a aptidão; a reavaliação única decide depois.
+    expect(updates[1].values).not.toHaveProperty('escrituracaoStatus');
+    expect(reavaliarDocumentoPosReconciliacao).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'doc-1',
+    );
     expect(updates[1].values).toMatchObject({
       tpNfXml: '1',
       tipoOperacaoEscriturada: 'ENTRADA',
-      escrituracaoStatus: 'ESCRITURADO',
     });
     // Falha de leitura não grava integridade: não há conferência a regredir.
     expect(updates[1].values).not.toHaveProperty('integridadeStatus');
@@ -337,6 +353,12 @@ describe('EscrituracaoFiscalService', () => {
     });
     expect(updates).toHaveLength(2);
     expect(updates[1].table).toBe(documentosFiscais);
+    // O cabeçalho não decide a aptidão; a reavaliação única decide depois.
+    expect(updates[1].values).not.toHaveProperty('escrituracaoStatus');
+    expect(reavaliarDocumentoPosReconciliacao).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'doc-1',
+    );
     expect(analisarSentidoOperacao).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
@@ -350,7 +372,6 @@ describe('EscrituracaoFiscalService', () => {
     expect(updates[1].values).toMatchObject({
       tpNfXml: '1',
       tipoOperacaoEscriturada: 'ENTRADA',
-      escrituracaoStatus: 'PENDENTE_REVISAO',
     });
     // Falha de leitura não grava integridade: não há conferência a regredir.
     expect(updates[1].values).not.toHaveProperty('integridadeStatus');
@@ -364,7 +385,7 @@ describe('EscrituracaoFiscalService', () => {
     expect(storage.download).toHaveBeenCalledWith('documento.xml');
   });
 
-  it('reprocessar nota com operação não realizada preserva o bloqueio', async () => {
+  it('reprocessar nota com operação não realizada deixa o bloqueio para a reavaliação', async () => {
     const queryResults = [
       [{ id: 'cliente-1', cnpj: '12345678000195' }],
       [
@@ -460,11 +481,15 @@ describe('EscrituracaoFiscalService', () => {
     });
     expect(updates).toHaveLength(2);
     expect(updates[1].table).toBe(documentosFiscais);
+    // O cabeçalho não decide a aptidão; a reavaliação única decide depois.
+    expect(updates[1].values).not.toHaveProperty('escrituracaoStatus');
+    expect(reavaliarDocumentoPosReconciliacao).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'doc-1',
+    );
     expect(updates[1].values).toMatchObject({
       tpNfXml: '1',
       tipoOperacaoEscriturada: 'ENTRADA',
-      escriturado: false,
-      escrituracaoStatus: 'NAO_ESCRITURAVEL',
     });
     // Falha de leitura não grava integridade: não há conferência a regredir.
     expect(updates[1].values).not.toHaveProperty('integridadeStatus');
@@ -708,7 +733,6 @@ describe('preservação de decisões no reprocessamento', () => {
     });
     expect(updates[1]).toMatchObject({
       tipoOperacaoEscriturada: 'SAIDA',
-      escrituracaoStatus: 'PENDENTE_REVISAO',
     });
   });
 

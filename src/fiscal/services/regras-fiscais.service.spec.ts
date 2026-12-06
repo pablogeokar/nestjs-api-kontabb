@@ -1,5 +1,17 @@
 import { NotFoundException } from '@nestjs/common';
 import { RegrasFiscaisService } from './regras-fiscais.service';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+// A reavaliação lê e grava o documento no banco; é coberta pelos testes com
+// PostgreSQL. Aqui basta saber que a edição a chama depois de gravar o item.
+jest.mock('./fiscal-aptidao-pos-reconciliacao', () => ({
+  reavaliarDocumentoPosReconciliacao: jest.fn().mockResolvedValue({
+    aptidao: {
+      escriturado: true,
+      escrituracaoStatus: 'ESCRITURADO',
+      motivos: [],
+    },
+  }),
+}));
 
 // Double do FiscalClosingService (tarefas 3.4/3.5) para os caminhos de edição
 // de regra/CFOP que participam do fechamento. `withEscopoLock` apenas executa a
@@ -355,6 +367,12 @@ describe('RegrasFiscaisService', () => {
       expect.anything(),
       escopoEsperado,
     );
+    // A aptidão do documento sai da reavaliação única, depois de gravar.
+    expect(reavaliarDocumentoPosReconciliacao).toHaveBeenCalledWith(
+      expect.anything(),
+      'doc-1',
+    );
+    expect(result.escrituracao_status).toBe('ESCRITURADO');
   });
 
   it('editarCfopCte participa do lock de escopo e sinaliza revisão (R1.6)', async () => {

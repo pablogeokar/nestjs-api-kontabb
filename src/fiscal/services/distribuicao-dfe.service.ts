@@ -8,7 +8,6 @@ import {
 import {
   eq,
   and,
-  count,
   sql,
   desc,
   asc,
@@ -40,7 +39,6 @@ import {
 import {
   controleNsu,
   documentosFiscais,
-  documentosFiscaisItens,
   eventosFiscais,
   certificadosDigitais,
   clientes,
@@ -55,14 +53,7 @@ import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconci
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 import type { RegimeTributario } from '../../clientes/clientes.types';
 import { fiscalXmlObjectKey } from '../fiscal-xml-object-key';
-import {
-  buildDocumentoFiscalSpedMetadata,
-  documentoNfePrecisaRevisao,
-} from './documento-fiscal-sped-metadata';
-import {
-  aptidaoParaUpdate,
-  decidirAptidaoDocumento,
-} from './politica-aptidao-documento';
+import { buildDocumentoFiscalSpedMetadata } from './documento-fiscal-sped-metadata';
 import { FiscalClosingService } from './fiscal-closing.service';
 import {
   adquirirLockDocumento,
@@ -1024,22 +1015,15 @@ export class DistribuicaoDfeService {
    * Registra evento de manifestação no banco.
    */
   /**
-   * Locks do protocolo (documento → fechamento) e aptidão decidida sobre o
-   * estado de manifestação lido SOB o lock. A leitura feita antes da
-   * transação pode estar obsoleta se uma manifestação concorrente confirmou
-   * ciência, desconhecimento ou operação não realizada nesse intervalo.
+   * Locks do protocolo (documento → fechamento). A aptidão não é decidida
+   * aqui: `reavaliarDocumentoPosReconciliacao` a calcula depois de gravar,
+   * lendo sob estes locks a manifestação e os itens atuais.
    */
   private async travarDocumentoParaPersistir(
     tx: Parameters<Parameters<DatabaseService['db']['transaction']>[0]>[0],
     clienteId: string,
-    parsed: {
-      chaveAcesso: string;
-      tipoDocumento: string;
-      situacao: string;
-      dataEmissao: Date;
-    },
+    parsed: { chaveAcesso: string; dataEmissao: Date },
     dataEmissaoFiscal: string | null,
-    nfePendenteRevisao: boolean,
   ) {
     await adquirirLockDocumento(tx, clienteId, parsed.chaveAcesso);
     const escopo = resolverEscopoFechamentoDocumento({
@@ -1048,23 +1032,7 @@ export class DistribuicaoDfeService {
       dataEmissao: parsed.dataEmissao,
     });
     if (escopo) await travarFechamentoEscopo(this.closing, tx, escopo);
-    const [atual] = await tx
-      .select({ manifestacaoStatus: documentosFiscais.manifestacaoStatus })
-      .from(documentosFiscais)
-      .where(
-        and(
-          eq(documentosFiscais.clienteId, clienteId),
-          eq(documentosFiscais.chaveAcesso, parsed.chaveAcesso),
-        ),
-      )
-      .limit(1);
-    return decidirAptidaoDocumento({
-      situacao: parsed.situacao,
-      manifestacaoStatus: atual?.manifestacaoStatus,
-      itensPendentes: nfePendenteRevisao ? 1 : 0,
-    });
   }
-
   async registrarManifestacao(input: {
     documentoId: string;
     tipoEvento: string;
@@ -1135,39 +1103,12 @@ export class DistribuicaoDfeService {
       });
 
       if (novoStatus) {
-        // A aptidão é decidida pela política única, com o estado atual do
-        // documento e dos itens lido dentro desta transação (sob o lock acima).
-        const [documento] = await tx
-          .select({
-            situacao: documentosFiscais.situacao,
-            integridadeStatus: documentosFiscais.integridadeStatus,
-          })
-          .from(documentosFiscais)
-          .where(eq(documentosFiscais.id, input.documentoId))
-          .limit(1);
-        const [pendencias] = await tx
-          .select({ total: count() })
-          .from(documentosFiscaisItens)
-          .where(
-            and(
-              eq(documentosFiscaisItens.documentoFiscalId, input.documentoId),
-              eq(documentosFiscaisItens.cfopRevisaoNecessaria, true),
-            ),
-          );
-        const aptidao = decidirAptidaoDocumento({
-          situacao: documento?.situacao,
-          manifestacaoStatus: novoStatus,
-          integridadeStatus: documento?.integridadeStatus,
-          itensPendentes: Number(pendencias?.total ?? 0),
-        });
         await tx
           .update(documentosFiscais)
-          .set({
-            manifestacaoStatus: novoStatus,
-            ...aptidaoParaUpdate(aptidao),
-            atualizadoEm: new Date(),
-          })
+          .set({ manifestacaoStatus: novoStatus, atualizadoEm: new Date() })
           .where(eq(documentosFiscais.id, input.documentoId));
+        // A aptidão sai do estado gravado (sob o lock acima), pela regra única.
+        await reavaliarDocumentoPosReconciliacao(tx, input.documentoId);
       }
     });
   }
@@ -1781,9 +1722,6 @@ export class DistribuicaoDfeService {
             itens: parsed.itens,
           });
     const spedMetadata = buildDocumentoFiscalSpedMetadata(parsed);
-    const nfePendenteRevisao =
-      parsed.tipoDocumento !== 'CTE' &&
-      documentoNfePrecisaRevisao(parsed, escrituracao.itens);
     // Um resumo/evento salvo por uma versao anterior deve ser substituido
     // quando o XML fiscal completo chegar para o mesmo cliente.
     const existing = await this.database.db
@@ -1809,12 +1747,11 @@ export class DistribuicaoDfeService {
       await this.database.db.transaction(async (tx) => {
         // F01: serializa reimportações concorrentes do mesmo documento
         // (manual × DF-e) por cliente + chave, evitando corrida na reconciliação.
-        const aptidao = await this.travarDocumentoParaPersistir(
+        await this.travarDocumentoParaPersistir(
           tx,
           clienteId,
           parsed,
           spedMetadata.dataEmissaoFiscal,
-          nfePendenteRevisao,
         );
         await tx
           .update(documentosFiscais)
@@ -1827,7 +1764,6 @@ export class DistribuicaoDfeService {
             // corrente do XML) via UPDATE — nunca deletando a linha original
             // nem seus itens. A reconciliação abaixo preserva ids e decisões.
             situacao: parsed.situacao,
-            ...(parsed.tipoDocumento !== 'CTE' && aptidaoParaUpdate(aptidao)),
             atualizadoEm: new Date(),
           })
           .where(eq(documentosFiscais.id, existing[0].id));
@@ -1905,23 +1841,20 @@ export class DistribuicaoDfeService {
       // reconciliação também no caminho de substituição (`onConflictDoUpdate`).
       // A chave do lock DEVE ser cliente + chaveAcesso (NÃO o NSU) para que os
       // dois canais convirjam para o mesmo documento lógico.
-      const aptidao = await this.travarDocumentoParaPersistir(
+      await this.travarDocumentoParaPersistir(
         tx,
         clienteId,
         parsed,
         spedMetadata.dataEmissaoFiscal,
-        nfePendenteRevisao,
       );
       const persisted = await tx
         .insert(documentosFiscais)
+        // NF-e entra não escriturável e é reavaliada logo abaixo, na mesma
+        // transação; CT-e não é escriturável neste fluxo.
         .values({
           ...values,
-          ...(parsed.tipoDocumento === 'CTE'
-            ? {
-                escriturado: false,
-                escrituracaoStatus: 'NAO_ESCRITURAVEL' as const,
-              }
-            : aptidaoParaUpdate(aptidao)),
+          escriturado: false,
+          escrituracaoStatus: 'NAO_ESCRITURAVEL' as const,
         })
         .onConflictDoUpdate({
           target: [documentosFiscais.clienteId, documentosFiscais.chaveAcesso],
@@ -1941,12 +1874,10 @@ export class DistribuicaoDfeService {
             situacao: parsed.situacao,
             tipoOperacaoEscriturada: escrituracao.tipoOperacaoEscriturada,
             tpNfXml: parsed.tpNfXml,
-            ...(parsed.tipoDocumento === 'CTE'
-              ? {
-                  escriturado: false,
-                  escrituracaoStatus: 'NAO_ESCRITURAVEL' as const,
-                }
-              : aptidaoParaUpdate(aptidao)),
+            ...(parsed.tipoDocumento === 'CTE' && {
+              escriturado: false,
+              escrituracaoStatus: 'NAO_ESCRITURAVEL' as const,
+            }),
             xmlKey,
             danfeKey: null,
             proximaTentativaXmlEm: null,

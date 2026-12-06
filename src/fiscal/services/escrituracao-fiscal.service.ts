@@ -7,10 +7,7 @@ import {
   lerXmlArmazenado,
   type LeituraXmlArmazenado,
 } from './leitura-xml-armazenado';
-import {
-  aptidaoParaUpdate,
-  decidirAptidaoDocumento,
-} from './politica-aptidao-documento';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
 import type { DestinacaoMercadoria } from './fiscal-rule-engine.service';
 import {
   BadRequestException,
@@ -40,7 +37,6 @@ import {
   type ParametrosResolucaoCfop,
 } from './cfop.service';
 import {
-  documentoTemPendencia,
   type FiltroReprocessamento,
   resumirPlano,
   validarFiltro,
@@ -69,6 +65,7 @@ interface DocumentoReprocessado {
   situacao: string;
   manifestacaoStatus: string;
   integridadeStatus: string;
+  quantidadeItensDeclaradaXml: number | null;
   numeroDocumento: string;
   escrituracaoStatus: string;
   tpNfXml: string | null;
@@ -165,15 +162,7 @@ export class EscrituracaoFiscalService {
   ) {
     validarFiltro(input);
     const plano = await this.montarPlano(input, this.limiteDocumentosPrevia);
-    return resumirPlano(
-      input,
-      plano,
-      new Map(
-        plano.vazio
-          ? []
-          : plano.documentos.map((d) => [d.id, d.integridadeStatus]),
-      ),
-    );
+    return resumirPlano(input, plano);
   }
 
   /**
@@ -219,6 +208,8 @@ export class EscrituracaoFiscalService {
         situacao: documentosFiscais.situacao,
         manifestacaoStatus: documentosFiscais.manifestacaoStatus,
         integridadeStatus: documentosFiscais.integridadeStatus,
+        quantidadeItensDeclaradaXml:
+          documentosFiscais.quantidadeItensDeclaradaXml,
         numeroDocumento: documentosFiscais.numeroDocumento,
         escrituracaoStatus: documentosFiscais.escrituracaoStatus,
         tpNfXml: documentosFiscais.tpNfXml,
@@ -596,10 +587,6 @@ export class EscrituracaoFiscalService {
         ],
       });
       for (const preparado of documentosPreparados) {
-        const pendingReview = documentoTemPendencia(
-          preparado,
-          preparado.documento.integridadeStatus,
-        );
         for (const item of preparado.itens) {
           if (item.resolvido.revisaoNecessaria) itensParaRevisao += 1;
           const alterados = await tx
@@ -647,13 +634,6 @@ export class EscrituracaoFiscalService {
           .set({
             tpNfXml: preparado.tpNfXml,
             tipoOperacaoEscriturada: preparado.tipoOperacao,
-            ...aptidaoParaUpdate(
-              decidirAptidaoDocumento({
-                situacao: preparado.documento.situacao,
-                manifestacaoStatus: preparado.documento.manifestacaoStatus,
-                itensPendentes: pendingReview ? 1 : 0,
-              }),
-            ),
             ...(preparado.parsed
               ? buildDocumentoFiscalSpedMetadata(preparado.parsed)
               : preparado.leitura.estado === 'LIDO'
@@ -667,6 +647,9 @@ export class EscrituracaoFiscalService {
             atualizadoEm: sql`clock_timestamp()`,
           })
           .where(eq(documentosFiscais.id, preparado.documento.id));
+        // A aptidão sai do estado gravado, pela mesma regra dos outros canais
+        // e da prévia (`projetarAptidaoDocumento`).
+        await reavaliarDocumentoPosReconciliacao(tx, preparado.documento.id);
       }
       for (const cte of ctesPreparadas) {
         await tx

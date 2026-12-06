@@ -35,6 +35,10 @@ import {
   resolverEscopoFechamentoDocumento,
 } from './fiscal-lock-protocol';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+import {
+  aptidaoParaUpdate,
+  decidirAptidaoDocumento,
+} from './politica-aptidao-documento';
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 import type { RegimeTributario } from '../../clientes/clientes.types';
 import {
@@ -906,8 +910,8 @@ export class ImportacaoXmlFiscalService {
               itens: documento.itens,
             });
     const spedMetadata = buildDocumentoFiscalSpedMetadata(documento);
-    const nfePendenteRevisao =
-      documento.tipoDocumento !== 'CTE' &&
+    const nfsePendenteRevisao =
+      documento.tipoDocumento === 'NFSE' &&
       documentoNfePrecisaRevisao(documento, escrituracao.itens);
     const revisoes = this.buildReviewIssues({
       target,
@@ -999,17 +1003,21 @@ export class ImportacaoXmlFiscalService {
       situacao: documento.situacao,
       tipoOperacaoEscriturada: escrituracao.tipoOperacaoEscriturada,
       tpNfXml: documento.tpNfXml,
-      escriturado:
-        documento.tipoDocumento !== 'CTE' &&
-        documento.situacao === 'AUTORIZADA',
-      escrituracaoStatus:
-        documento.tipoDocumento === 'CTE'
-          ? ('NAO_ESCRITURAVEL' as const)
-          : documento.situacao !== 'AUTORIZADA'
-            ? ('NAO_ESCRITURAVEL' as const)
-            : nfePendenteRevisao
-              ? ('PENDENTE_REVISAO' as const)
-              : ('ESCRITURADO' as const),
+      // NF-e/NFC-e: valor provisório, recalculado por
+      // `reavaliarDocumentoPosReconciliacao` na mesma transação, depois de
+      // gravar os itens. CT-e não é escriturável neste fluxo; NFS-e não tem
+      // itens de mercadoria nem manifestação.
+      ...(documento.tipoDocumento === 'NFSE'
+        ? aptidaoParaUpdate(
+            decidirAptidaoDocumento({
+              situacao: documento.situacao,
+              itensPendentes: nfsePendenteRevisao ? 1 : 0,
+            }),
+          )
+        : {
+            escriturado: false,
+            escrituracaoStatus: 'NAO_ESCRITURAVEL' as const,
+          }),
       xmlKey,
       danfeKey: null,
       atualizadoEm: new Date(),
@@ -1134,7 +1142,10 @@ export class ImportacaoXmlFiscalService {
             });
             // A aptidão calculada antes da reconciliação vem dos itens recém
             // resolvidos; a final depende dos itens que de fato permaneceram.
-            if (documento.tipoDocumento === 'NFE')
+            if (
+              documento.tipoDocumento === 'NFE' ||
+              documento.tipoDocumento === 'NFCE'
+            )
               await reavaliarDocumentoPosReconciliacao(tx, documentoFiscalId);
             if (ctePreparada) {
               const ctePersistida =

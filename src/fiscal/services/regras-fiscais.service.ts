@@ -8,17 +8,14 @@ import {
   camposContratoItem,
   SEM_PENDENCIA_DE_ITEM,
 } from './motivos-item-fiscal';
-import {
-  aptidaoParaUpdate,
-  decidirAptidaoDocumento,
-} from './politica-aptidao-documento';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, count, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
   classificacaoDestinacaoAprendizado,
@@ -366,38 +363,7 @@ export class RegrasFiscaisService {
               .delete(classificacaoDestinacaoAprendizado)
               .where(eq(classificacaoDestinacaoAprendizado.itemId, item.id));
           }
-          const [documento] = await tx
-            .select()
-            .from(documentosFiscais)
-            .where(eq(documentosFiscais.id, item.documentoFiscalId));
-          const [pendencias] = await tx
-            .select({ total: count() })
-            .from(documentosFiscaisItens)
-            .where(
-              and(
-                eq(
-                  documentosFiscaisItens.documentoFiscalId,
-                  item.documentoFiscalId,
-                ),
-                eq(documentosFiscaisItens.cfopRevisaoNecessaria, true),
-              ),
-            );
-          if (documento)
-            await tx
-              .update(documentosFiscais)
-              .set({
-                ...aptidaoParaUpdate(
-                  decidirAptidaoDocumento({
-                    situacao: documento.situacao,
-                    manifestacaoStatus: documento.manifestacaoStatus,
-                    integridadeStatus: documento.integridadeStatus,
-                    itensPendentes: Number(pendencias?.total ?? 0),
-                  }),
-                ),
-                atualizadoEm: sql`clock_timestamp()`,
-              })
-              .where(eq(documentosFiscais.id, item.documentoFiscalId));
-
+          await reavaliarDocumentoPosReconciliacao(tx, item.documentoFiscalId);
           return {
             id: rows[0].id,
             cfop: rows[0].cfop,
@@ -483,32 +449,11 @@ export class RegrasFiscaisService {
             .where(eq(documentosFiscaisItens.id, registro.item.id))
             .returning();
 
-          const pendencias = await tx
-            .select({ total: count() })
-            .from(documentosFiscaisItens)
-            .where(
-              and(
-                eq(
-                  documentosFiscaisItens.documentoFiscalId,
-                  registro.item.documentoFiscalId,
-                ),
-                eq(documentosFiscaisItens.cfopRevisaoNecessaria, true),
-              ),
-            );
-          const aptidao = decidirAptidaoDocumento({
-            situacao: registro.situacao,
-            manifestacaoStatus: registro.manifestacaoStatus,
-            integridadeStatus: registro.integridadeStatus,
-            itensPendentes: Number(pendencias[0]?.total ?? 0),
-          });
-          await tx
-            .update(documentosFiscais)
-            .set({
-              ...aptidaoParaUpdate(aptidao),
-              atualizadoEm: sql`clock_timestamp()`,
-            })
-            .where(eq(documentosFiscais.id, registro.item.documentoFiscalId));
-
+          const reavaliacao = await reavaliarDocumentoPosReconciliacao(
+            tx,
+            registro.item.documentoFiscalId,
+          );
+          const aptidao = reavaliacao!.aptidao;
           const item = atualizados[0];
           return {
             id: item.id,
