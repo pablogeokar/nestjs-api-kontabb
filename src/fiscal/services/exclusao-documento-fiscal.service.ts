@@ -4,7 +4,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { eq, inArray, or, sql } from 'drizzle-orm';
 import { AppLogger } from '../../common/logger.service';
 import { DatabaseService } from '../../database/database.service';
 import {
@@ -14,7 +14,6 @@ import {
   documentosFiscaisCteEscrituracao,
   documentosFiscaisItens,
   eventosAuditoria,
-  fiscalFechamentos,
 } from '../../database/schema';
 import { StorageService } from '../../storage/storage.service';
 import { FiscalClosingService } from './fiscal-closing.service';
@@ -137,27 +136,12 @@ export class ExclusaoDocumentoFiscalService {
         );
 
       const escopo = resolverEscopoFechamentoDocumento(documento);
-      if (escopo) {
-        await this.closing.withEscopoLock(tx, escopo, async () => {
-          const [fechado] = await tx
-            .select({ obrigacao: fiscalFechamentos.obrigacao })
-            .from(fiscalFechamentos)
-            .where(
-              and(
-                eq(fiscalFechamentos.clienteId, documento.clienteId),
-                eq(fiscalFechamentos.competencia, `${escopo.competencia}-01`),
-                eq(fiscalFechamentos.estado, 'FECHADO'),
-                eq(fiscalFechamentos.corrente, true),
-              ),
-            )
-            .limit(1);
-          if (fechado)
-            throw new ConflictException(
-              `A competência ${escopo.competencia} possui fechamento fiscal (${fechado.obrigacao}) já fechado. Reabra o fechamento antes de excluir o documento.`,
-            );
-        });
-      }
-
+      if (escopo)
+        await this.closing.exigirCompetenciaAbertaParaExclusao(
+          tx,
+          escopo,
+          'o documento',
+        );
       // Vínculo com o CIAP (pelo documento ou por item) impede a exclusão: a
       // FK anularia o vínculo em silêncio.
       const itens = await tx

@@ -613,6 +613,45 @@ export class FiscalClosingService {
   }
 
   /**
+   * Para exclusões: adquire o lock do escopo e recusa a operação quando a
+   * competência tem entrega corrente FECHADA em QUALQUER obrigação. Excluir um
+   * documento muda todas as obrigações do mês, e uma exclusão não abre revisão
+   * (diferente de importar ou editar): ela exige reabrir o fechamento antes.
+   *
+   * @param objeto complemento da mensagem, por exemplo "o documento".
+   */
+  async exigirCompetenciaAbertaParaExclusao(
+    tx: FechamentoTx,
+    escopo: FechamentoEscopo,
+    objeto: string,
+  ): Promise<void> {
+    await this.withEscopoLock(tx, escopo, async () => {
+      const [fechado] = await tx
+        .select({ obrigacao: fiscalFechamentos.obrigacao })
+        .from(fiscalFechamentos)
+        .where(
+          and(
+            eq(fiscalFechamentos.clienteId, escopo.clienteId),
+            eq(
+              fiscalFechamentos.competencia,
+              this.resolverCompetenciaDate(
+                escopo.competencia,
+                escopo.obrigacao,
+              ),
+            ),
+            eq(fiscalFechamentos.estado, 'FECHADO'),
+            eq(fiscalFechamentos.corrente, true),
+          ),
+        )
+        .limit(1);
+      if (fechado)
+        throw new ConflictException(
+          `A competência ${escopo.competencia} possui fechamento fiscal (${fechado.obrigacao}) já fechado. Reabra o fechamento antes de excluir ${objeto}.`,
+        );
+    });
+  }
+
+  /**
    * Sinaliza revisão de uma competência JÁ FECHADA quando uma escrita a afeta
    * (importação, baixa de bem, edição de regra) — tarefa 3.5 (R1.3/R1.4).
    *

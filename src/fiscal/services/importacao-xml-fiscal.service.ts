@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -16,7 +15,6 @@ import {
   clientes,
   documentosFiscais,
   eventosAuditoria,
-  fiscalFechamentos,
 } from '../../database/schema';
 import { StorageService } from '../../storage/storage.service';
 import {
@@ -290,26 +288,11 @@ export class ImportacaoXmlFiscalService {
     let preservadosSefaz = 0;
     const removidos = await this.database.db.transaction(
       async (tx) => {
-        await this.closing.withEscopoLock(tx, escopoFechamento, async () => {
-          const [fechado] = await tx
-            .select({ obrigacao: fiscalFechamentos.obrigacao })
-            .from(fiscalFechamentos)
-            .where(
-              and(
-                eq(fiscalFechamentos.clienteId, cliente.id),
-                eq(fiscalFechamentos.competencia, range.competencia),
-                eq(fiscalFechamentos.estado, 'FECHADO'),
-                eq(fiscalFechamentos.corrente, true),
-              ),
-            )
-            .limit(1);
-          if (fechado) {
-            throw new ConflictException(
-              `A competência ${input.competencia} possui fechamento fiscal (${fechado.obrigacao}) já fechado. Reabra o fechamento antes de excluir a movimentação.`,
-            );
-          }
-        });
-
+        await this.closing.exigirCompetenciaAbertaParaExclusao(
+          tx,
+          escopoFechamento,
+          'a movimentação',
+        );
         const deleted = await tx
           .delete(documentosFiscais)
           .where(and(doMes, eq(documentosFiscais.nsu, 0)))

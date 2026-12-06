@@ -227,6 +227,26 @@ suite('exclusão de documento fiscal com PostgreSQL isolado', () => {
     expect(deleteMany).not.toHaveBeenCalled();
   });
 
+  it('recusa quando outra obrigação da competência está fechada', async () => {
+    const { id } = await criarCte({
+      dataEmissao: new Date('2026-07-10T12:00:00'),
+    });
+    await db.insert(schema.fiscalFechamentos).values({
+      clienteId,
+      obrigacao: 'EFD_CONTRIBUICOES',
+      competencia: '2026-07-01',
+      estado: 'FECHADO',
+      corrente: true,
+      fechadoEm: new Date(),
+      motorVersao: 'teste',
+      hashEntradas: 'b'.repeat(64),
+    } as never);
+    const { service } = servico();
+    await expect(
+      service.excluir({ documentoId: id, actorUserId: ator, requestId: 'r' }),
+    ).rejects.toThrow('EFD_CONTRIBUICOES');
+    expect(await existe(id)).toBe(true);
+  });
   it('a listagem de documentos marca exclusao_permitida só no CT-e elegível', async () => {
     const elegivel = await criarCte();
     const outroMotivo = await criarCte({ motivo: 'CTE_CANCELADO' });
