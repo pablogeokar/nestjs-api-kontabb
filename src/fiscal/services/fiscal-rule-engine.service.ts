@@ -6,6 +6,8 @@ import type { AbrangenciaCfop, TipoOperacaoEscriturada } from './cfop.service';
 import { cfopVedaCreditoIcms } from './decisao-credito';
 import type { MotivoItemFiscal } from './motivos-item-fiscal';
 import {
+  abrangenciaFromCodigo,
+  cfopProvisorio,
   convertDirection,
   ehVendaStComRetencaoAnterior,
 } from './documento-fiscal-operacao';
@@ -298,7 +300,10 @@ export class FiscalRuleEngineService {
 
     // 6. Sem correspondência segura: marca para revisão, sem alterar cegamente.
     return {
-      cfopEscriturado: fallbackCfop(cfopXml[0], input.tipoOperacaoEscriturada),
+      cfopEscriturado: cfopProvisorio(
+        cfopXml[0],
+        input.tipoOperacaoEscriturada,
+      ),
       apropriaCreditoIcms: false,
       apropriaCreditoIpi: false,
       exigeCiap: false,
@@ -716,26 +721,6 @@ function normalizeTaxId(value?: string | null): string {
 
 function tipoOperacaoFromCodigo(codigo: string): TipoOperacaoEscriturada {
   return ['1', '2', '3'].includes(codigo[0]) ? 'ENTRADA' : 'SAIDA';
-}
-
-function abrangenciaFromCodigo(codigo: string): AbrangenciaCfop {
-  if (['1', '5'].includes(codigo[0])) return 'ESTADUAL';
-  if (['2', '6'].includes(codigo[0])) return 'INTERESTADUAL';
-  return 'EXTERIOR';
-}
-
-function fallbackCfop(
-  sourcePrefix: string,
-  tipoOperacao: TipoOperacaoEscriturada,
-): string {
-  if (tipoOperacao === 'ENTRADA') {
-    if (sourcePrefix === '6') return '2949';
-    if (sourcePrefix === '7') return '3949';
-    return '1949';
-  }
-  if (sourcePrefix === '2') return '6949';
-  if (sourcePrefix === '3') return '7949';
-  return '5949';
 }
 
 export function compraClassificavel(cfop: string): boolean {

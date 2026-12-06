@@ -44,6 +44,8 @@ import {
   type RegrasFiscaisCache,
 } from './fiscal-rule-engine.service';
 import {
+  abrangenciaFromCodigo,
+  cfopProvisorio,
   convertDirection,
   ehCfopDevolucaoVenda,
   ehVendaStComRetencaoAnterior,
@@ -556,7 +558,7 @@ export class CfopService {
       return {
         cfop:
           provisorioNoSentidoErrado || pendenciaDeCompraSt
-            ? fallbackCfop(
+            ? cfopProvisorio(
                 normalizeCfop(params.cfopXml)[0],
                 params.tipoOperacaoEscriturada,
               )
@@ -698,7 +700,7 @@ export class CfopService {
     }
 
     return {
-      cfop: fallbackCfop(primeiroDigito, params.tipoOperacaoEscriturada),
+      cfop: cfopProvisorio(primeiroDigito, params.tipoOperacaoEscriturada),
       revisaoNecessaria: true,
       origemResolucao: 'FALLBACK',
       motivosRevisao: [
@@ -763,7 +765,7 @@ export class CfopService {
         : undefined;
     const cfopSugerido = cfopConfirmado ?? sugestaoRevenda;
     return {
-      cfop: fallbackCfop(cfopXml[0], 'SAIDA'),
+      cfop: cfopProvisorio(cfopXml[0], 'SAIDA'),
       revisaoNecessaria: true,
       origemResolucao: 'PENDENTE_CLASSIFICACAO',
       // Devolução: sem compra localizada é referência pendente; com compra, mas
@@ -1117,27 +1119,6 @@ function normalizeCfop(value: string) {
 
 function tipoOperacaoFromCodigo(codigo: string): TipoOperacaoEscriturada {
   return ['1', '2', '3'].includes(codigo[0]) ? 'ENTRADA' : 'SAIDA';
-}
-
-function abrangenciaFromCodigo(codigo: string): AbrangenciaCfop {
-  if (['1', '5'].includes(codigo[0])) return 'ESTADUAL';
-  if (['2', '6'].includes(codigo[0])) return 'INTERESTADUAL';
-  return 'EXTERIOR';
-}
-
-function fallbackCfop(
-  sourcePrefix: string,
-  tipoOperacao: TipoOperacaoEscriturada,
-) {
-  const abrangencia = abrangenciaFromCodigo(sourcePrefix);
-  if (tipoOperacao === 'ENTRADA') {
-    if (abrangencia === 'INTERESTADUAL') return '2949';
-    if (abrangencia === 'EXTERIOR') return '3949';
-    return '1949';
-  }
-  if (abrangencia === 'INTERESTADUAL') return '6949';
-  if (abrangencia === 'EXTERIOR') return '7949';
-  return '5949';
 }
 
 function toCfopResponse(row: typeof cfops.$inferSelect) {
