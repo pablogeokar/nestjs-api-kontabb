@@ -900,6 +900,8 @@ function reprocessFixture(
   ];
   // Consulta de regras ativas, feita só quando algum item já foi decidido por regra.
   if (override.regraAplicadaId) queue.push([]);
+  // Decisões futuras da empresa (nenhuma neste fixture).
+  queue.push([]);
   let index = 0;
   const select = jest.fn(() => ({
     from: () => ({

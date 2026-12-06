@@ -65,6 +65,21 @@ import {
 } from '../services/fiscal-itens.service';
 import { FiscalCteService } from '../services/fiscal-cte.service';
 import { RegrasFiscaisService } from '../services/regras-fiscais.service';
+import { RevisaoCfopService } from '../services/revisao-cfop.service';
+import {
+  CriarDecisaoFuturaDto,
+  ListarDecisoesFuturasDto,
+  NovaVersaoDecisaoFuturaDto,
+  PausarDecisaoFuturaDto,
+  SimularDecisaoFuturaDto,
+  AplicarLoteRevisaoCfopDto,
+  CorrigirCfopRevisaoDto,
+  PreviaLoteRevisaoCfopDto,
+  QueryRevisaoCfopDto,
+} from '../dto/revisao-cfop.dto';
+import { RevisaoCfopLoteService } from '../services/revisao-cfop-lote.service';
+import { RevisaoCfopDecisoesService } from '../services/revisao-cfop-decisoes.service';
+import { RevisaoCfopReaplicacaoService } from '../services/revisao-cfop-reaplicacao.service';
 import { getRequestId, type RequestWithId } from '../../common/request-id';
 import { AnalisarListagemChavesDto } from '../dto/analisar-listagem-chaves.dto';
 import { ExecutarImportacaoChavesDto } from '../dto/executar-importacao-chaves.dto';
@@ -93,6 +108,10 @@ export class AdminFiscalController {
     private readonly importacaoChavesService: ImportacaoChavesFiscalService,
     private readonly fiscalIssLivroService: FiscalIssLivroService,
     private readonly exclusaoDocumento: ExclusaoDocumentoFiscalService,
+    private readonly revisaoCfop: RevisaoCfopService,
+    private readonly revisaoCfopLote: RevisaoCfopLoteService,
+    private readonly decisoesFuturas: RevisaoCfopDecisoesService,
+    private readonly reaplicacao: RevisaoCfopReaplicacaoService,
   ) {}
 
   // ─── Certificados ─────────────────────────────────────────────────────────
@@ -458,6 +477,7 @@ export class AdminFiscalController {
     const pagination = parsePaginationParams(query);
     const result = await this.distribuicaoService.listDocumentosFiscais({
       clienteId: query.clienteId,
+      documentoId: query.documentoId,
       tipoDocumento: query.tipoDocumento,
       excluirTipoDocumento: query.excluirTipoDocumento,
       situacao: query.situacao,
@@ -532,6 +552,299 @@ export class AdminFiscalController {
     return { data };
   }
 
+  @Get('revisao-cfop/itens')
+  @ApiOperation({
+    summary: 'Fila de revisão de CFOP',
+    description:
+      'Itens correntes de NF-e e NFC-e com pendência de CFOP da empresa, no intervalo de emissão da competência (data de emissão fiscal; sem ela, o dia UTC do timestamp). Uma linha por item, com elegibilidade para correção pela fila, motivo de bloqueio e versão do item.',
+  })
+  async listarRevisaoCfop(@Query() query: QueryRevisaoCfopDto) {
+    const pagination = parsePaginationParams(query);
+    const result = await this.revisaoCfop.listar({
+      clienteId: query.clienteId,
+      competencia: query.competencia,
+      dataInicio: query.dataInicio,
+      dataFim: query.dataFim,
+      filtros: {
+        cfopXml: query.cfopXml,
+        cfop: query.cfop,
+        ncm: query.ncm,
+        motivo: query.motivo,
+        tipoOperacao: query.tipoOperacao,
+        produto: query.produto,
+        numeroDocumento: query.numeroDocumento,
+        elegibilidade: query.elegibilidade,
+        semelhanteA: query.semelhanteA,
+        codigoProduto: query.codigoProduto,
+        contraparte: query.contraparte,
+      },
+      pagination,
+    });
+    return {
+      ...buildPaginatedResponse(result.data, result.total, pagination),
+      totais: result.totais,
+    };
+  }
+  @Post('revisao-cfop/previa')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Prévia de um lote de revisão de CFOP',
+    description:
+      'Resolve no servidor o conjunto escolhido (IDs, ou todos os itens dos filtros menos as exclusões), valida cada linha com o CFOP de destino e guarda o plano por 30 minutos. Até 500 itens elegíveis por lote.',
+  })
+  async previaLoteRevisaoCfop(
+    @Body() body: PreviaLoteRevisaoCfopDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    const porGrupos = Boolean(body.grupos?.length);
+    if (
+      porGrupos
+        ? Boolean(body.itemIds?.length)
+        : Boolean(body.itemIds?.length) === Boolean(body.filtros)
+    )
+      throw new BadRequestException(
+        'Informe a seleção por itens (itemIds), por filtros ou por produtos (grupos), uma só.',
+      );
+    const data = await this.revisaoCfopLote.criarPrevia({
+      clienteId: body.clienteId,
+      competencia: body.competencia,
+      dataInicio: body.dataInicio,
+      dataFim: body.dataFim,
+      cfop: body.cfop,
+      justificativa: body.justificativa,
+      actorUserId: user.id,
+      selecao: porGrupos
+        ? {
+            tipo: 'GRUPOS',
+            grupos: body.grupos!.map((g) => ({
+              contraparte: g.contraparte ?? null,
+              codigoProduto: g.codigoProduto,
+              ncm: g.ncm ?? null,
+              cfopXml: g.cfopXml ?? null,
+              tipoOperacao: g.tipoOperacao,
+            })),
+            filtros: { ...body.filtros },
+          }
+        : body.itemIds?.length
+          ? { tipo: 'IDS', itemIds: body.itemIds }
+          : {
+              tipo: 'FILTROS',
+              filtros: { ...body.filtros },
+              excluidos: body.excluidos ?? [],
+              gruposExcluidos: (body.gruposExcluidos ?? []).map((g) => ({
+                contraparte: g.contraparte ?? null,
+                codigoProduto: g.codigoProduto,
+                ncm: g.ncm ?? null,
+                cfopXml: g.cfopXml ?? null,
+                tipoOperacao: g.tipoOperacao,
+              })),
+            },
+    });
+    // Regras para notas futuras que a confirmação gravaria (opção marcada).
+    const regras_futuras = await this.reaplicacao.planejarPrevia(data.id);
+    return { data: { ...data, regras_futuras } };
+  }
+  @Get('revisao-cfop/previa/:previaId')
+  @ApiOperation({ summary: 'Página de uma prévia de lote de revisão de CFOP' })
+  async obterPreviaLoteRevisaoCfop(
+    @Param('previaId', new ParseUUIDPipe({ version: '4' })) previaId: string,
+    @Query() query: { page?: string; pageSize?: string },
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    const data = await this.revisaoCfopLote.obterPrevia({
+      previaId,
+      actorUserId: user.id,
+      pagination: parsePaginationParams(query),
+    });
+    return { data };
+  }
+  @Post('revisao-cfop/aplicar')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Aplicar um lote de revisão de CFOP',
+    description:
+      'Grava exatamente os itens elegíveis da prévia, todos ou nenhum. Recusa com 409 se algum item mudou desde a prévia. Repetir com a mesma chave de idempotência devolve o resultado original.',
+  })
+  async aplicarLoteRevisaoCfop(
+    @Body() body: AplicarLoteRevisaoCfopDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    const data = await this.revisaoCfopLote.aplicar({
+      previaId: body.previaId,
+      chaveIdempotencia: body.chaveIdempotencia,
+      actorUserId: user.id,
+    });
+    // Depois da revisão confirmada: a falha de uma regra não desfaz o lote.
+    const regras_futuras = body.reaplicarFuturos
+      ? await this.reaplicacao.reaplicarLote({
+          loteId: data.protocolo,
+          actorUserId: user.id,
+        })
+      : null;
+    this.logger.info('fiscal_revisao_cfop_lote_aplicado', {
+      userId: user.id,
+      entityType: 'FISCAL_REVISAO_CFOP_LOTE',
+      entityId: body.previaId,
+      operation: 'revisao_cfop_lote',
+      result: data.repetida ? 'replayed' : 'applied',
+    });
+    return { data: { ...data, regras_futuras } };
+  }
+  @Get('revisao-cfop/lotes/:loteId/contextos')
+  @ApiOperation({
+    summary: 'Contextos de um lote aplicado para reaplicação futura',
+    description:
+      'Agrupa os itens corrigidos do lote por critérios de equivalência. Cada grupo precisa de escolha explícita antes de virar decisão futura.',
+  })
+  async contextosDoLote(
+    @Param('loteId', new ParseUUIDPipe({ version: '4' })) loteId: string,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return {
+      data: await this.decisoesFuturas.contextosDoLote({
+        loteId,
+        actorUserId: user.id,
+      }),
+    };
+  }
+  @Get('revisao-cfop/decisoes-futuras')
+  @ApiOperation({ summary: 'Decisões de CFOP reaplicadas da empresa' })
+  async listarDecisoesFuturas(@Query() query: ListarDecisoesFuturasDto) {
+    return { data: await this.decisoesFuturas.listar(query.clienteId) };
+  }
+  @Post('revisao-cfop/decisoes-futuras/simular')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Simular uma decisão futura a partir de um item corrigido',
+    description:
+      'Mostra critérios, vigência e exemplos históricos que atenderiam à regra. Não grava nada.',
+  })
+  async simularDecisaoFutura(@Body() body: SimularDecisaoFuturaDto) {
+    return { data: await this.decisoesFuturas.simular(body) };
+  }
+  @Post('revisao-cfop/decisoes-futuras')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Ativar uma decisão futura',
+    description:
+      'Prospectiva: vale para notas que entrarem a partir da ativação e com emissão fiscal desde `dataInicio`. Justificativa obrigatória.',
+  })
+  async criarDecisaoFutura(
+    @Body() body: CriarDecisaoFuturaDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return {
+      data: await this.decisoesFuturas.criar({ ...body, actorUserId: user.id }),
+    };
+  }
+  @Post('revisao-cfop/decisoes-futuras/:id/pausar')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Pausar uma decisão futura ativa' })
+  async pausarDecisaoFutura(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() body: PausarDecisaoFuturaDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return {
+      data: await this.decisoesFuturas.pausar({
+        id,
+        clienteId: body.clienteId,
+        motivo: body.motivo,
+        actorUserId: user.id,
+      }),
+    };
+  }
+  @Post('revisao-cfop/decisoes-futuras/:id/nova-versao')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Nova versão de uma decisão futura (reativa uma pausada)',
+  })
+  async novaVersaoDecisaoFutura(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() body: NovaVersaoDecisaoFuturaDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return {
+      data: await this.decisoesFuturas.novaVersao({
+        id,
+        ...body,
+        actorUserId: user.id,
+      }),
+    };
+  }
+  @Get('revisao-cfop/grupos')
+  @ApiOperation({
+    summary: 'Fila de revisão de CFOP agrupada por produto do fornecedor',
+    description:
+      'Uma linha por fornecedor + código do produto + NCM + CFOP do XML + sentido, com quantidade de itens e notas, CFOPs atuais, motivos e bloqueios. Mesmo recorte e filtros de `revisao-cfop/itens`; as notas de um grupo saem de `revisao-cfop/itens` com `codigoProduto`, `contraparte`, `ncm`, `cfopXml` e `tipoOperacao`.',
+  })
+  async listarGruposRevisaoCfop(@Query() query: QueryRevisaoCfopDto) {
+    const pagination = parsePaginationParams(query);
+    const result = await this.revisaoCfop.listarGrupos({
+      clienteId: query.clienteId,
+      competencia: query.competencia,
+      dataInicio: query.dataInicio,
+      dataFim: query.dataFim,
+      filtros: {
+        cfopXml: query.cfopXml,
+        cfop: query.cfop,
+        ncm: query.ncm,
+        motivo: query.motivo,
+        tipoOperacao: query.tipoOperacao,
+        produto: query.produto,
+        numeroDocumento: query.numeroDocumento,
+        elegibilidade: query.elegibilidade,
+        codigoProduto: query.codigoProduto,
+        contraparte: query.contraparte,
+      },
+      pagination,
+    });
+    return {
+      ...buildPaginatedResponse(result.data, result.total, pagination),
+      totais: result.totais,
+    };
+  }
+  @Patch('revisao-cfop/itens/:itemId/cfop')
+  @ApiOperation({
+    summary: 'Corrigir o CFOP de um item pela fila de revisão',
+    description:
+      'Mesma validação e gravação da edição no detalhe do documento. Recusa com 409 se o item mudou desde a versão exibida, 422 se deixou de ser elegível e 404 se não pertence à empresa ou ao recorte.',
+  })
+  async corrigirCfopRevisao(
+    @Param('itemId', new ParseUUIDPipe({ version: '4' })) itemId: string,
+    @Body() body: CorrigirCfopRevisaoDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    const data = await this.revisaoCfop.corrigirItem({
+      clienteId: body.clienteId,
+      competencia: body.competencia,
+      dataInicio: body.dataInicio,
+      dataFim: body.dataFim,
+      itemId,
+      cfop: body.cfop,
+      versao: body.versao,
+      motivo: body.motivo,
+      actorUserId: user.id,
+    });
+    const regras_futuras = body.reaplicarFuturos
+      ? await this.reaplicacao.reaplicarItem({
+          clienteId: body.clienteId,
+          itemId,
+          cfop: data.cfop,
+          dataInicio: body.dataInicio,
+          actorUserId: user.id,
+        })
+      : null;
+    this.logger.info('fiscal_cfop_item_editado', {
+      userId: user.id,
+      entityType: 'DOCUMENTO_FISCAL_ITEM',
+      entityId: itemId,
+      operation: 'revisao_cfop_item',
+      cfopAnterior: data.cfop_anterior,
+      cfopNovo: data.cfop,
+    });
+    return { data: { ...data, regras_futuras } };
+  }
   @Get('cte')
   @ApiOperation({ summary: 'Listar CT-e e status de escrituração' })
   async listCtes(@Query() query: QueryCteFiscalDto) {

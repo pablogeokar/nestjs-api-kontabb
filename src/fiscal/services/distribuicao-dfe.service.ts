@@ -52,6 +52,7 @@ import { FiscalCteService } from './fiscal-cte.service';
 import { motivosXmlDoDocumento } from './motivos-xml-documento';
 import { documentoPodeSerExcluidoSql } from './exclusao-documento-fiscal.service';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+import { aplicarDecisoesFuturasNoDocumento } from './aplicacao-decisao-cfop-futura';
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 import type { RegimeTributario } from '../../clientes/clientes.types';
 import { fiscalXmlObjectKey } from '../fiscal-xml-object-key';
@@ -630,6 +631,8 @@ export class DistribuicaoDfeService {
    */
   async listDocumentosFiscais(input: {
     clienteId?: string;
+    /** Um documento específico (ex.: abrir o detalhe a partir da fila de CFOP). */
+    documentoId?: string;
     tipoDocumento?: string;
     excluirTipoDocumento?: string;
     situacao?: string;
@@ -647,6 +650,9 @@ export class DistribuicaoDfeService {
     const segmentConditions: SQL[] = [];
     if (input.clienteId) {
       conditions.push(eq(documentosFiscais.clienteId, input.clienteId));
+    }
+    if (input.documentoId) {
+      conditions.push(eq(documentosFiscais.id, input.documentoId));
     }
     if (input.tipoDocumento) {
       segmentConditions.push(
@@ -1782,8 +1788,10 @@ export class DistribuicaoDfeService {
           clienteId,
           itens: escrituracao.itens,
         });
-        if (parsed.tipoDocumento !== 'CTE')
+        if (parsed.tipoDocumento !== 'CTE') {
+          await aplicarDecisoesFuturasNoDocumento(tx, existing[0].id);
           await reavaliarDocumentoPosReconciliacao(tx, existing[0].id);
+        }
         if (ctePreparada) {
           await this.fiscalCteService.persistirEscrituracao(tx, {
             documentoFiscalId: existing[0].id,
@@ -1904,8 +1912,11 @@ export class DistribuicaoDfeService {
         clienteId,
         itens: escrituracao.itens,
       });
-      if (parsed.tipoDocumento !== 'CTE')
+      if (parsed.tipoDocumento !== 'CTE') {
+        // Decisões reaplicadas da empresa completam itens pendentes.
+        await aplicarDecisoesFuturasNoDocumento(tx, documentoFiscalId);
         await reavaliarDocumentoPosReconciliacao(tx, documentoFiscalId);
+      }
       if (ctePreparada) {
         await this.fiscalCteService.persistirEscrituracao(tx, {
           documentoFiscalId,

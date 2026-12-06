@@ -33,6 +33,7 @@ import {
   resolverEscopoFechamentoDocumento,
 } from './fiscal-lock-protocol';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+import { aplicarDecisoesFuturasNoDocumento } from './aplicacao-decisao-cfop-futura';
 import {
   aptidaoParaUpdate,
   decidirAptidaoDocumento,
@@ -1133,8 +1134,11 @@ export class ImportacaoXmlFiscalService {
             if (
               documento.tipoDocumento === 'NFE' ||
               documento.tipoDocumento === 'NFCE'
-            )
+            ) {
+              // Decisões reaplicadas da empresa completam itens pendentes.
+              await aplicarDecisoesFuturasNoDocumento(tx, documentoFiscalId);
               await reavaliarDocumentoPosReconciliacao(tx, documentoFiscalId);
+            }
             if (ctePreparada) {
               await this.fiscalCteService.persistirEscrituracao(tx, {
                 documentoFiscalId,

@@ -8,6 +8,14 @@ import {
   type LeituraXmlArmazenado,
 } from './leitura-xml-armazenado';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+import {
+  carregarCatalogoDestinos,
+  carregarVersoesDecisaoFutura,
+} from './aplicacao-decisao-cfop-futura';
+import {
+  comDecisaoFutura,
+  contraparteDoDocumento,
+} from './decisao-cfop-futura';
 import type {
   DestinacaoMercadoria,
   RegrasFiscaisCache,
@@ -80,6 +88,9 @@ interface DocumentoReprocessado {
   dataEmissao: Date;
   /** `atualizado_em` lido no plano; deve permanecer igual sob lock. */
   revisao: string;
+  /** Primeira entrada no acervo: define o alcance das decisões futuras. */
+  criadoEm: Date;
+  xmlLeituraStatus: string | null;
 }
 
 // Downloads simultâneos de XML. Sobe de 4 para 8 para caber no prazo de 30 s do
@@ -221,6 +232,8 @@ export class EscrituracaoFiscalService {
         dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
         dataEmissao: documentosFiscais.dataEmissao,
         revisao: sql<string>`${documentosFiscais.atualizadoEm}::text`,
+        criadoEm: documentosFiscais.criadoEm,
+        xmlLeituraStatus: documentosFiscais.xmlLeituraStatus,
       })
       .from(documentosFiscais)
       .where(and(...conditions));
@@ -259,6 +272,7 @@ export class EscrituracaoFiscalService {
         destinacaoMercadoria: documentosFiscaisItens.destinacaoMercadoria,
         cfopManual: documentosFiscaisItens.cfopManual,
         regraAplicadaId: documentosFiscaisItens.regraAplicadaId,
+        cfopDecisaoFuturaId: documentosFiscaisItens.cfopDecisaoFuturaId,
         cfopRevisaoNecessaria: documentosFiscaisItens.cfopRevisaoNecessaria,
         cfopMotivosRevisao: documentosFiscaisItens.cfopMotivosRevisao,
         cfopSugerido: documentosFiscaisItens.cfopSugerido,
@@ -305,6 +319,16 @@ export class EscrituracaoFiscalService {
         : [],
     );
     const perfilCache: PerfilClassificacaoCache = new Map();
+    // Decisões reaplicadas da empresa, carregadas uma vez para o plano.
+    const versoesFuturas = await carregarVersoesDecisaoFutura(
+      this.database.db,
+      input.clienteId,
+      itens.map((i) => i.codigoProduto),
+    );
+    const catalogoFuturas = await carregarCatalogoDestinos(
+      this.database.db,
+      versoesFuturas,
+    );
     const regrasCache: RegrasFiscaisCache = new Map();
     const resolucaoCache = new Map<string, CfopResolvido>();
     const itensRecalculados = new Map<string, CfopResolvido>();
@@ -317,6 +341,8 @@ export class EscrituracaoFiscalService {
         id: string;
         revisao: string;
         cfopXml: string;
+        /** Decisão futura ligada ao item antes do reprocessamento. */
+        decisaoFuturaAnterior: string | null;
         resolvido: CfopResolvido;
         cstIcms: string | null;
         csosnIcms: string | null;
@@ -494,18 +520,53 @@ export class EscrituracaoFiscalService {
         if (tpNfXml === '1' && tipoOperacao === 'ENTRADA') {
           itensRecalculados.set(item.id, resolvido);
         }
+        const marcado = this.aplicarMarcasDeContexto(resolvido, {
+          sentido,
+          manual: item.cfopManual,
+          regraAnteriorInativa:
+            Boolean(item.regraAplicadaId) &&
+            !regrasAtivas.has(item.regraAplicadaId!) &&
+            resolvido.regraAplicadaId !== item.regraAplicadaId,
+        });
         itensPreparados.push({
           id: item.id,
           revisao: item.revisao,
           cfopXml,
-          resolvido: this.aplicarMarcasDeContexto(resolvido, {
-            sentido,
-            manual: item.cfopManual,
-            regraAnteriorInativa:
-              Boolean(item.regraAplicadaId) &&
-              !regrasAtivas.has(item.regraAplicadaId!) &&
-              resolvido.regraAplicadaId !== item.regraAplicadaId,
-          }),
+          decisaoFuturaAnterior: item.cfopDecisaoFuturaId,
+          resolvido: comDecisaoFutura(
+            marcado,
+            {
+              codigoProduto: item.codigoProduto,
+              ncm: parametros.ncm ?? null,
+              cfopXml,
+              tipoOperacao,
+              cstIcms: cstIcmsXml,
+              csosnIcms: csosnXml,
+              revisaoNecessaria: marcado.revisaoNecessaria,
+              motivos: marcado.motivosRevisao ?? [],
+            },
+            {
+              clienteId: input.clienteId,
+              modelo: documento.modelo,
+              situacao: documento.situacao,
+              // Estado gravado depois do reprocessamento.
+              xmlLeituraStatus: leitura.estado,
+              contraparteCnpjCpf: contraparteDoDocumento({
+                tipoOperacaoEscriturada: tipoOperacao,
+                modelo: documento.modelo,
+                tpNfXml,
+                emitenteCnpjCpf: documento.emitenteCnpjCpf,
+                destinatarioCnpjCpf:
+                  parsed?.destinatarioCnpjCpf ?? documento.destinatarioCnpjCpf,
+              }),
+              primeiraEntradaEm: documento.criadoEm,
+              dataEmissaoFiscal:
+                parsed?.dataEmissaoFiscal ?? documento.dataEmissaoFiscal,
+              dataEmissao: documento.dataEmissao,
+            },
+            versoesFuturas,
+            catalogoFuturas,
+          ),
           cstIcms: parsedItem?.cstIcms ?? item.cstIcms,
           csosnIcms: parsedItem?.csosnIcms ?? item.csosnIcms,
           cstPis: parsedItem?.cstPis ?? item.cstPis,
@@ -544,6 +605,7 @@ export class EscrituracaoFiscalService {
             item.resolvido.cfopSugerido ?? null,
             item.resolvido.regraAplicadaId ?? null,
             item.resolvido.cstIcmsEscriturado ?? null,
+            item.resolvido.decisaoFuturaId ?? null,
             item.resolvido.csosnEscriturado ?? null,
           ]),
         ]),
@@ -626,6 +688,7 @@ export class EscrituracaoFiscalService {
               cstCofins: item.resolvido.cstCofinsEscriturado ?? item.cstCofins,
               tipoOperacaoEscriturada: preparado.tipoOperacao,
               cfopRevisaoNecessaria: item.resolvido.revisaoNecessaria,
+              cfopDecisaoFuturaId: item.resolvido.decisaoFuturaId ?? null,
               atualizadoEm: sql`clock_timestamp()`,
             })
             .where(
@@ -639,6 +702,26 @@ export class EscrituracaoFiscalService {
             throw new ConflictException(
               'Um item foi alterado durante o reprocessamento. Tente novamente; nenhuma decisão foi sobrescrita.',
             );
+          // Trilha da decisão futura quando ela passa a decidir o item.
+          if (
+            item.resolvido.origemResolucao === 'DECISAO_FUTURA' &&
+            item.resolvido.decisaoFuturaId &&
+            item.resolvido.decisaoFuturaId !== item.decisaoFuturaAnterior
+          )
+            await tx.insert(eventosAuditoria).values({
+              atorUserId: null,
+              acao: 'DOCUMENTO_FISCAL_ITEM_CFOP_DECISAO_FUTURA',
+              entidadeTipo: 'DOCUMENTO_FISCAL_ITEM',
+              entidadeId: item.id,
+              dados: {
+                clienteId,
+                documentoId: preparado.documento.id,
+                cfopAnterior: cfopOriginalPorItem.get(item.id) ?? null,
+                cfopNovo: item.resolvido.cfop,
+                decisaoFuturaId: item.resolvido.decisaoFuturaId,
+                origem: 'REPROCESSAMENTO',
+              },
+            });
         }
         await tx
           .update(documentosFiscais)

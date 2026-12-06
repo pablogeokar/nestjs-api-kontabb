@@ -1,0 +1,1 @@
+ALTER TABLE "fiscal_decisoes_cfop_futuras" ALTER COLUMN "justificativa" DROP NOT NULL;

@@ -26,6 +26,10 @@ export class QueryDocumentosFiscaisDto {
   @IsOptional()
   @IsUUID('4')
   clienteId?: string;
+  @ApiPropertyOptional({ description: 'Filtrar por ID do documento fiscal' })
+  @IsOptional()
+  @IsUUID('4')
+  documentoId?: string;
 
   @ApiPropertyOptional({
     description: 'Filtrar por tipo de documento',

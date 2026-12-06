@@ -9,12 +9,10 @@ import {
   resolverEscopoFechamentoDocumento,
   travarFechamentoEscopo,
 } from './fiscal-lock-protocol';
-import { efeitoRegraDoItem, SEM_EFEITO_DE_REGRA } from './efeito-regra-item';
-import {
-  camposContratoItem,
-  SEM_PENDENCIA_DE_ITEM,
-} from './motivos-item-fiscal';
+import { efeitoRegraDoItem } from './efeito-regra-item';
+import { camposContratoItem } from './motivos-item-fiscal';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+import { gravarCfopManualDoItem } from './confirmacao-cfop-manual';
 import {
   BadRequestException,
   ConflictException,
@@ -42,6 +40,20 @@ import { FiscalClosingService } from './fiscal-closing.service';
 // Handle de transação do drizzle, derivado do callback de `db.transaction`.
 // Usado para encadear a participação no lock de escopo (R1.6) dentro da mesma
 // transação da mutação.
+/** Item e documento relidos sob lock na confirmação manual de CFOP. */
+export interface ItemSobLock {
+  item: typeof documentosFiscaisItens.$inferSelect;
+  /** `atualizado_em` do item em texto, com a precisão do banco. */
+  revisao: string;
+  chaveAcesso: string;
+  modelo: string;
+  xmlLeituraStatus: string | null;
+  situacao: string;
+  manifestacaoStatus: string;
+  integridadeStatus: string;
+  dataEmissaoFiscal: string | null;
+  dataEmissao: Date;
+}
 type FiscalTx = Parameters<
   Parameters<DatabaseService['db']['transaction']>[0]
 >[0];
@@ -480,13 +492,23 @@ export class RegrasFiscaisService {
     cfop: string;
     actorUserId: string;
     motivo?: string;
+    /** Canal da decisão, gravado na trilha de auditoria. */
+    origem?: 'DETALHE_DOCUMENTO' | 'REVISAO_CFOP';
+    /**
+     * Pré-condições do canal, verificadas sob lock sobre o registro relido.
+     * Lança para recusar a gravação (nada é escrito).
+     */
+    verificar?: (registro: ItemSobLock) => void;
   }) {
     return this.database.db.transaction(async (tx) => {
       const lerItem = () =>
         tx
           .select({
             item: documentosFiscaisItens,
+            revisao: sql<string>`${documentosFiscaisItens.atualizadoEm}::text`,
             chaveAcesso: documentosFiscais.chaveAcesso,
+            modelo: documentosFiscais.modelo,
+            xmlLeituraStatus: documentosFiscais.xmlLeituraStatus,
             situacao: documentosFiscais.situacao,
             manifestacaoStatus: documentosFiscais.manifestacaoStatus,
             integridadeStatus: documentosFiscais.integridadeStatus,
@@ -519,47 +541,26 @@ export class RegrasFiscaisService {
             await lerItem().for('update', { of: documentosFiscaisItens })
           )[0];
           this.exigirItemEstavel(previo, registro);
+          input.verificar?.(registro);
           const anterior = registro.item.cfop;
           const resolvido = await this.cfopService.resolverCfopManual({
             cfop: input.cfop,
             tipoOperacaoEscriturada: registro.item.tipoOperacaoEscriturada as
               'ENTRADA' | 'SAIDA',
+            cfopXml: registro.item.cfopXml,
           });
-          const atualizados = await tx
-            .update(documentosFiscaisItens)
-            .set({
-              cfop: resolvido.catalogo.codigo,
-              cfopManual: true,
-              cfopOrigemResolucao: 'MANUAL',
-              // A decisão humana substitui o efeito de qualquer regra anterior.
-              ...SEM_EFEITO_DE_REGRA,
-              ...SEM_PENDENCIA_DE_ITEM,
-              cfopMotivoResolucao: 'CFOP confirmado pelo responsável fiscal.',
-              cfopRevisaoNecessaria: false,
-              atualizadoEm: sql`clock_timestamp()`,
-            })
-            .where(eq(documentosFiscaisItens.id, registro.item.id))
-            .returning();
-
+          const item = await gravarCfopManualDoItem(tx, {
+            item: registro.item,
+            codigo: resolvido.catalogo.codigo,
+            actorUserId: input.actorUserId,
+            motivo: input.motivo,
+            origem: input.origem ?? 'DETALHE_DOCUMENTO',
+          });
           const reavaliacao = await reavaliarDocumentoPosReconciliacao(
             tx,
             registro.item.documentoFiscalId,
           );
           const aptidao = reavaliacao!.aptidao;
-          const item = atualizados[0];
-          await tx.insert(eventosAuditoria).values({
-            atorUserId: input.actorUserId,
-            acao: 'DOCUMENTO_FISCAL_ITEM_CFOP_EDITADO',
-            entidadeTipo: 'DOCUMENTO_FISCAL_ITEM',
-            entidadeId: item.id,
-            dados: {
-              clienteId: registro.item.clienteId,
-              documentoId: item.documentoFiscalId,
-              cfopAnterior: anterior,
-              cfopNovo: item.cfop,
-              motivo: input.motivo?.trim() || null,
-            },
-          });
           return {
             id: item.id,
             documento_fiscal_id: item.documentoFiscalId,

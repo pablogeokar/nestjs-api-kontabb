@@ -134,6 +134,27 @@
       "when": 1796564586761,
       "tag": "0018_indice_consulta_auditoria",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796568863746,
+      "tag": "0019_revisao_cfop_lotes",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796571381579,
+      "tag": "0020_decisoes_cfop_futuras",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796573335638,
+      "tag": "0021_decisao_futura_justificativa_opcional",
+      "breakpoints": true
     }
   ]
 }
