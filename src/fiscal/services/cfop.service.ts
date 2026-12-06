@@ -41,6 +41,7 @@ import {
 import {
   FiscalRuleEngineService,
   type DestinacaoMercadoria,
+  type RegrasFiscaisCache,
 } from './fiscal-rule-engine.service';
 import {
   convertDirection,
@@ -142,15 +143,21 @@ export type ParametrosResolucaoCfop = Parameters<
  * Chave de memorização de uma resolução dentro de um lote, derivada dos
  * mesmos parâmetros enviados ao resolvedor: um parâmetro novo entra na chave
  * sem manutenção paralela. Ficam de fora só:
- * - `perfilCache`, que é o próprio cache compartilhado do lote;
+ * - `perfilCache` e `regrasCache`, que são caches compartilhados do lote;
  * - `itemId`, usado apenas para excluir a evidência do próprio item no
  *   histórico. Essa exclusão não muda o resultado de um item memorizado: o
  *   histórico só conta itens com destinação manual igual à evidência, item com
  *   destinação manual não passa pelo histórico, e a destinação está na chave.
  */
 export function chaveDeResolucao(parametros: ParametrosResolucaoCfop): string {
-  const { perfilCache: _cache, itemId: _item, ...contexto } = parametros;
-  void _cache;
+  const {
+    perfilCache: _perfis,
+    regrasCache: _regras,
+    itemId: _item,
+    ...contexto
+  } = parametros;
+  void _perfis;
+  void _regras;
   void _item;
   // Ausente e nulo significam "não informado": ficam fora da chave.
   return JSON.stringify(
@@ -277,6 +284,7 @@ export class CfopService {
         ? await this.carregarCompraReferenciada(params)
         : null;
     const perfilCache: PerfilClassificacaoCache = new Map();
+    const regrasCache: RegrasFiscaisCache = new Map();
     const revisoes: CfopItemRevisao[] = [];
     const resolvidos = new Map<string, CfopResolvido>();
     const itens = [] as Array<
@@ -288,31 +296,25 @@ export class CfopService {
       }
     >;
     for (const [index, item] of params.itens.entries()) {
-      const cacheKey = JSON.stringify([
-        item.cfop,
-        item.codigoProduto ?? '',
-        item.descricao ?? '',
-        item.ncm ?? '',
-        item.cstIcms ?? '',
-        item.csosnIcms ?? '',
-        params.emitenteUf ?? '',
-      ]);
+      const parametros: ParametrosResolucaoCfop = {
+        perfilCache,
+        regrasCache,
+        clienteId: params.clienteId,
+        cfopXml: item.cfop,
+        tipoOperacaoEscriturada,
+        ncm: item.ncm,
+        codigoProduto: item.codigoProduto,
+        descricao: item.descricao,
+        emitenteCnpjCpf: params.emitenteCnpjCpf,
+        emitenteUf: params.emitenteUf,
+        cstIcmsXml: item.cstIcms,
+        csosnXml: item.csosnIcms,
+        compraReferenciada: compras?.get(item.codigoProduto ?? ''),
+      };
+      const cacheKey = chaveDeResolucao(parametros);
       let resolvido = resolvidos.get(cacheKey);
       if (!resolvido) {
-        resolvido = await this.resolverCfopEquivalenteDetalhado({
-          perfilCache,
-          clienteId: params.clienteId,
-          cfopXml: item.cfop,
-          tipoOperacaoEscriturada,
-          ncm: item.ncm,
-          codigoProduto: item.codigoProduto,
-          descricao: item.descricao,
-          emitenteCnpjCpf: params.emitenteCnpjCpf,
-          emitenteUf: params.emitenteUf,
-          cstIcmsXml: item.cstIcms,
-          csosnXml: item.csosnIcms,
-          compraReferenciada: compras?.get(item.codigoProduto ?? ''),
-        });
+        resolvido = await this.resolverCfopEquivalenteDetalhado(parametros);
         resolvidos.set(cacheKey, resolvido);
       }
       if (sentido.indeterminado)
@@ -462,6 +464,7 @@ export class CfopService {
     cfopXml: string;
     tipoOperacaoEscriturada: TipoOperacaoEscriturada;
     perfilCache?: PerfilClassificacaoCache;
+    regrasCache?: RegrasFiscaisCache;
     itemId?: string;
     codigoProduto?: string | null;
     descricao?: string | null;
@@ -475,6 +478,9 @@ export class CfopService {
     csosnXml?: string | null;
     compraReferenciada?: CompraReferenciada | null;
   }): Promise<CfopResolvido> {
+    // A devolução consulta as regras da empresa e depois o motor: as duas
+    // consultas leem o mesmo conjunto de regras, uma vez.
+    const regrasCache = params.regrasCache ?? (new Map() as RegrasFiscaisCache);
     // Hierarquia aprovada em 05/12/2026: numa devolução com a compra de origem
     // localizada e confirmada, a compra referenciada é evidência do próprio
     // documento e vem logo depois da regra da empresa, antes da equivalência
@@ -490,6 +496,7 @@ export class CfopService {
       if (
         pelaCompra &&
         !(await this.ruleEngine.regraDaEmpresaDecide({
+          regrasCache,
           clienteId: params.clienteId,
           tipoOperacaoEscriturada: params.tipoOperacaoEscriturada,
           cfopXml: params.cfopXml,
@@ -508,6 +515,7 @@ export class CfopService {
     // encontra correspondência segura.
     const avaliacao = await this.ruleEngine.evaluate({
       perfilCache: params.perfilCache,
+      regrasCache,
       itemId: params.itemId,
       codigoProduto: params.codigoProduto,
       descricao: params.descricao,

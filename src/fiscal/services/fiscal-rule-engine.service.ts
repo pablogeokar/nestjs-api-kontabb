@@ -39,8 +39,16 @@ export type OrigemResolucaoRegra =
   | 'ALGORITMO'
   | 'PENDENTE_CLASSIFICACAO';
 
+/**
+ * Regras ativas por empresa, carregadas uma vez por execução (lote de
+ * importação, reprocessamento ou uma resolução avulsa). Mesmo ciclo de vida
+ * do `perfilCache`: quem cria o lote cria o mapa.
+ */
+export type RegrasFiscaisCache = Map<string, Promise<RegraRow[]>>;
+
 export interface RuleEvaluationInput {
   perfilCache?: PerfilClassificacaoCache;
+  regrasCache?: RegrasFiscaisCache;
   clienteId: string;
   itemId?: string;
   codigoProduto?: string | null;
@@ -106,7 +114,9 @@ export class FiscalRuleEngineService {
     @Optional() private readonly classificacao?: ClassificacaoDestinacaoService,
   ) {}
 
-  async evaluate(input: RuleEvaluationInput): Promise<RuleEvaluationResult> {
+  async evaluate(entrada: RuleEvaluationInput): Promise<RuleEvaluationResult> {
+    // Sem cache do chamador, as regras ainda são lidas uma vez nesta avaliação.
+    const input = { ...entrada, regrasCache: entrada.regrasCache ?? new Map() };
     const cfopXml = normalizeCfop(input.cfopXml);
 
     // Destinação manual é uma decisão, não um critério que regras podem substituir.
@@ -348,17 +358,26 @@ export class FiscalRuleEngineService {
     );
   }
 
-  /** Regras ativas da empresa e globais, em ordem de prioridade e id. */
-  private async carregarRegras(input: RuleEvaluationInput) {
+  /**
+   * Regras ativas da empresa e globais, em ordem de prioridade e id. Com
+   * `regrasCache`, a leitura acontece uma vez por empresa na execução.
+   */
+  private carregarRegras(input: RuleEvaluationInput): Promise<RegraRow[]> {
+    const emCache = input.regrasCache?.get(input.clienteId);
+    if (emCache) return emCache;
     const escopo: SQL = or(
       eq(regrasFiscais.clienteId, input.clienteId),
       isNull(regrasFiscais.clienteId),
     )!;
-    return this.database.db
-      .select()
-      .from(regrasFiscais)
-      .where(and(escopo, eq(regrasFiscais.ativo, true)))
-      .orderBy(asc(regrasFiscais.prioridade), asc(regrasFiscais.id));
+    const leitura = Promise.resolve(
+      this.database.db
+        .select()
+        .from(regrasFiscais)
+        .where(and(escopo, eq(regrasFiscais.ativo, true)))
+        .orderBy(asc(regrasFiscais.prioridade), asc(regrasFiscais.id)),
+    );
+    input.regrasCache?.set(input.clienteId, leitura);
+    return leitura;
   }
 
   /**

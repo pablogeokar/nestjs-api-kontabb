@@ -767,6 +767,26 @@ describe('hierarquia de precedência aprovada em 05/12/2026', () => {
     ).resolves.toBe(true);
   });
 
+  it('com regrasCache, as regras da empresa são lidas uma vez na execução', async () => {
+    const regras = [
+      empresa({ id: 'e', cfopOrigem: '1411', cfopDestino: '5413' }),
+    ];
+    const engine = createEngine([regras]);
+    const select = (
+      engine as unknown as { database: { db: { select: jest.Mock } } }
+    ).database.db.select;
+    const regrasCache = new Map();
+    const saida = {
+      regrasCache,
+      clienteId: 'c1',
+      tipoOperacaoEscriturada: 'SAIDA' as const,
+      cfopXml: '1411',
+    };
+    await expect(engine.regraDaEmpresaDecide(saida)).resolves.toBe(true);
+    await expect(engine.regraDaEmpresaDecide(saida)).resolves.toBe(true);
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(regrasCache.has('c1')).toBe(true);
+  });
   it('a especificidade conta só CFOP, NCM, fornecedor, UF e destinação', () => {
     expect(
       especificidadeDaRegra({

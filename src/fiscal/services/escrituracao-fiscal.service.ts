@@ -8,7 +8,10 @@ import {
   type LeituraXmlArmazenado,
 } from './leitura-xml-armazenado';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
-import type { DestinacaoMercadoria } from './fiscal-rule-engine.service';
+import type {
+  DestinacaoMercadoria,
+  RegrasFiscaisCache,
+} from './fiscal-rule-engine.service';
 import {
   BadRequestException,
   ConflictException,
@@ -301,6 +304,7 @@ export class EscrituracaoFiscalService {
         : [],
     );
     const perfilCache: PerfilClassificacaoCache = new Map();
+    const regrasCache: RegrasFiscaisCache = new Map();
     const resolucaoCache = new Map<string, CfopResolvido>();
     const itensRecalculados = new Map<string, CfopResolvido>();
     const documentosPreparados: Array<{
@@ -420,6 +424,7 @@ export class EscrituracaoFiscalService {
         );
         const parametros: ParametrosResolucaoCfop = {
           perfilCache,
+          regrasCache,
           clienteId: input.clienteId,
           cfopXml,
           tipoOperacaoEscriturada: tipoOperacao,
