@@ -119,3 +119,10 @@ Admin/staff (`/api/admin/fiscal/...`, `clienteId` por query quando aplicável):
   buscável, as equivalências e o **simulador em tempo real** do motor de regras.
 - A edição de destinação está no drawer de itens de cada documento fiscal
   (**Fiscal → documento → aba Itens**), disponível para operações de entrada.
+
+## Revisão de CFOP por período (etapa 1)
+
+- `GET /admin/fiscal/revisao-cfop/itens`: itens correntes de NF-e e NFC-e (modelos 55 e 65) com `cfop_revisao_necessaria = true`, por empresa, competência (`AAAA-MM`) e intervalo de emissão inclusivo (`dataInicio`/`dataFim`, `AAAA-MM-DD`, dentro da competência). A data usada é `data_emissao_fiscal`; sem ela, o dia UTC de `data_emissao`, a mesma regra da competência do fechamento. Retorna uma linha por item, totais de itens, documentos e elegíveis, ordem por emissão, documento e item, e `bloqueio` quando a correção pela tabela não é permitida.
+- Bloqueios (`revisao-cfop-elegibilidade.ts`): nota não autorizada, XML de outro documento, sentido indeterminado, referência de compra pendente e decisão manual incompatível. Integridade não conferida não bloqueia: a nota continua pendente pela integridade.
+- `PATCH /admin/fiscal/revisao-cfop/itens/:itemId/cfop`: corrige uma linha pelo mesmo núcleo de `PATCH /admin/fiscal/itens/:itemId/cfop` (`editarCfopItem`). Sob lock, exige empresa e recorte (404), versão do item (`409 REVISAO_CFOP_ITEM_ALTERADO`) e elegibilidade (`422 REVISAO_CFOP_<BLOQUEIO>`). A trilha em `eventos_auditoria` registra `origem: REVISAO_CFOP`.
+- A confirmação manual de CFOP, nos dois canais, recusa destino de abrangência diferente da do CFOP do XML.
