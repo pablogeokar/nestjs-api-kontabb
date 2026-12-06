@@ -37,23 +37,24 @@ export function validarFiltro(filtro: FiltroReprocessamento) {
  * Identidade do plano: filtro + revisão de cada documento e item lidos +
  * decisão calculada para cada um. Muda se os dados mudarem, se uma regra ou
  * evidência mudar o resultado, ou se o XML passar a ser lido de outra forma.
+ * Cada entrada é serializada uma vez; a ordem de leitura não afeta a versão.
  */
 export function versaoDoPlano(
   filtro: FiltroReprocessamento,
   conteudo: unknown[],
 ): string {
-  const corpo = JSON.stringify([
-    filtro.clienteId,
-    filtro.documentoId ?? null,
-    filtro.dataInicio?.toISOString() ?? null,
-    filtro.dataFim?.toISOString() ?? null,
-    [...conteudo].sort((a, b) =>
-      JSON.stringify(a) < JSON.stringify(b) ? -1 : 1,
-    ),
-  ]);
-  return createHash('sha256').update(corpo).digest('hex').slice(0, 32);
+  const hash = createHash('sha256').update(
+    JSON.stringify([
+      filtro.clienteId,
+      filtro.documentoId ?? null,
+      filtro.dataInicio?.toISOString() ?? null,
+      filtro.dataFim?.toISOString() ?? null,
+    ]),
+  );
+  for (const linha of conteudo.map((entrada) => JSON.stringify(entrada)).sort())
+    hash.update('\n').update(linha);
+  return hash.digest('hex').slice(0, 32);
 }
-
 export interface DocumentoDoPlano {
   id: string;
   chaveAcesso: string;

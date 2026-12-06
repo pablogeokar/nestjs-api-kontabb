@@ -3,6 +3,7 @@ import type { LeituraXmlArmazenado } from './leitura-xml-armazenado';
 import {
   type DocumentoPreparadoDoPlano,
   projetarAptidaoDocumento,
+  versaoDoPlano,
 } from './reprocessamento-previa';
 
 function preparado(opcoes: {
@@ -151,5 +152,32 @@ describe('projetarAptidaoDocumento', () => {
       escriturado: false,
       escrituracaoStatus: 'NAO_ESCRITURAVEL',
     });
+  });
+});
+
+describe('versaoDoPlano', () => {
+  const filtro = { clienteId: 'c1' };
+  it('não depende da ordem de leitura das entradas', () => {
+    expect(
+      versaoDoPlano(filtro, [
+        ['a', 1],
+        ['b', { x: 2 }],
+      ]),
+    ).toBe(
+      versaoDoPlano(filtro, [
+        ['b', { x: 2 }],
+        ['a', 1],
+      ]),
+    );
+  });
+  it('muda quando uma decisão ou o filtro muda', () => {
+    const base = versaoDoPlano(filtro, [['a', 1]]);
+    expect(versaoDoPlano(filtro, [['a', 2]])).not.toBe(base);
+    expect(versaoDoPlano({ clienteId: 'c2' }, [['a', 1]])).not.toBe(base);
+    expect(
+      versaoDoPlano({ ...filtro, dataInicio: new Date('2026-01-01') }, [
+        ['a', 1],
+      ]),
+    ).not.toBe(base);
   });
 });

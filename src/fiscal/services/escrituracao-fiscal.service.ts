@@ -550,7 +550,8 @@ export class EscrituracaoFiscalService {
           'cte',
           documento.id,
           documento.revisao,
-          JSON.stringify(preparada),
+          // O que será gravado na escrituração do CT-e: é a decisão do plano.
+          preparada,
         ]),
         ['cte-falhas', ctesComFalha],
       ]),
