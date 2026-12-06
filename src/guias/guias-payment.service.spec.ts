@@ -150,6 +150,24 @@ const input = {
 };
 
 describe('GuiasService.confirmPayment', () => {
+  it('registra funcionário e usuário representado na confirmação em prévia', async () => {
+    const { state, service } = paymentStore({ linked: true });
+    await expect(
+      service.confirmPayment({ ...input, impersonatedBy: 'staff-1' }),
+    ).resolves.toEqual({ ok: true });
+    expect(state.audits[0]).toMatchObject({
+      atorUserId: 'staff-1',
+      dados: { clienteId: CLIENTE_ID, usuarioRepresentadoId: input.userId },
+    });
+    expect(state.events[0]).toMatchObject({
+      autoria: {
+        tipo: 'USUARIO',
+        usuarioId: 'staff-1',
+        usuarioRepresentadoId: input.userId,
+      },
+    });
+  });
+
   it('preserva o fluxo sem vínculo fiscal e é idempotente no retry', async () => {
     const { state, service } = paymentStore();
     await expect(service.confirmPayment(input)).resolves.toEqual({ ok: true });

@@ -382,6 +382,7 @@ describe('DistribuicaoDfeService', () => {
         documentoId: 'doc-1',
         codigoEvento: '210210',
         statusSefaz: 135,
+        autoria: { tipo: 'AUTOMATICA' },
       }),
     );
     expect(atualizacoes.some((value) => 'tentativasCiencia' in value)).toBe(

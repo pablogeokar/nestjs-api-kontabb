@@ -188,6 +188,21 @@ suite('exclusão de documento fiscal com PostgreSQL isolado', () => {
     expect(JSON.stringify(auditoria.dados)).not.toMatch(/\d{44}/);
   });
 
+  it('preserva o documento e o storage quando a auditoria falha', async () => {
+    const { id } = await criarCte();
+    const { service, deleteMany } = servico();
+    await expect(
+      service.excluir({
+        documentoId: id,
+        actorUserId: randomUUID(),
+        requestId: 'req-ator-inexistente',
+      }),
+    ).rejects.toMatchObject({ cause: { code: '23503' } });
+
+    expect(await existe(id)).toBe(true);
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['NF-e não escriturável', { tipoDocumento: 'NFE' }],
     [

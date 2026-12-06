@@ -25,6 +25,7 @@ import {
   clientes,
   documentosFiscais,
   documentosFiscaisItens,
+  eventosAuditoria,
   regrasFiscais,
 } from '../../database/schema';
 import { StorageService } from '../../storage/storage.service';
@@ -116,6 +117,12 @@ function descreverRecorte(filtro: FiltroReprocessamento) {
   if (filtro.dataFim) return `até ${formatarDia(filtro.dataFim)}`;
   return 'sem período (todas as datas)';
 }
+type ExecucaoReprocessamento = FiltroReprocessamento & {
+  versaoPrevia?: string;
+  actorUserId?: string;
+  motivo?: string;
+};
+
 type PlanoComDados = Extract<
   Awaited<ReturnType<EscrituracaoFiscalService['montarPlano']>>,
   { vazio: false }
@@ -134,12 +141,7 @@ export class EscrituracaoFiscalService {
   /** Ajustável em testes; produção usa `LIMITE_DOCUMENTOS_PREVIA`. */
   limiteDocumentosPrevia = LIMITE_DOCUMENTOS_PREVIA;
 
-  async reprocessar(
-    input: FiltroReprocessamento & {
-      /** Versão devolvida pela prévia; quando informada, é verificada. */
-      versaoPrevia?: string;
-    },
-  ) {
+  async reprocessar(input: ExecucaoReprocessamento) {
     validarFiltro(input);
     // O fluxo versionado (prévia + confirmação) tem teto; o legado sem prévia
     // segue como antes.
@@ -152,7 +154,7 @@ export class EscrituracaoFiscalService {
         'Os dados mudaram desde a prévia. Gere uma nova prévia antes de aplicar.',
       );
     if (plano.vazio) return plano.resultado;
-    return this.aplicarPlano(input.clienteId, plano);
+    return this.aplicarPlano(input, plano);
   }
 
   /** Prévia somente leitura: o que o reprocessamento mudaria, sem gravar. */
@@ -565,7 +567,11 @@ export class EscrituracaoFiscalService {
   }
 
   /** Grava um plano já montado, sob os locks do protocolo e com revalidação. */
-  private async aplicarPlano(clienteId: string, plano: PlanoComDados) {
+  private async aplicarPlano(
+    input: ExecucaoReprocessamento,
+    plano: PlanoComDados,
+  ) {
+    const { clienteId, actorUserId } = input;
     const {
       itens,
       documentosPreparados,
@@ -671,6 +677,30 @@ export class EscrituracaoFiscalService {
           clienteId: clienteId,
           chaveAcesso: cte.documento.chaveAcesso,
           preparada: cte.preparada,
+        });
+      }
+      if (
+        actorUserId &&
+        (documentosPreparados.length || ctesPreparadas.length)
+      ) {
+        await tx.insert(eventosAuditoria).values({
+          atorUserId: actorUserId,
+          acao: 'ESCRITURACAO_FISCAL_REPROCESSADA',
+          entidadeTipo: 'CLIENTE',
+          entidadeId: clienteId,
+          dados: {
+            documentoId: input.documentoId ?? null,
+            dataInicio: input.dataInicio?.toISOString() ?? null,
+            dataFim: input.dataFim?.toISOString() ?? null,
+            versaoPlano: plano.versao,
+            motivo: input.motivo?.trim() || null,
+            documentosProcessados:
+              documentosPreparados.length + ctesPreparadas.length,
+            itensAtualizados: itens.length,
+            itensParaRevisao,
+            ctesAtualizados: ctesPreparadas.length,
+            ctesComFalha,
+          },
         });
       }
     });

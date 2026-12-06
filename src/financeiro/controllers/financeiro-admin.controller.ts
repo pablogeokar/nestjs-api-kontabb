@@ -1,3 +1,4 @@
+import { MotivoAuditoriaDto } from '../../common/motivo-auditoria.dto';
 import {
   Body,
   Controller,
@@ -231,8 +232,12 @@ export class FinanceiroAdminController {
 
   @Patch('lancamentos/:id/cancelar')
   @ApiOperation({ summary: 'Cancelar lançamento pendente' })
-  cancelarLancamento(@Param('id', ParseUUIDPipe) id: string) {
-    return this.lancamentos.cancelar(id);
+  cancelarLancamento(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: CurrentUserType,
+    @Body() body?: MotivoAuditoriaDto,
+  ) {
+    return this.lancamentos.cancelar(id, user.id, body?.motivo);
   }
 
   // ── Faturas ──

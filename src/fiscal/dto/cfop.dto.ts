@@ -1,3 +1,4 @@
+import { MotivoAuditoriaDto } from '../../common/motivo-auditoria.dto';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
@@ -223,7 +224,7 @@ export class UpdateCfopEquivalenciaDto {
   ativo?: boolean;
 }
 
-export class ReprocessarEscrituracaoDto {
+export class ReprocessarEscrituracaoDto extends MotivoAuditoriaDto {
   @ApiProperty()
   @IsUUID('4')
   clienteId!: string;

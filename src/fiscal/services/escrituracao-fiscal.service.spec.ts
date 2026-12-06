@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import {
   documentosFiscais,
   documentosFiscaisItens,
+  eventosAuditoria,
 } from '../../database/schema';
 import {
   comPrazo,
@@ -52,7 +53,11 @@ describe('EscrituracaoFiscalService', () => {
     }));
     const updates: Array<{ table: unknown; values: Record<string, unknown> }> =
       [];
+    const auditValues = jest
+      .fn<Promise<void>, [unknown]>()
+      .mockResolvedValue(undefined);
     const tx = {
+      insert: jest.fn().mockReturnValue({ values: auditValues }),
       execute: jest.fn().mockResolvedValue(undefined),
       // Releitura de revisões sob lock: nenhum documento mudou desde o plano.
       select: jest.fn(() => ({
@@ -93,7 +98,7 @@ describe('EscrituracaoFiscalService', () => {
     );
 
     await expect(
-      service.reprocessar({ clienteId: 'cliente-1' }),
+      service.reprocessar({ clienteId: 'cliente-1', actorUserId: 'usuario-1' }),
     ).resolves.toEqual({
       documentosProcessados: 1,
       itensAtualizados: 1,
@@ -107,6 +112,15 @@ describe('EscrituracaoFiscalService', () => {
       ctesAtualizados: 0,
       ctesComFalha: 0,
       sucesso: true,
+    });
+    expect(tx.insert).toHaveBeenCalledTimes(1);
+    expect(tx.insert).toHaveBeenCalledWith(eventosAuditoria);
+    const auditoria = auditValues.mock.calls[0]?.[0];
+    expect(auditoria).toMatchObject({
+      atorUserId: 'usuario-1',
+      acao: 'ESCRITURACAO_FISCAL_REPROCESSADA',
+      entidadeId: 'cliente-1',
+      dados: { documentosProcessados: 1, itensAtualizados: 1 },
     });
     expect(updates).toHaveLength(2);
     expect(updates[1].table).toBe(documentosFiscais);

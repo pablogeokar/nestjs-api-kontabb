@@ -1,3 +1,4 @@
+import { autoriaUsuario } from '../../common/autoria';
 import {
   BadRequestException,
   Body,
@@ -673,6 +674,7 @@ export class AdminFiscalApuracaoController {
   async registrarEventoPagamento(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: RegistrarEventoPagamentoDto,
+    @CurrentUser() user: CurrentUserType,
   ) {
     return this.guiasService.registrarEventoPagamento({
       clienteId: body.clienteId,
@@ -685,6 +687,7 @@ export class AdminFiscalApuracaoController {
       declaracaoManual: body.declaracaoManual,
       documentoExterno: body.documentoExterno,
       eventoEstornadoId: body.eventoEstornadoId,
+      autoria: autoriaUsuario(user),
       observacao: body.observacao,
     });
   }
@@ -700,11 +703,13 @@ export class AdminFiscalApuracaoController {
   async cancelarGuia(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() body: CancelarGuiaDto,
+    @CurrentUser() user: CurrentUserType,
   ) {
     return this.guiasService.cancelarGuia({
       clienteId: body.clienteId,
       guiaId: id,
       motivo: body.motivo,
+      actorUserId: user.id,
     });
   }
 
@@ -717,8 +722,14 @@ export class AdminFiscalApuracaoController {
     summary:
       'Registra uma entrega original (arquivo/hash/PVA/validação/recibo, R2.1)',
   })
-  async registrarEntrega(@Body() body: RegistrarEntregaDto) {
-    return this.entregasService.registrarEntrega(body);
+  async registrarEntrega(
+    @Body() body: RegistrarEntregaDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return this.entregasService.registrarEntrega({
+      ...body,
+      autoria: autoriaUsuario(user),
+    });
   }
 
   // RETIFICAÇÃO (R2.2): cria uma entrega NOVA que referencia a original, carrega
@@ -728,7 +739,13 @@ export class AdminFiscalApuracaoController {
     summary:
       'Retifica uma entrega (nova entrega: original + diferença + recibo, R2.2)',
   })
-  async retificarEntrega(@Body() body: RetificarEntregaDto) {
-    return this.entregasService.retificarEntrega(body);
+  async retificarEntrega(
+    @Body() body: RetificarEntregaDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return this.entregasService.retificarEntrega({
+      ...body,
+      autoria: autoriaUsuario(user),
+    });
   }
 }

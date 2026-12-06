@@ -1,3 +1,5 @@
+import { autoriaUsuario } from '../../common/autoria';
+import { MotivoAuditoriaDto } from '../../common/motivo-auditoria.dto';
 import {
   Body,
   Controller,
@@ -85,11 +87,13 @@ export class ClienteRegrasFiscaisController {
     @Body() body: CreateRegraFiscalDto,
     @CurrentUser() user: CurrentUserType,
   ) {
+    const { motivo, ...regra } = body;
     return {
-      data: await this.regras.criar({
-        ...body,
-        clienteId: await this.clienteId(user.id),
-      }),
+      data: await this.regras.criar(
+        { ...regra, clienteId: await this.clienteId(user.id) },
+        autoriaUsuario(user),
+        motivo,
+      ),
     };
   }
 
@@ -100,11 +104,14 @@ export class ClienteRegrasFiscaisController {
     @Body() body: UpdateRegraFiscalDto,
     @CurrentUser() user: CurrentUserType,
   ) {
+    const { motivo, ...patch } = body;
     return {
       data: await this.regras.atualizar({
         id,
         clienteId: await this.clienteId(user.id),
-        patch: body,
+        patch,
+        autoria: autoriaUsuario(user),
+        motivo,
       }),
     };
   }
@@ -115,10 +122,13 @@ export class ClienteRegrasFiscaisController {
   async remover(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @CurrentUser() user: CurrentUserType,
+    @Body() body?: MotivoAuditoriaDto,
   ) {
     await this.regras.remover({
       id,
       clienteId: await this.clienteId(user.id),
+      autoria: autoriaUsuario(user),
+      motivo: body?.motivo,
     });
   }
 
@@ -201,9 +211,17 @@ export class AdminRegrasFiscaisController {
 
   @Post('globais')
   @ApiOperation({ summary: 'Criar uma regra fiscal global' })
-  async criarGlobal(@Body() body: CreateRegraFiscalDto) {
+  async criarGlobal(
+    @Body() body: CreateRegraFiscalDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    const { motivo, ...regra } = body;
     return {
-      data: await this.regras.criar({ ...body, clienteId: null }),
+      data: await this.regras.criar(
+        { ...regra, clienteId: null },
+        autoriaUsuario(user),
+        motivo,
+      ),
     };
   }
 
@@ -212,9 +230,17 @@ export class AdminRegrasFiscaisController {
   async atualizarGlobal(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() body: UpdateRegraFiscalDto,
+    @CurrentUser() user: CurrentUserType,
   ) {
+    const { motivo, ...patch } = body;
     return {
-      data: await this.regras.atualizar({ id, clienteId: null, patch: body }),
+      data: await this.regras.atualizar({
+        id,
+        clienteId: null,
+        patch,
+        autoria: autoriaUsuario(user),
+        motivo,
+      }),
     };
   }
 
@@ -223,7 +249,14 @@ export class AdminRegrasFiscaisController {
   @ApiOperation({ summary: 'Remover uma regra fiscal global' })
   async removerGlobal(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @CurrentUser() user: CurrentUserType,
+    @Body() body?: MotivoAuditoriaDto,
   ) {
-    await this.regras.remover({ id, clienteId: null });
+    await this.regras.remover({
+      id,
+      clienteId: null,
+      autoria: autoriaUsuario(user),
+      motivo: body?.motivo,
+    });
   }
 }

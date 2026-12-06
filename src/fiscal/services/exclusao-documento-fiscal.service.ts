@@ -175,37 +175,23 @@ export class ExclusaoDocumentoFiscalService {
       await tx
         .delete(documentosFiscais)
         .where(eq(documentosFiscais.id, documento.id));
-      return documento;
-    });
-
-    await this.database.db
-      .insert(eventosAuditoria)
-      .values({
+      await tx.insert(eventosAuditoria).values({
         atorUserId: input.actorUserId,
         acao: 'DOCUMENTO_FISCAL_EXCLUIDO',
         entidadeTipo: 'CLIENTE',
-        entidadeId: removido.clienteId,
+        entidadeId: documento.clienteId,
         dados: {
-          documentoId: removido.id,
-          tipoDocumento: removido.tipoDocumento,
-          modelo: removido.modelo,
-          origem: removido.nsu > 0 ? 'DISTRIBUICAO_SEFAZ' : 'IMPORTACAO',
+          documentoId: documento.id,
+          tipoDocumento: documento.tipoDocumento,
+          modelo: documento.modelo,
+          origem: documento.nsu > 0 ? 'DISTRIBUICAO_SEFAZ' : 'IMPORTACAO',
           motivo: MOTIVO_CTE_EXCLUIVEL,
           requestId: input.requestId,
         },
-      })
-      .catch((error: unknown) => {
-        this.logger.error('fiscal_document_delete_audit_failed', error, {
-          requestId: input.requestId,
-          userId: input.actorUserId,
-          entityType: 'CLIENTE',
-          entityId: removido.clienteId,
-          operation: 'excluir_documento_fiscal',
-        });
       });
+      return documento;
+    });
 
-    // Storage depois do commit: falha aqui não desfaz a exclusão (objeto
-    // órfão é preferível a registro sem XML) e fica registrada em log.
     const chaves = [removido.xmlKey, removido.danfeKey].filter(
       (chave): chave is string => Boolean(chave),
     );

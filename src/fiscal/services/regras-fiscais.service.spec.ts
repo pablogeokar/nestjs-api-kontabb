@@ -347,6 +347,22 @@ describe('RegrasFiscaisService', () => {
     const result = await service.editarCfopItem({
       itemId: 'item-1',
       cfop: '1556',
+      actorUserId: 'user-1',
+      motivo: '  Correção fiscal  ',
+    });
+
+    expect(db.auditValues).toHaveBeenCalledWith({
+      atorUserId: 'user-1',
+      acao: 'DOCUMENTO_FISCAL_ITEM_CFOP_EDITADO',
+      entidadeTipo: 'DOCUMENTO_FISCAL_ITEM',
+      entidadeId: 'item-1',
+      dados: {
+        clienteId: 'c1',
+        documentoId: 'doc-1',
+        cfopAnterior: '1102',
+        cfopNovo: '1556',
+        motivo: 'Correção fiscal',
+      },
     });
 
     expect(result.cfop).toBe('1556');
@@ -409,8 +425,9 @@ describe('RegrasFiscaisService', () => {
     });
     const set = jest.fn();
     const closing = createClosingMock();
+    const db = cfopCteTxMock(cte, returning, set);
     const service = new RegrasFiscaisService(
-      { db: cfopCteTxMock(cte, returning, set) } as never,
+      { db } as never,
       {} as never,
       { resolverCfopManual } as never,
       closing as never,
@@ -419,6 +436,20 @@ describe('RegrasFiscaisService', () => {
     const result = await service.editarCfopCte({
       documentoId: 'doc-1',
       cfop: '1353',
+      actorUserId: 'user-1',
+    });
+
+    expect(db.auditValues).toHaveBeenCalledWith({
+      atorUserId: 'user-1',
+      acao: 'DOCUMENTO_FISCAL_CTE_CFOP_EDITADO',
+      entidadeTipo: 'DOCUMENTO_FISCAL',
+      entidadeId: 'doc-1',
+      dados: {
+        clienteId: 'c1',
+        cfopAnterior: '1352',
+        cfopNovo: '1353',
+        motivo: null,
+      },
     });
 
     expect(result.cfop).toBe('1353');
@@ -492,7 +523,9 @@ function transactionalMock(db: { select: jest.Mock; update?: jest.Mock }) {
 // data fiscal de emissão (para o escopo do lock), o segundo conta pendências de
 // revisão. O `update` encadeia `.returning()` com a linha atualizada.
 function cfopItemTxMock(item: Record<string, unknown>, returning: jest.Mock) {
+  const auditValues = jest.fn().mockResolvedValue(undefined);
   const tx = {
+    insert: jest.fn().mockReturnValue({ values: auditValues }),
     execute: jest.fn().mockResolvedValue(undefined),
     select: jest.fn().mockImplementation(() => ({
       from: () => ({
@@ -528,6 +561,7 @@ function cfopItemTxMock(item: Record<string, unknown>, returning: jest.Mock) {
   };
   return {
     ...tx,
+    auditValues,
     transaction: (callback: (value: typeof tx) => unknown) => callback(tx),
   };
 }
@@ -540,7 +574,9 @@ function cfopCteTxMock(
   returning: jest.Mock,
   set?: jest.Mock,
 ) {
+  const auditValues = jest.fn().mockResolvedValue(undefined);
   const tx = {
+    insert: jest.fn().mockReturnValue({ values: auditValues }),
     execute: jest.fn().mockResolvedValue(undefined),
     select: jest.fn().mockImplementation(() => ({
       from: () => ({
@@ -575,6 +611,7 @@ function cfopCteTxMock(
   };
   return {
     ...tx,
+    auditValues,
     transaction: (callback: (value: typeof tx) => unknown) => callback(tx),
   };
 }

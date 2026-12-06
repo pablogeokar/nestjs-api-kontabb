@@ -12,6 +12,7 @@ import { AppLogger } from '../../common/logger.service';
 import { CryptoUtil } from '../../common/crypto.util';
 import {
   certificadosDigitais,
+  eventosAuditoria,
   clientes,
   storageCleanupJobs,
 } from '../../database/schema';
@@ -196,6 +197,7 @@ export class CertificadoService {
     pfxBuffer: Buffer;
     senha: string;
     uploadadoPor: string;
+    usuarioRepresentadoId?: string;
   }) {
     // 1. Buscar o cliente para obter o CNPJ
     const cliente = await this.database.db
@@ -279,6 +281,7 @@ export class CertificadoService {
           .select({
             id: certificadosDigitais.id,
             arquivoKey: certificadosDigitais.arquivoKey,
+            thumbprint: certificadosDigitais.thumbprint,
           })
           .from(certificadosDigitais)
           .where(eq(certificadosDigitais.clienteId, input.clienteId));
@@ -300,6 +303,24 @@ export class CertificadoService {
           validadeFim: metadata.validadeFim,
           status,
           uploadadoPor: input.uploadadoPor,
+        });
+
+        await tx.insert(eventosAuditoria).values({
+          atorUserId: input.uploadadoPor,
+          acao: certificadosAnteriores.length
+            ? 'CERTIFICADO_CLIENTE_SUBSTITUIDO'
+            : 'CERTIFICADO_CLIENTE_CADASTRADO',
+          entidadeTipo: 'CLIENTE',
+          entidadeId: input.clienteId,
+          dados: {
+            usuarioRepresentadoId: input.usuarioRepresentadoId,
+            certificadoId: certId,
+            thumbprint: metadata.thumbprint,
+            validadeFim: metadata.validadeFim.toISOString(),
+            certificadosAnteriores: certificadosAnteriores.map(
+              ({ id, thumbprint }) => ({ id, thumbprint }),
+            ),
+          },
         });
 
         if (!certificadosAnteriores.length) return [];

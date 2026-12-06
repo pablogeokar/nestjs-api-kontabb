@@ -826,9 +826,12 @@ export class CfopService {
     return { data: rows.map(toCfopResponse), total: totalRows[0]?.count ?? 0 };
   }
 
-  async getCfop(codigo: string) {
+  async getCfop(
+    codigo: string,
+    executor: Pick<DatabaseService['db'], 'select'> = this.database.db,
+  ) {
     const normalized = normalizeCfop(codigo);
-    const rows = await this.database.db
+    const rows = await executor
       .select()
       .from(cfops)
       .where(eq(cfops.codigo, normalized))

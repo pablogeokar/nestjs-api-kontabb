@@ -1,6 +1,8 @@
+import type { AutoriaOperacao } from '../../common/autoria';
 import {
   check,
   index,
+  jsonb,
   integer,
   pgTable,
   text,
@@ -26,6 +28,7 @@ export const eventosFiscais = pgTable(
     motivoSefaz: text('motivo_sefaz'),
     dataEvento: timestamp('data_evento').notNull().defaultNow(),
     xmlEventoKey: text('xml_evento_key'),
+    autoria: jsonb('autoria').$type<AutoriaOperacao>(),
     criadoEm: timestamp('criado_em').notNull().defaultNow(),
   },
   (table) => [

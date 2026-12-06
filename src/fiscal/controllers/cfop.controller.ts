@@ -187,13 +187,18 @@ export class AdminEscrituracaoFiscalController {
   @AdminOnly()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reprocessar a escrituração fiscal de uma empresa' })
-  async reprocessar(@Body() body: ReprocessarEscrituracaoDto) {
+  async reprocessar(
+    @Body() body: ReprocessarEscrituracaoDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
     return {
       data: await this.escrituracao.reprocessar({
         clienteId: body.clienteId,
         dataInicio: parseFiscalStartDate(body.dataInicio),
         dataFim: parseFiscalEndDate(body.dataFim),
         versaoPrevia: body.versaoPrevia,
+        actorUserId: user.id,
+        motivo: body.motivo,
       }),
     };
   }

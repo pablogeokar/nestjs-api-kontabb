@@ -7,6 +7,7 @@ import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
   clientes,
+  eventosAuditoria,
   financeiroLancamentos,
   financeiroTiposLancamento,
 } from '../../database/schema';
@@ -122,27 +123,43 @@ export class FinanceiroLancamentosService {
     return created;
   }
 
-  async cancelar(id: string) {
-    const [updated] = await this.database.db
-      .update(financeiroLancamentos)
-      .set({ status: 'CANCELADO', atualizadoEm: sql`NOW()` })
-      .where(
-        and(
-          eq(financeiroLancamentos.id, id),
-          eq(financeiroLancamentos.status, 'PENDENTE'),
-        ),
-      )
-      .returning();
-    if (updated) return updated;
+  async cancelar(id: string, actorUserId: string, motivo?: string) {
+    return this.database.db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(financeiroLancamentos)
+        .set({ status: 'CANCELADO', atualizadoEm: sql`NOW()` })
+        .where(
+          and(
+            eq(financeiroLancamentos.id, id),
+            eq(financeiroLancamentos.status, 'PENDENTE'),
+          ),
+        )
+        .returning();
+      if (updated) {
+        await tx.insert(eventosAuditoria).values({
+          atorUserId: actorUserId,
+          acao: 'FINANCEIRO_LANCAMENTO_CANCELADO',
+          entidadeTipo: 'FINANCEIRO_LANCAMENTO',
+          entidadeId: updated.id,
+          dados: {
+            clienteId: updated.clienteId,
+            natureza: updated.natureza,
+            valor: updated.valor,
+            motivo: motivo?.trim() || null,
+          },
+        });
+        return updated;
+      }
 
-    const [existing] = await this.database.db
-      .select({ status: financeiroLancamentos.status })
-      .from(financeiroLancamentos)
-      .where(eq(financeiroLancamentos.id, id))
-      .limit(1);
-    if (!existing) throw new NotFoundException('Lançamento não encontrado.');
-    throw new BadRequestException(
-      'Apenas lançamentos pendentes podem ser cancelados.',
-    );
+      const [existing] = await tx
+        .select({ id: financeiroLancamentos.id })
+        .from(financeiroLancamentos)
+        .where(eq(financeiroLancamentos.id, id))
+        .limit(1);
+      if (!existing) throw new NotFoundException('Lançamento não encontrado.');
+      throw new BadRequestException(
+        'Apenas lançamentos pendentes podem ser cancelados.',
+      );
+    });
   }
 }

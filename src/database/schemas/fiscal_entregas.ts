@@ -1,3 +1,4 @@
+import type { AutoriaOperacao } from '../../common/autoria';
 import {
   check,
   date,
@@ -98,6 +99,7 @@ export const fiscalEntregas = pgTable(
     // PROTOCOLO/RECIBO da transmissão: número do protocolo/recibo emitido pelo
     // órgão e a KEY do comprovante no storage (nunca URL — SKILL).
     protocoloNumero: text('protocolo_numero'),
+    autoria: jsonb('autoria').$type<AutoriaOperacao>(),
     reciboKey: text('recibo_key'),
     // VÍNCULO DE RETIFICAÇÃO: entrega que esta retifica (auto-FK). Preenchido só
     // em entrega retificadora, mantendo o par original/retificação explícito sem

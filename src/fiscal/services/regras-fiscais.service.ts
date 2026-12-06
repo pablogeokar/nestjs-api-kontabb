@@ -1,3 +1,4 @@
+import type { AutoriaUsuario } from '../../common/autoria';
 import {
   camposClassificacao,
   normalizarFornecedor,
@@ -28,6 +29,7 @@ import {
   documentosFiscais,
   documentosFiscaisCteEscrituracao,
   documentosFiscaisItens,
+  eventosAuditoria,
   regrasFiscais,
 } from '../../database/schema';
 import { CfopService } from './cfop.service';
@@ -171,61 +173,145 @@ export class RegrasFiscaisService {
     return { data: rows.map((row) => this.toResponse(row)) };
   }
 
-  async criar(input: RegraMutation) {
+  async criar(input: RegraMutation, autoria: AutoriaUsuario, motivo?: string) {
     await this.validar(input);
-    const rows = await this.database.db
-      .insert(regrasFiscais)
-      .values({
-        clienteId: input.clienteId,
-        nomeRegra: input.nomeRegra,
-        prioridade: input.prioridade ?? 100,
-        tipoOperacaoOrigem: input.tipoOperacaoOrigem ?? null,
-        cfopOrigem: input.cfopOrigem ?? null,
-        ncm: input.ncm ?? null,
-        fornecedorCnpjCpf: input.fornecedorCnpjCpf ?? null,
-        ufOrigem: input.ufOrigem?.toUpperCase() ?? null,
-        destinacaoMercadoria: input.destinacaoMercadoria ?? null,
-        cfopDestino: input.cfopDestino,
-        cstIcmsDestino: input.cstIcmsDestino ?? null,
-        csosnDestino: input.csosnDestino ?? null,
-        apropriaCreditoIcms: input.apropriaCreditoIcms ?? false,
-        apropriaCreditoIpi: input.apropriaCreditoIpi ?? false,
-        cstPisDestino: input.cstPisDestino ?? null,
-        cstCofinsDestino: input.cstCofinsDestino ?? null,
-        exigeCiap: input.exigeCiap ?? false,
-        exigeDifalEntrada: input.exigeDifalEntrada ?? false,
-        observacaoFiscal: input.observacaoFiscal ?? null,
-        ativo: input.ativo ?? true,
-      })
-      .returning();
-    return this.toResponse(rows[0]);
+    return this.database.db.transaction(async (tx) => {
+      const [regra] = await tx
+        .insert(regrasFiscais)
+        .values({
+          clienteId: input.clienteId,
+          nomeRegra: input.nomeRegra,
+          prioridade: input.prioridade ?? 100,
+          tipoOperacaoOrigem: input.tipoOperacaoOrigem ?? null,
+          cfopOrigem: input.cfopOrigem ?? null,
+          ncm: input.ncm ?? null,
+          fornecedorCnpjCpf: input.fornecedorCnpjCpf ?? null,
+          ufOrigem: input.ufOrigem?.toUpperCase() ?? null,
+          destinacaoMercadoria: input.destinacaoMercadoria ?? null,
+          cfopDestino: input.cfopDestino,
+          cstIcmsDestino: input.cstIcmsDestino ?? null,
+          csosnDestino: input.csosnDestino ?? null,
+          apropriaCreditoIcms: input.apropriaCreditoIcms ?? false,
+          apropriaCreditoIpi: input.apropriaCreditoIpi ?? false,
+          cstPisDestino: input.cstPisDestino ?? null,
+          cstCofinsDestino: input.cstCofinsDestino ?? null,
+          exigeCiap: input.exigeCiap ?? false,
+          exigeDifalEntrada: input.exigeDifalEntrada ?? false,
+          observacaoFiscal: input.observacaoFiscal ?? null,
+          ativo: input.ativo ?? true,
+        })
+        .returning();
+      await this.registrarAuditoriaRegra(
+        tx,
+        'REGRA_FISCAL_CRIADA',
+        autoria,
+        motivo,
+        null,
+        regra,
+      );
+      return this.toResponse(regra);
+    });
   }
 
   async atualizar(input: {
     id: string;
     clienteId: string | null;
     patch: Partial<Omit<RegraMutation, 'clienteId'>>;
+    autoria: AutoriaUsuario;
+    motivo?: string;
   }) {
-    const atual = await this.buscarRegra(input.id, input.clienteId);
-    if (input.patch.cfopDestino) {
-      await this.assertCfopAtivo(input.patch.cfopDestino);
-    }
-    const rows = await this.database.db
-      .update(regrasFiscais)
-      .set({
-        ...this.sanitizePatch(input.patch),
-        atualizadoEm: sql`clock_timestamp()`,
-      })
-      .where(eq(regrasFiscais.id, atual.id))
-      .returning();
-    return this.toResponse(rows[0]);
+    return this.database.db.transaction(async (tx) => {
+      const atual = await this.buscarRegraParaAtualizacao(
+        tx,
+        input.id,
+        input.clienteId,
+      );
+      if (input.patch.cfopDestino) {
+        await this.cfopService.getCfop(input.patch.cfopDestino, tx);
+      }
+      const [regra] = await tx
+        .update(regrasFiscais)
+        .set({
+          ...this.sanitizePatch(input.patch),
+          atualizadoEm: sql`clock_timestamp()`,
+        })
+        .where(eq(regrasFiscais.id, atual.id))
+        .returning();
+      await this.registrarAuditoriaRegra(
+        tx,
+        'REGRA_FISCAL_ATUALIZADA',
+        input.autoria,
+        input.motivo,
+        atual,
+        regra,
+      );
+      return this.toResponse(regra);
+    });
   }
 
-  async remover(input: { id: string; clienteId: string | null }) {
-    const atual = await this.buscarRegra(input.id, input.clienteId);
-    await this.database.db
-      .delete(regrasFiscais)
-      .where(eq(regrasFiscais.id, atual.id));
+  async remover(input: {
+    id: string;
+    clienteId: string | null;
+    autoria: AutoriaUsuario;
+    motivo?: string;
+  }) {
+    await this.database.db.transaction(async (tx) => {
+      const atual = await this.buscarRegraParaAtualizacao(
+        tx,
+        input.id,
+        input.clienteId,
+      );
+      await tx.delete(regrasFiscais).where(eq(regrasFiscais.id, atual.id));
+      await this.registrarAuditoriaRegra(
+        tx,
+        'REGRA_FISCAL_EXCLUIDA',
+        input.autoria,
+        input.motivo,
+        atual,
+        null,
+      );
+    });
+  }
+
+  private async registrarAuditoriaRegra(
+    tx: FiscalTx,
+    acao:
+      | 'REGRA_FISCAL_CRIADA'
+      | 'REGRA_FISCAL_ATUALIZADA'
+      | 'REGRA_FISCAL_EXCLUIDA',
+    autoria: AutoriaUsuario,
+    motivo: string | undefined,
+    anterior: RegraRow | null,
+    posterior: RegraRow | null,
+  ) {
+    const regra = posterior ?? anterior;
+    if (!regra) return;
+    const configuracao = (row: RegraRow | null) => {
+      if (!row) return null;
+      const dados: Partial<RegraRow> = { ...row };
+      delete dados.id;
+      delete dados.clienteId;
+      delete dados.criadoEm;
+      delete dados.atualizadoEm;
+      return dados;
+    };
+    const antes = configuracao(anterior);
+    const depois = configuracao(posterior);
+    if (JSON.stringify(antes) === JSON.stringify(depois)) return;
+
+    await tx.insert(eventosAuditoria).values({
+      atorUserId: autoria.usuarioId,
+      acao,
+      entidadeTipo: 'REGRA_FISCAL',
+      entidadeId: regra.id,
+      dados: {
+        clienteId: regra.clienteId,
+        usuarioRepresentadoId: autoria.usuarioRepresentadoId,
+        motivo: motivo?.trim() || null,
+        antes,
+        depois,
+      },
+    });
   }
 
   /**
@@ -389,7 +475,12 @@ export class RegrasFiscaisService {
   }
 
   /** Confirma manualmente o CFOP de um item e recalcula a aptidão do documento. */
-  async editarCfopItem(input: { itemId: string; cfop: string }) {
+  async editarCfopItem(input: {
+    itemId: string;
+    cfop: string;
+    actorUserId: string;
+    motivo?: string;
+  }) {
     return this.database.db.transaction(async (tx) => {
       const lerItem = () =>
         tx
@@ -456,6 +547,19 @@ export class RegrasFiscaisService {
           );
           const aptidao = reavaliacao!.aptidao;
           const item = atualizados[0];
+          await tx.insert(eventosAuditoria).values({
+            atorUserId: input.actorUserId,
+            acao: 'DOCUMENTO_FISCAL_ITEM_CFOP_EDITADO',
+            entidadeTipo: 'DOCUMENTO_FISCAL_ITEM',
+            entidadeId: item.id,
+            dados: {
+              clienteId: registro.item.clienteId,
+              documentoId: item.documentoFiscalId,
+              cfopAnterior: anterior,
+              cfopNovo: item.cfop,
+              motivo: input.motivo?.trim() || null,
+            },
+          });
           return {
             id: item.id,
             documento_fiscal_id: item.documentoFiscalId,
@@ -478,7 +582,12 @@ export class RegrasFiscaisService {
   }
 
   /** Confirma manualmente o CFOP do CT-e sem liberar outras revisões. */
-  async editarCfopCte(input: { documentoId: string; cfop: string }) {
+  async editarCfopCte(input: {
+    documentoId: string;
+    cfop: string;
+    actorUserId: string;
+    motivo?: string;
+  }) {
     return this.database.db.transaction(async (tx) => {
       const lerCte = () =>
         tx
@@ -577,6 +686,18 @@ export class RegrasFiscaisService {
             .where(eq(documentosFiscais.id, input.documentoId));
 
           const cte = atualizados[0];
+          await tx.insert(eventosAuditoria).values({
+            atorUserId: input.actorUserId,
+            acao: 'DOCUMENTO_FISCAL_CTE_CFOP_EDITADO',
+            entidadeTipo: 'DOCUMENTO_FISCAL',
+            entidadeId: cte.documentoFiscalId,
+            dados: {
+              clienteId: registro.clienteId,
+              cfopAnterior: anterior,
+              cfopNovo: cte.cfop,
+              motivo: input.motivo?.trim() || null,
+            },
+          });
           return {
             id: cte.id,
             documento_fiscal_id: cte.documentoFiscalId,
@@ -680,25 +801,25 @@ export class RegrasFiscaisService {
     return fn();
   }
 
-  private async buscarRegra(
+  private async buscarRegraParaAtualizacao(
+    tx: FiscalTx,
     id: string,
     clienteId: string | null,
   ): Promise<RegraRow> {
-    const rows = await this.database.db
+    const [regra] = await tx
       .select()
       .from(regrasFiscais)
-      .where(eq(regrasFiscais.id, id))
-      .limit(1);
-    const regra = rows[0];
+      .where(
+        and(
+          eq(regrasFiscais.id, id),
+          clienteId === null
+            ? isNull(regrasFiscais.clienteId)
+            : eq(regrasFiscais.clienteId, clienteId),
+        ),
+      )
+      .limit(1)
+      .for('update');
     if (!regra) throw new NotFoundException('Regra fiscal não encontrada.');
-    // Cliente só administra as próprias regras; admin (clienteId null) só as
-    // globais quando o escopo assim exigir.
-    if (clienteId !== null && regra.clienteId !== clienteId) {
-      throw new NotFoundException('Regra fiscal não encontrada.');
-    }
-    if (clienteId === null && regra.clienteId !== null) {
-      throw new NotFoundException('Regra fiscal não encontrada.');
-    }
     return regra;
   }
 

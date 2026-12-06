@@ -1,3 +1,4 @@
+import type { AutoriaOperacao } from '../../common/autoria';
 import {
   BadRequestException,
   Injectable,
@@ -1042,6 +1043,7 @@ export class DistribuicaoDfeService {
     statusSefaz?: number;
     motivoSefaz?: string;
     xmlEventoKey?: string;
+    autoria?: AutoriaOperacao;
   }) {
     const manifestacaoMap: Record<string, string> = {
       '210210': 'CIENCIA',
@@ -1101,6 +1103,7 @@ export class DistribuicaoDfeService {
         statusSefaz: input.statusSefaz,
         motivoSefaz: input.motivoSefaz,
         xmlEventoKey: input.xmlEventoKey,
+        autoria: input.autoria,
       });
 
       if (novoStatus) {
@@ -1260,6 +1263,7 @@ export class DistribuicaoDfeService {
         await this.registrarManifestacao({
           documentoId: doc.id,
           tipoEvento: 'MANIFESTACAO_CIENCIA',
+          autoria: { tipo: 'AUTOMATICA' },
           codigoEvento: '210210',
           protocolo: resultado.protocolo,
           statusSefaz: resultado.status,
@@ -1537,6 +1541,7 @@ export class DistribuicaoDfeService {
         await this.registrarManifestacao({
           documentoId: pendente.id,
           tipoEvento: 'MANIFESTACAO_CIENCIA',
+          autoria: { tipo: 'AUTOMATICA' },
           codigoEvento: '210210',
           protocolo: resultado.protocolo,
           statusSefaz: resultado.status,

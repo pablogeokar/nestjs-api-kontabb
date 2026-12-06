@@ -1,3 +1,4 @@
+import { MotivoAuditoriaDto } from '../../common/motivo-auditoria.dto';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
@@ -68,7 +69,7 @@ export class SimularCfopDto {
 
 // ─── CRUD de regras fiscais ──────────────────────────────────────────────────
 
-export class CreateRegraFiscalDto {
+export class CreateRegraFiscalDto extends MotivoAuditoriaDto {
   @ApiProperty({ example: 'Fornecedor X sempre uso e consumo' })
   @IsString()
   @MaxLength(200)
@@ -171,7 +172,7 @@ export class CreateRegraFiscalDto {
   ativo?: boolean;
 }
 
-export class UpdateRegraFiscalDto {
+export class UpdateRegraFiscalDto extends MotivoAuditoriaDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
