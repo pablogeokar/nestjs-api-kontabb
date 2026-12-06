@@ -535,7 +535,7 @@ export class GuiasService {
     const result = await this.database.db.execute(sql`
       WITH deleted_guia AS (
         DELETE FROM guias WHERE id = ${input.guiaId}::uuid
-        RETURNING id, arquivo_key, comprovante_key, arquivo_nome
+        RETURNING id, arquivo_key, comprovante_key, arquivo_nome, cliente_id, tipo, periodo
       ),
       candidate_keys AS (
         SELECT id, arquivo_key AS object_key FROM deleted_guia
@@ -551,7 +551,8 @@ export class GuiasService {
       audit_event AS (
         INSERT INTO eventos_auditoria (ator_user_id, acao, entidade_tipo, entidade_id, dados)
         SELECT ${input.actorUserId}, 'GUIA_EXCLUIDA', 'GUIA', id::text,
-          jsonb_build_object('arquivoNome', arquivo_nome, 'motivo', 'EXCLUSAO_ADMINISTRATIVA')
+          jsonb_build_object('arquivoNome', arquivo_nome, 'motivo', 'EXCLUSAO_ADMINISTRATIVA',
+            'clienteId', cliente_id, 'tipo', tipo, 'periodo', periodo)
         FROM deleted_guia
         RETURNING id
       )

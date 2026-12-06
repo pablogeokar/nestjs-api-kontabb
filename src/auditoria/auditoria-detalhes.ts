@@ -2,16 +2,10 @@ type Campo = string | number | boolean | null;
 type Campos = Record<string, Campo>;
 
 const CAMPOS_EVENTO = [
-  'clienteId',
-  'usuarioRepresentadoId',
   'competencia',
   'origem',
   'motivo',
-  'requestId',
-  'documentoId',
   'tipoDocumento',
-  'modelo',
-  'chaveAcesso',
   'protocolo',
   'totalDocumentos',
   'cfopAnterior',
@@ -24,7 +18,6 @@ const CAMPOS_EVENTO = [
   'natureza',
   'valor',
   'numero',
-  'baixaId',
   'valorAnterior',
   'valorAtual',
   'statusAnterior',
@@ -38,10 +31,7 @@ const CAMPOS_EVENTO = [
   'optanteSimplesNacional',
   'simplesNacionalFonte',
   'authUserRemovido',
-  'certificadoId',
-  'thumbprint',
   'validadeFim',
-  'versaoPlano',
   'dataInicio',
   'dataFim',
   'documentosProcessados',
@@ -114,17 +104,17 @@ export function detalhesAuditoria(valor: unknown) {
     typeof valor === 'object' && valor !== null && !Array.isArray(valor)
       ? (valor as Record<string, unknown>)
       : {};
-  const certificados = Array.isArray(dados.certificadosAnteriores)
-    ? dados.certificadosAnteriores
-        .slice(0, 50)
-        .map((certificado: unknown) =>
-          selecionarCampos(certificado, ['id', 'thumbprint']),
-        )
-        .filter((certificado) => Object.keys(certificado).length > 0)
-    : [];
+  const campos = selecionarCampos(dados, CAMPOS_EVENTO);
+  if (
+    Array.isArray(dados.certificadosAnteriores) &&
+    dados.certificadosAnteriores.length > 0
+  ) {
+    campos.quantidadeCertificadosAnteriores =
+      dados.certificadosAnteriores.length;
+  }
 
   return {
-    campos: selecionarCampos(dados, CAMPOS_EVENTO),
+    campos,
     antes: selecionarCampos(dados.antes, CAMPOS_REGRA),
     depois: selecionarCampos(dados.depois, CAMPOS_REGRA),
     documentosPorTipo: selecionarCampos(dados.porTipo, [
@@ -133,6 +123,7 @@ export function detalhesAuditoria(valor: unknown) {
       'CTE',
       'NFSE',
     ]),
-    certificadosAnteriores: certificados,
+    // Compatibilidade com a versão do painel que ainda lê essa coleção.
+    certificadosAnteriores: [],
   };
 }

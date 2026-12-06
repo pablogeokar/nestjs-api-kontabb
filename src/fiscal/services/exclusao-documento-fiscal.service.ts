@@ -109,6 +109,7 @@ export class ExclusaoDocumentoFiscalService {
           clienteId: documentosFiscais.clienteId,
           tipoDocumento: documentosFiscais.tipoDocumento,
           modelo: documentosFiscais.modelo,
+          numeroDocumento: documentosFiscais.numeroDocumento,
           nsu: documentosFiscais.nsu,
           escrituracaoStatus: documentosFiscais.escrituracaoStatus,
           dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
@@ -182,6 +183,7 @@ export class ExclusaoDocumentoFiscalService {
         entidadeId: documento.clienteId,
         dados: {
           documentoId: documento.id,
+          documentoNumero: documento.numeroDocumento,
           tipoDocumento: documento.tipoDocumento,
           modelo: documento.modelo,
           origem: documento.nsu > 0 ? 'DISTRIBUICAO_SEFAZ' : 'IMPORTACAO',

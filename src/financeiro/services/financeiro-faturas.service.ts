@@ -1122,7 +1122,7 @@ export class FinanceiroFaturasService {
         acao: 'FINANCEIRO_FATURA_CANCELADA',
         entidadeTipo: 'FINANCEIRO_FATURA',
         entidadeId: id,
-        dados: { numero: fatura.numero, motivo },
+        dados: { numero: fatura.numero, clienteId: fatura.clienteId, motivo },
       });
     });
     return this.getById(id);

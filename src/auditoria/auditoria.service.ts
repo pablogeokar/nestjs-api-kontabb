@@ -4,14 +4,36 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
-import { and, count, desc, eq, gte, ilike, lt, or, sql } from 'drizzle-orm';
+import {
+  and,
+  count,
+  desc,
+  eq,
+  exists,
+  gte,
+  ilike,
+  lt,
+  or,
+  sql,
+} from 'drizzle-orm';
 import {
   buildPaginatedResponse,
   parsePaginationParams,
 } from '../common/pagination';
 import { DatabaseService } from '../database/database.service';
-import { eventosAuditoria, user } from '../database/schema';
+import {
+  clientes,
+  eventosAuditoria,
+  funcionariosRh,
+  user,
+} from '../database/schema';
 import { detalhesAuditoria } from './auditoria-detalhes';
+import {
+  nomeRegistrado,
+  resolverReferencias,
+  textoDaAuditoria,
+  type BuscarReferencia,
+} from './auditoria-referencias';
 import type { ListarAuditoriaDto } from './auditoria.dto';
 
 const atorOriginal = sql<
@@ -31,11 +53,12 @@ const camposEvento = {
   atorNome: user.name,
   atorOriginal,
   funcionarioId: atorFuncionario,
+  dados: eventosAuditoria.dados,
 };
 
 type Registro = Pick<
   typeof eventosAuditoria.$inferSelect,
-  'id' | 'acao' | 'entidadeTipo' | 'entidadeId' | 'criadoEm'
+  'id' | 'acao' | 'entidadeTipo' | 'entidadeId' | 'criadoEm' | 'dados'
 > & {
   atorId: string | null;
   atorNome: string | null;
@@ -43,17 +66,43 @@ type Registro = Pick<
   funcionarioId: string | null;
 };
 
-function apresentarEvento(registro: Registro) {
-  const { atorId, atorNome, atorOriginal, funcionarioId, ...evento } = registro;
+function apresentarEvento(registro: Registro, buscar: BuscarReferencia) {
+  const {
+    id,
+    acao,
+    entidadeTipo,
+    entidadeId,
+    criadoEm,
+    dados,
+    atorId,
+    atorNome,
+    atorOriginal,
+    funcionarioId,
+  } = registro;
+  const entidade = buscar(entidadeTipo, entidadeId);
+  const entidadeNome = nomeRegistrado(registro) ?? entidade?.nome ?? null;
+  const clienteId = textoDaAuditoria(dados, 'clienteId') ?? entidade?.clienteId;
+  const clienteNome =
+    entidadeTipo === 'CLIENTE'
+      ? null
+      : (buscar('CLIENTE', clienteId)?.nome ?? null);
+
   return {
-    ...evento,
-    criadoEm: evento.criadoEm.toISOString(),
+    id,
+    acao,
+    entidadeTipo,
+    entidadeNome,
+    clienteNome,
+    criadoEm: criadoEm.toISOString(),
     ator: atorId
-      ? { id: atorId, nome: atorNome, tipo: 'USUARIO' as const }
+      ? { nome: atorNome, tipo: 'USUARIO' as const }
       : atorOriginal
-        ? { id: atorOriginal, nome: null, tipo: 'USUARIO_EXCLUIDO' as const }
+        ? { nome: null, tipo: 'USUARIO_EXCLUIDO' as const }
         : funcionarioId
-          ? { id: funcionarioId, nome: null, tipo: 'FUNCIONARIO' as const }
+          ? {
+              nome: buscar('FUNCIONARIO', funcionarioId)?.nome ?? null,
+              tipo: 'FUNCIONARIO' as const,
+            }
           : null,
   };
 }
@@ -101,6 +150,49 @@ export class AuditoriaService {
         ? or(
             ilike(eventosAuditoria.acao, contem(termoDaAcao(busca))),
             ilike(user.name, contem(busca)),
+            exists(
+              this.database.db
+                .select({ id: funcionariosRh.id })
+                .from(funcionariosRh)
+                .where(
+                  and(
+                    eq(sql`${funcionariosRh.id}::text`, atorFuncionario),
+                    ilike(funcionariosRh.nomeCompleto, contem(busca)),
+                  ),
+                ),
+            ),
+            ilike(
+              sql`${eventosAuditoria.dados}->>'razaoSocial'`,
+              contem(busca),
+            ),
+            ilike(
+              sql`${eventosAuditoria.dados}->>'nomeUsuario'`,
+              contem(busca),
+            ),
+            ilike(sql`${eventosAuditoria.dados}->>'numero'`, contem(busca)),
+            exists(
+              this.database.db
+                .select({ id: clientes.id })
+                .from(clientes)
+                .where(
+                  and(
+                    ilike(clientes.razaoSocial, contem(busca)),
+                    or(
+                      and(
+                        eq(eventosAuditoria.entidadeTipo, 'CLIENTE'),
+                        eq(
+                          sql`${clientes.id}::text`,
+                          eventosAuditoria.entidadeId,
+                        ),
+                      ),
+                      eq(
+                        sql`${clientes.id}::text`,
+                        sql`${eventosAuditoria.dados}->>'clienteId'`,
+                      ),
+                    ),
+                  ),
+                ),
+            ),
             ilike(eventosAuditoria.entidadeId, contem(busca)),
             isUUID(busca) ? eq(eventosAuditoria.id, busca) : undefined,
             eq(eventosAuditoria.atorUserId, busca),
@@ -125,8 +217,9 @@ export class AuditoriaService {
         .limit(pagination.limit)
         .offset(pagination.offset),
     ]);
+    const buscar = await resolverReferencias(this.database.db, registros);
     return buildPaginatedResponse(
-      registros.map(apresentarEvento),
+      registros.map((registro) => apresentarEvento(registro, buscar)),
       total.total,
       pagination,
     );
@@ -134,14 +227,32 @@ export class AuditoriaService {
 
   async obter(id: string) {
     const [registro] = await this.database.db
-      .select({ ...camposEvento, dados: eventosAuditoria.dados })
+      .select(camposEvento)
       .from(eventosAuditoria)
       .leftJoin(user, eq(eventosAuditoria.atorUserId, user.id))
       .where(eq(eventosAuditoria.id, id))
       .limit(1);
     if (!registro)
       throw new NotFoundException('Evento de auditoria não encontrado.');
-    const { dados, ...evento } = registro;
-    return { ...apresentarEvento(evento), detalhes: detalhesAuditoria(dados) };
+    const { dados } = registro;
+    const buscar = await resolverReferencias(
+      this.database.db,
+      [registro],
+      true,
+    );
+    const documentoNumero = textoDaAuditoria(dados, 'documentoNumero');
+    const documentoNome =
+      registro.entidadeTipo !== 'DOCUMENTO_FISCAL'
+        ? (buscar('DOCUMENTO_FISCAL', textoDaAuditoria(dados, 'documentoId'))
+            ?.nome ?? null)
+        : null;
+    const usuarioRepresentado =
+      buscar('USUARIO', textoDaAuditoria(dados, 'usuarioRepresentadoId'))
+        ?.nome ?? null;
+    return {
+      ...apresentarEvento(registro, buscar),
+      contexto: { documentoNome, documentoNumero, usuarioRepresentado },
+      detalhes: detalhesAuditoria(dados),
+    };
   }
 }

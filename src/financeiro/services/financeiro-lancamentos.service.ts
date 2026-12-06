@@ -143,6 +143,7 @@ export class FinanceiroLancamentosService {
           entidadeId: updated.id,
           dados: {
             clienteId: updated.clienteId,
+            descricaoLancamento: updated.descricao,
             natureza: updated.natureza,
             valor: updated.valor,
             motivo: motivo?.trim() || null,
