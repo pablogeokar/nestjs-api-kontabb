@@ -1,8 +1,8 @@
+import { autoriaUsuario } from '../../common/autoria';
 import {
   BadRequestException,
   Body,
   Controller,
-  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -136,11 +136,13 @@ export class ClienteFiscalController {
       );
     }
 
+    const autoria = autoriaUsuario(user);
     const result = await this.certificadoService.uploadCertificado({
       clienteId: cliente.id,
       pfxBuffer: arquivo.buffer,
       senha: body.senha,
-      uploadadoPor: user.id,
+      uploadadoPor: autoria.usuarioId,
+      usuarioRepresentadoId: autoria.usuarioRepresentadoId,
     });
 
     return {
@@ -248,7 +250,8 @@ export class ClienteFiscalController {
     const requestId = this.logger.generateRequestId();
     const result = await this.importacaoXmlService.importar({
       files,
-      actorUserId: user.id,
+      actorUserId: user.impersonatedBy ?? user.id,
+      usuarioRepresentadoId: user.impersonatedBy ? user.id : undefined,
       requestId,
       clienteId: cliente.id,
     });
@@ -337,7 +340,8 @@ export class ClienteFiscalController {
       chaves: body.chaves,
       forcarReimportacao: body.forcarReimportacao,
       manifestarAutomaticamente: body.manifestarAutomaticamente,
-      actorUserId: user.id,
+      actorUserId: user.impersonatedBy ?? user.id,
+      usuarioRepresentadoId: user.impersonatedBy ? user.id : undefined,
       requestId: getRequestId(request),
     });
     return { success: data.resumo.falhas === 0, data };
@@ -890,6 +894,7 @@ export class ClienteFiscalController {
       protocolo: resultado.protocolo,
       statusSefaz: resultado.status,
       motivoSefaz: resultado.motivo,
+      autoria: autoriaUsuario(user),
     });
 
     let xmlStatus: 'OBTIDO' | 'PENDENTE' | 'NAO_APLICAVEL' = 'NAO_APLICAVEL';

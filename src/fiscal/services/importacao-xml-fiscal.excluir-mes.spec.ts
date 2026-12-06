@@ -46,18 +46,17 @@ describe('ImportacaoXmlFiscalService.excluirMovimentacaoMes', () => {
             .mockResolvedValue([{ total: options.preservadosSefaz ?? 0 }]),
         }),
       });
+    const auditValues = jest.fn().mockResolvedValue(undefined);
     const tx = {
       select,
       delete: jest.fn().mockReturnValue({ where: deleteWhere }),
       execute: jest.fn().mockResolvedValue(undefined),
-    };
-    const auditValues = jest.fn().mockResolvedValue(undefined);
-    const db = {
-      transaction: jest.fn(
-        (callback: (t: typeof tx) => Promise<unknown>, _opts: unknown) =>
-          callback(tx),
-      ),
       insert: jest.fn().mockReturnValue({ values: auditValues }),
+    };
+    const db = {
+      transaction: jest.fn((callback: (t: typeof tx) => Promise<unknown>) =>
+        callback(tx),
+      ),
     };
     // Serviço de fechamento REAL: valida o formato da competência do escopo
     // (regressão: '2026-09-01' era rejeitado com 400).
@@ -65,21 +64,21 @@ describe('ImportacaoXmlFiscalService.excluirMovimentacaoMes', () => {
       { db } as never,
       new FiscalPeriodSelectionService(),
     );
-    jest.spyOn(closing, 'withEscopoLock');
+    const withEscopoLock = jest.spyOn(closing, 'withEscopoLock');
     const service = new ImportacaoXmlFiscalService(
       { db } as never,
       storage as never,
       logger as never,
       {} as never,
       {} as never,
-      closing as never,
+      closing,
     );
     jest.spyOn(service as any, 'findClienteById').mockResolvedValue({
       id: 'cliente-1',
       cnpj: '12345678000195',
       razaoSocial: 'Empresa',
     });
-    return { service, tx, db, closing, auditValues };
+    return { service, tx, db, withEscopoLock, auditValues };
   }
 
   const baseInput = {
@@ -95,7 +94,7 @@ describe('ImportacaoXmlFiscalService.excluirMovimentacaoMes', () => {
   });
 
   it('exclui os documentos manuais do mês, remove os arquivos em lote e audita', async () => {
-    const { service, tx, closing, auditValues } = setup({
+    const { service, tx, withEscopoLock, auditValues } = setup({
       preservadosSefaz: 4,
       removidos: [
         {
@@ -111,7 +110,7 @@ describe('ImportacaoXmlFiscalService.excluirMovimentacaoMes', () => {
 
     const result = await service.excluirMovimentacaoMes(baseInput);
 
-    expect(closing.withEscopoLock).toHaveBeenCalledWith(
+    expect(withEscopoLock).toHaveBeenCalledWith(
       tx,
       {
         clienteId: 'cliente-1',
@@ -171,13 +170,27 @@ describe('ImportacaoXmlFiscalService.excluirMovimentacaoMes', () => {
   });
 
   it('não audita quando não há movimentação manual no mês', async () => {
-    const { service, db } = setup({ removidos: [], preservadosSefaz: 2 });
+    const { service, tx } = setup({ removidos: [], preservadosSefaz: 2 });
 
     const result = await service.excluirMovimentacaoMes(baseInput);
 
     expect(result.documentos_excluidos).toBe(0);
     expect(result.documentos_preservados_sefaz).toBe(2);
-    expect(db.insert).not.toHaveBeenCalled();
+    expect(tx.insert).not.toHaveBeenCalled();
+  });
+
+  it('aborta a exclusão quando a auditoria falha, antes de limpar o storage', async () => {
+    const { service, auditValues } = setup({
+      removidos: [
+        { id: 'd1', xmlKey: 'k1.xml', danfeKey: null, tipoDocumento: 'NFE' },
+      ],
+    });
+    auditValues.mockRejectedValueOnce(new Error('Falha de auditoria'));
+
+    await expect(service.excluirMovimentacaoMes(baseInput)).rejects.toThrow(
+      'Falha de auditoria',
+    );
+    expect(storage.deleteMany).not.toHaveBeenCalled();
   });
 
   it('valida a competência', async () => {

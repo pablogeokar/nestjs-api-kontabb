@@ -67,6 +67,15 @@ describe('compra referenciada na hierarquia das devoluções', () => {
     const r = await service.resolverCfopEquivalenteDetalhado(devolucao);
     expect(r).toMatchObject({ cfop: '5413', origemResolucao: 'REGRA_CLIENTE' });
     expect(ruleEngine.evaluate).toHaveBeenCalled();
+    // As duas consultas compartilham o cache: as regras são lidas uma vez.
+    const [[decide]] = ruleEngine.regraDaEmpresaDecide.mock.calls as Array<
+      [{ regrasCache?: unknown }]
+    >;
+    const [[avaliacao]] = ruleEngine.evaluate.mock.calls as Array<
+      [{ regrasCache?: unknown }]
+    >;
+    expect(decide.regrasCache).toBeInstanceOf(Map);
+    expect(avaliacao.regrasCache).toBe(decide.regrasCache);
   });
 
   it('interestadual: compra 2403 confirma 6411', async () => {

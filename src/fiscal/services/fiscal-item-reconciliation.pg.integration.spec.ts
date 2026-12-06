@@ -426,5 +426,18 @@ suite('reconciliação de itens com PostgreSQL isolado', () => {
         escrituracaoStatus: 'NAO_ESCRITURAVEL',
       });
     });
+
+    it('XML armazenado malformado mantém em revisão sem apagar a conferência OK', async () => {
+      const { id } = await criarDocumento(
+        [{ numeroItem: 1, codigoProduto: 'A' }],
+        { xmlLeituraStatus: 'XML_MALFORMADO', quantidadeItensDeclaradaXml: 1 },
+      );
+      await db.transaction((tx) => reavaliarDocumentoPosReconciliacao(tx, id));
+      expect(await documento(id)).toMatchObject({
+        integridadeStatus: 'OK',
+        escriturado: true,
+        escrituracaoStatus: 'PENDENTE_REVISAO',
+      });
+    });
   });
 });

@@ -22,6 +22,51 @@ export interface ResultadoReavaliacaoDocumento {
   aptidao: DecisaoAptidaoDocumento;
 }
 
+/** Estado de um documento depois de gravado (lido do banco ou projetado). */
+export interface EstadoDocumentoPersistido {
+  situacao: string | null | undefined;
+  manifestacaoStatus: string | null | undefined;
+  integridadeStatus: string | null | undefined;
+  /**
+   * Última leitura do XML armazenado. `XML_MALFORMADO` mantém o documento em
+   * revisão sem apagar uma conferência anterior; indisponibilidade temporária
+   * não muda nada.
+   */
+  xmlLeituraStatus?: string | null;
+  itensDeclarados: number | null | undefined;
+  itensPersistidos: number;
+  itensPendentes: number;
+}
+
+/**
+ * Regra única de aptidão sobre o estado gravado do documento. Usada pela
+ * reavaliação (estado lido do banco) e pela prévia do reprocessamento (estado
+ * projetado), para que as duas cheguem sempre ao mesmo resultado.
+ */
+export function avaliarDocumentoPersistido(estado: EstadoDocumentoPersistido) {
+  const divergenciaDeItens =
+    estado.itensDeclarados !== null &&
+    estado.itensDeclarados !== undefined &&
+    estado.itensPersistidos !== estado.itensDeclarados;
+  const integridadeStatus = divergenciaDeItens
+    ? 'DIVERGENTE'
+    : estado.integridadeStatus;
+  return {
+    divergenciaDeItens,
+    integridadeStatus,
+    aptidao: decidirAptidaoDocumento({
+      situacao: estado.situacao,
+      manifestacaoStatus: estado.manifestacaoStatus,
+      integridadeStatus:
+        estado.xmlLeituraStatus === 'XML_MALFORMADO' &&
+        integridadeStatus === 'OK'
+          ? 'NAO_CONFERIDA'
+          : integridadeStatus,
+      itensPendentes: estado.itensPendentes,
+    }),
+  };
+}
+
 /**
  * Reavalia um documento sobre os itens que VENCERAM a reconciliação.
  *
@@ -37,8 +82,9 @@ export interface ResultadoReavaliacaoDocumento {
  * 2. recalcula a aptidão pela política única, com manifestação, integridade e
  *    pendências de item atuais.
  *
- * Só se aplica a NF-e/NFC-e: NFS-e e CT-e não têm itens de mercadoria nessa
- * tabela.
+ * É o único ponto que grava a aptidão de NF-e/NFC-e: importação, DF-e,
+ * reprocessamento, manifestação e edição de item chamam esta função depois de
+ * gravar. CT-e não passa por aqui (é sempre não escriturável neste fluxo).
  */
 export async function reavaliarDocumentoPosReconciliacao(
   tx: DatabaseExecutor,
@@ -50,6 +96,7 @@ export async function reavaliarDocumentoPosReconciliacao(
       manifestacaoStatus: documentosFiscais.manifestacaoStatus,
       integridadeStatus: documentosFiscais.integridadeStatus,
       integridadeDetalhes: documentosFiscais.integridadeDetalhes,
+      xmlLeituraStatus: documentosFiscais.xmlLeituraStatus,
       itensDeclarados: documentosFiscais.quantidadeItensDeclaradaXml,
     })
     .from(documentosFiscais)
@@ -67,12 +114,15 @@ export async function reavaliarDocumentoPosReconciliacao(
     );
   const itensPersistidos = Number(totais?.total ?? 0);
   const itensPendentes = Number(totais?.pendentes ?? 0);
-  const divergenciaDeItens =
-    documento.itensDeclarados !== null &&
-    documento.itensDeclarados !== undefined &&
-    itensPersistidos !== documento.itensDeclarados;
-
-  let integridadeStatus = documento.integridadeStatus;
+  const { divergenciaDeItens, aptidao } = avaliarDocumentoPersistido({
+    situacao: documento.situacao,
+    manifestacaoStatus: documento.manifestacaoStatus,
+    integridadeStatus: documento.integridadeStatus,
+    xmlLeituraStatus: documento.xmlLeituraStatus,
+    itensDeclarados: documento.itensDeclarados,
+    itensPersistidos,
+    itensPendentes,
+  });
   const patch: Record<string, unknown> = {};
   if (divergenciaDeItens) {
     const detalhes = (documento.integridadeDetalhes ?? {}) as {
@@ -82,7 +132,6 @@ export async function reavaliarDocumentoPosReconciliacao(
       (d) =>
         (d as { codigo?: string })?.codigo !== 'ITENS_PERSISTIDOS_DIVERGENTES',
     );
-    integridadeStatus = 'DIVERGENTE';
     patch.integridadeConferida = true;
     patch.integridadeStatus = 'DIVERGENTE';
     patch.integridadeDetalhes = {
@@ -98,12 +147,6 @@ export async function reavaliarDocumentoPosReconciliacao(
       ],
     };
   }
-  const aptidao = decidirAptidaoDocumento({
-    situacao: documento.situacao,
-    manifestacaoStatus: documento.manifestacaoStatus,
-    integridadeStatus,
-    itensPendentes,
-  });
   await tx
     .update(documentosFiscais)
     .set({

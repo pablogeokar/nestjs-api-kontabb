@@ -2,12 +2,18 @@ import { BadRequestException } from '@nestjs/common';
 import {
   documentosFiscais,
   documentosFiscaisItens,
+  eventosAuditoria,
 } from '../../database/schema';
 import {
-  comPrazo,
   EscrituracaoFiscalService,
   XML_PARSE_BATCH_SIZE,
 } from './escrituracao-fiscal.service';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+// A aptidão é gravada pela reavaliação única (coberta com PostgreSQL); a
+// projeção que a prévia mostra é testada em `reprocessamento-previa.spec.ts`.
+jest.mock('./fiscal-aptidao-pos-reconciliacao', () => ({
+  reavaliarDocumentoPosReconciliacao: jest.fn().mockResolvedValue(null),
+}));
 
 describe('EscrituracaoFiscalService', () => {
   it('reprocessa cabeçalho e itens preservando CFOP XML e gravando o equivalente', async () => {
@@ -46,7 +52,11 @@ describe('EscrituracaoFiscalService', () => {
     }));
     const updates: Array<{ table: unknown; values: Record<string, unknown> }> =
       [];
+    const auditValues = jest
+      .fn<Promise<void>, [unknown]>()
+      .mockResolvedValue(undefined);
     const tx = {
+      insert: jest.fn().mockReturnValue({ values: auditValues }),
       execute: jest.fn().mockResolvedValue(undefined),
       // Releitura de revisões sob lock: nenhum documento mudou desde o plano.
       select: jest.fn(() => ({
@@ -87,7 +97,7 @@ describe('EscrituracaoFiscalService', () => {
     );
 
     await expect(
-      service.reprocessar({ clienteId: 'cliente-1' }),
+      service.reprocessar({ clienteId: 'cliente-1', actorUserId: 'usuario-1' }),
     ).resolves.toEqual({
       documentosProcessados: 1,
       itensAtualizados: 1,
@@ -102,12 +112,26 @@ describe('EscrituracaoFiscalService', () => {
       ctesComFalha: 0,
       sucesso: true,
     });
+    expect(tx.insert).toHaveBeenCalledTimes(1);
+    expect(tx.insert).toHaveBeenCalledWith(eventosAuditoria);
+    const auditoria = auditValues.mock.calls[0]?.[0];
+    expect(auditoria).toMatchObject({
+      atorUserId: 'usuario-1',
+      acao: 'ESCRITURACAO_FISCAL_REPROCESSADA',
+      entidadeId: 'cliente-1',
+      dados: { documentosProcessados: 1, itensAtualizados: 1 },
+    });
     expect(updates).toHaveLength(2);
     expect(updates[1].table).toBe(documentosFiscais);
+    // O cabeçalho não decide a aptidão; a reavaliação única decide depois.
+    expect(updates[1].values).not.toHaveProperty('escrituracaoStatus');
+    expect(reavaliarDocumentoPosReconciliacao).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'doc-1',
+    );
     expect(updates[1].values).toMatchObject({
       tpNfXml: '1',
       tipoOperacaoEscriturada: 'ENTRADA',
-      escrituracaoStatus: 'PENDENTE_REVISAO',
     });
     // Falha de leitura não grava integridade: não há conferência a regredir.
     expect(updates[1].values).not.toHaveProperty('integridadeStatus');
@@ -123,10 +147,13 @@ describe('EscrituracaoFiscalService', () => {
       tipoOperacaoEscriturada: 'ENTRADA',
       cfopRevisaoNecessaria: false,
     });
-    expect(storage.download).toHaveBeenCalledWith('documento.xml');
+    // Cada leitura leva um prazo que cancela o download, não só a espera.
+    expect(storage.download).toHaveBeenCalledWith('documento.xml', {
+      signal: expect.any(AbortSignal),
+    });
   });
 
-  it('falha temporária de XML preserva a conferência anterior OK e a aptidão', async () => {
+  it('falha temporária de XML não grava integridade nem decide a aptidão no cabeçalho', async () => {
     const queryResults = [
       [{ id: 'cliente-1', cnpj: '12345678000195' }],
       [
@@ -222,10 +249,15 @@ describe('EscrituracaoFiscalService', () => {
     });
     expect(updates).toHaveLength(2);
     expect(updates[1].table).toBe(documentosFiscais);
+    // O cabeçalho não decide a aptidão; a reavaliação única decide depois.
+    expect(updates[1].values).not.toHaveProperty('escrituracaoStatus');
+    expect(reavaliarDocumentoPosReconciliacao).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'doc-1',
+    );
     expect(updates[1].values).toMatchObject({
       tpNfXml: '1',
       tipoOperacaoEscriturada: 'ENTRADA',
-      escrituracaoStatus: 'ESCRITURADO',
     });
     // Falha de leitura não grava integridade: não há conferência a regredir.
     expect(updates[1].values).not.toHaveProperty('integridadeStatus');
@@ -236,7 +268,10 @@ describe('EscrituracaoFiscalService', () => {
       tipoOperacaoEscriturada: 'ENTRADA',
       cfopRevisaoNecessaria: false,
     });
-    expect(storage.download).toHaveBeenCalledWith('documento.xml');
+    expect(storage.download).toHaveBeenCalledWith(
+      'documento.xml',
+      expect.anything(),
+    );
   });
 
   it('tpNF presumido sem XML deixa o sentido indeterminado e os itens em revisão', async () => {
@@ -337,6 +372,12 @@ describe('EscrituracaoFiscalService', () => {
     });
     expect(updates).toHaveLength(2);
     expect(updates[1].table).toBe(documentosFiscais);
+    // O cabeçalho não decide a aptidão; a reavaliação única decide depois.
+    expect(updates[1].values).not.toHaveProperty('escrituracaoStatus');
+    expect(reavaliarDocumentoPosReconciliacao).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'doc-1',
+    );
     expect(analisarSentidoOperacao).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
@@ -350,7 +391,6 @@ describe('EscrituracaoFiscalService', () => {
     expect(updates[1].values).toMatchObject({
       tpNfXml: '1',
       tipoOperacaoEscriturada: 'ENTRADA',
-      escrituracaoStatus: 'PENDENTE_REVISAO',
     });
     // Falha de leitura não grava integridade: não há conferência a regredir.
     expect(updates[1].values).not.toHaveProperty('integridadeStatus');
@@ -361,10 +401,13 @@ describe('EscrituracaoFiscalService', () => {
       tipoOperacaoEscriturada: 'ENTRADA',
       cfopRevisaoNecessaria: true,
     });
-    expect(storage.download).toHaveBeenCalledWith('documento.xml');
+    expect(storage.download).toHaveBeenCalledWith(
+      'documento.xml',
+      expect.anything(),
+    );
   });
 
-  it('reprocessar nota com operação não realizada preserva o bloqueio', async () => {
+  it('reprocessar nota com operação não realizada deixa o bloqueio para a reavaliação', async () => {
     const queryResults = [
       [{ id: 'cliente-1', cnpj: '12345678000195' }],
       [
@@ -460,11 +503,15 @@ describe('EscrituracaoFiscalService', () => {
     });
     expect(updates).toHaveLength(2);
     expect(updates[1].table).toBe(documentosFiscais);
+    // O cabeçalho não decide a aptidão; a reavaliação única decide depois.
+    expect(updates[1].values).not.toHaveProperty('escrituracaoStatus');
+    expect(reavaliarDocumentoPosReconciliacao).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'doc-1',
+    );
     expect(updates[1].values).toMatchObject({
       tpNfXml: '1',
       tipoOperacaoEscriturada: 'ENTRADA',
-      escriturado: false,
-      escrituracaoStatus: 'NAO_ESCRITURAVEL',
     });
     // Falha de leitura não grava integridade: não há conferência a regredir.
     expect(updates[1].values).not.toHaveProperty('integridadeStatus');
@@ -475,7 +522,10 @@ describe('EscrituracaoFiscalService', () => {
       tipoOperacaoEscriturada: 'ENTRADA',
       cfopRevisaoNecessaria: false,
     });
-    expect(storage.download).toHaveBeenCalledWith('documento.xml');
+    expect(storage.download).toHaveBeenCalledWith(
+      'documento.xml',
+      expect.anything(),
+    );
   });
 
   it('limita os downloads de XML e preserva a ordem de processamento', async () => {
@@ -708,7 +758,6 @@ describe('preservação de decisões no reprocessamento', () => {
     });
     expect(updates[1]).toMatchObject({
       tipoOperacaoEscriturada: 'SAIDA',
-      escrituracaoStatus: 'PENDENTE_REVISAO',
     });
   });
 
@@ -917,19 +966,3 @@ function reprocessFixture(
     updates,
   };
 }
-
-describe('comPrazo (leitura de XML no reprocessamento)', () => {
-  afterEach(() => jest.useRealTimers());
-
-  it('leitura que não responde vira erro no prazo, e o lote segue como XML indisponível', async () => {
-    jest.useFakeTimers();
-    const nunca = new Promise<Buffer>(() => undefined);
-    const leitura = comPrazo(nunca, 10_000);
-    jest.advanceTimersByTime(10_000);
-    await expect(leitura).rejects.toThrow('Prazo de leitura do XML esgotado.');
-  });
-
-  it('leitura dentro do prazo devolve o conteúdo', async () => {
-    await expect(comPrazo(Promise.resolve('ok'), 10_000)).resolves.toBe('ok');
-  });
-});

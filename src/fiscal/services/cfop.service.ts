@@ -6,6 +6,8 @@ import {
 import { efeitoRegraDoItem } from './efeito-regra-item';
 import {
   camposContratoItem,
+  type MotivoAvisoImportacao,
+  motivoDeAvisoNaImportacao,
   type MotivoItemFiscal,
   unirMotivos,
 } from './motivos-item-fiscal';
@@ -39,8 +41,11 @@ import {
 import {
   FiscalRuleEngineService,
   type DestinacaoMercadoria,
+  type RegrasFiscaisCache,
 } from './fiscal-rule-engine.service';
 import {
+  abrangenciaFromCodigo,
+  cfopProvisorio,
   convertDirection,
   ehCfopDevolucaoVenda,
   ehVendaStComRetencaoAnterior,
@@ -88,11 +93,6 @@ export interface CfopResolvido {
     | 'REGRA_CLIENTE'
     | 'REGRA_GLOBAL'
     | 'DESTINACAO_NCM';
-  motivoRevisao?:
-    | 'CFOP_NAO_CADASTRADO'
-    | 'CFOP_DESTINO_NAO_CADASTRADO'
-    | 'CFOP_SAIDA_PENDENTE'
-    | 'SENTIDO_INDETERMINADO';
   cfopSugerido?: string;
   /** Causas estruturadas da revisão (contrato estável de motivos). */
   motivosRevisao?: MotivoItemFiscal[];
@@ -128,8 +128,6 @@ export function marcarSentidoIndeterminado(
   return {
     ...resolvido,
     revisaoNecessaria: true,
-    // Um motivo de revisão mais específico já existente é mantido.
-    motivoRevisao: resolvido.motivoRevisao ?? 'SENTIDO_INDETERMINADO',
     motivosRevisao: unirMotivos(resolvido.motivosRevisao, [
       'SENTIDO_INDETERMINADO',
     ]),
@@ -138,13 +136,46 @@ export function marcarSentidoIndeterminado(
   };
 }
 
+/** Parâmetros de `resolverCfopEquivalenteDetalhado`. */
+export type ParametrosResolucaoCfop = Parameters<
+  CfopService['resolverCfopEquivalenteDetalhado']
+>[0];
+
+/**
+ * Chave de memorização de uma resolução dentro de um lote, derivada dos
+ * mesmos parâmetros enviados ao resolvedor: um parâmetro novo entra na chave
+ * sem manutenção paralela. Ficam de fora só:
+ * - `perfilCache` e `regrasCache`, que são caches compartilhados do lote;
+ * - `itemId`, usado apenas para excluir a evidência do próprio item no
+ *   histórico. Essa exclusão não muda o resultado de um item memorizado: o
+ *   histórico só conta itens com destinação manual igual à evidência, item com
+ *   destinação manual não passa pelo histórico, e a destinação está na chave.
+ */
+export function chaveDeResolucao(parametros: ParametrosResolucaoCfop): string {
+  const {
+    perfilCache: _perfis,
+    regrasCache: _regras,
+    itemId: _item,
+    ...contexto
+  } = parametros;
+  void _perfis;
+  void _regras;
+  void _item;
+  // Ausente e nulo significam "não informado": ficam fora da chave.
+  return JSON.stringify(
+    Object.entries(contexto as Record<string, unknown>)
+      .filter(([, valor]) => valor !== null && valor !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+}
+
 export interface CfopItemRevisao {
   numeroItem: number;
   descricao: string | null;
   cfopXml: string;
   cfopAplicado: string;
   cfopSugerido: string | null;
-  motivo: NonNullable<CfopResolvido['motivoRevisao']>;
+  motivo: MotivoAvisoImportacao;
 }
 
 interface CfopMutation {
@@ -255,6 +286,7 @@ export class CfopService {
         ? await this.carregarCompraReferenciada(params)
         : null;
     const perfilCache: PerfilClassificacaoCache = new Map();
+    const regrasCache: RegrasFiscaisCache = new Map();
     const revisoes: CfopItemRevisao[] = [];
     const resolvidos = new Map<string, CfopResolvido>();
     const itens = [] as Array<
@@ -266,43 +298,40 @@ export class CfopService {
       }
     >;
     for (const [index, item] of params.itens.entries()) {
-      const cacheKey = JSON.stringify([
-        item.cfop,
-        item.codigoProduto ?? '',
-        item.descricao ?? '',
-        item.ncm ?? '',
-        item.cstIcms ?? '',
-        item.csosnIcms ?? '',
-        params.emitenteUf ?? '',
-      ]);
+      const parametros: ParametrosResolucaoCfop = {
+        perfilCache,
+        regrasCache,
+        clienteId: params.clienteId,
+        cfopXml: item.cfop,
+        tipoOperacaoEscriturada,
+        ncm: item.ncm,
+        codigoProduto: item.codigoProduto,
+        descricao: item.descricao,
+        emitenteCnpjCpf: params.emitenteCnpjCpf,
+        emitenteUf: params.emitenteUf,
+        cstIcmsXml: item.cstIcms,
+        csosnXml: item.csosnIcms,
+        compraReferenciada: compras?.get(item.codigoProduto ?? ''),
+      };
+      const cacheKey = chaveDeResolucao(parametros);
       let resolvido = resolvidos.get(cacheKey);
       if (!resolvido) {
-        resolvido = await this.resolverCfopEquivalenteDetalhado({
-          perfilCache,
-          clienteId: params.clienteId,
-          cfopXml: item.cfop,
-          tipoOperacaoEscriturada,
-          ncm: item.ncm,
-          codigoProduto: item.codigoProduto,
-          descricao: item.descricao,
-          emitenteCnpjCpf: params.emitenteCnpjCpf,
-          emitenteUf: params.emitenteUf,
-          cstIcmsXml: item.cstIcms,
-          csosnXml: item.csosnIcms,
-          compraReferenciada: compras?.get(item.codigoProduto ?? ''),
-        });
+        resolvido = await this.resolverCfopEquivalenteDetalhado(parametros);
         resolvidos.set(cacheKey, resolvido);
       }
       if (sentido.indeterminado)
         resolvido = marcarSentidoIndeterminado(resolvido, sentido.motivo);
-      if (resolvido.revisaoNecessaria && resolvido.motivoRevisao) {
+      const aviso = resolvido.revisaoNecessaria
+        ? motivoDeAvisoNaImportacao(resolvido.motivosRevisao)
+        : null;
+      if (aviso) {
         revisoes.push({
           numeroItem: item.numeroItem ?? index + 1,
           descricao: item.descricao ?? null,
           cfopXml: item.cfop,
           cfopAplicado: resolvido.cfop,
           cfopSugerido: resolvido.cfopSugerido ?? null,
-          motivo: resolvido.motivoRevisao,
+          motivo: aviso,
         });
       }
       itens.push({
@@ -437,6 +466,7 @@ export class CfopService {
     cfopXml: string;
     tipoOperacaoEscriturada: TipoOperacaoEscriturada;
     perfilCache?: PerfilClassificacaoCache;
+    regrasCache?: RegrasFiscaisCache;
     itemId?: string;
     codigoProduto?: string | null;
     descricao?: string | null;
@@ -450,6 +480,9 @@ export class CfopService {
     csosnXml?: string | null;
     compraReferenciada?: CompraReferenciada | null;
   }): Promise<CfopResolvido> {
+    // A devolução consulta as regras da empresa e depois o motor: as duas
+    // consultas leem o mesmo conjunto de regras, uma vez.
+    const regrasCache = params.regrasCache ?? (new Map() as RegrasFiscaisCache);
     // Hierarquia aprovada em 05/12/2026: numa devolução com a compra de origem
     // localizada e confirmada, a compra referenciada é evidência do próprio
     // documento e vem logo depois da regra da empresa, antes da equivalência
@@ -465,6 +498,7 @@ export class CfopService {
       if (
         pelaCompra &&
         !(await this.ruleEngine.regraDaEmpresaDecide({
+          regrasCache,
           clienteId: params.clienteId,
           tipoOperacaoEscriturada: params.tipoOperacaoEscriturada,
           cfopXml: params.cfopXml,
@@ -483,6 +517,7 @@ export class CfopService {
     // encontra correspondência segura.
     const avaliacao = await this.ruleEngine.evaluate({
       perfilCache: params.perfilCache,
+      regrasCache,
       itemId: params.itemId,
       codigoProduto: params.codigoProduto,
       descricao: params.descricao,
@@ -523,7 +558,7 @@ export class CfopService {
       return {
         cfop:
           provisorioNoSentidoErrado || pendenciaDeCompraSt
-            ? fallbackCfop(
+            ? cfopProvisorio(
                 normalizeCfop(params.cfopXml)[0],
                 params.tipoOperacaoEscriturada,
               )
@@ -545,9 +580,6 @@ export class CfopService {
               ),
               cfopSugerido: avaliacao.cfopSugerido,
             }
-          : {}),
-        ...(pendenciaDeSaida
-          ? { motivoRevisao: 'CFOP_SAIDA_PENDENTE' as const }
           : {}),
         origemResolucao:
           avaliacao.origemResolucao as CfopResolvido['origemResolucao'],
@@ -668,13 +700,9 @@ export class CfopService {
     }
 
     return {
-      cfop: fallbackCfop(primeiroDigito, params.tipoOperacaoEscriturada),
+      cfop: cfopProvisorio(primeiroDigito, params.tipoOperacaoEscriturada),
       revisaoNecessaria: true,
       origemResolucao: 'FALLBACK',
-      motivoRevisao:
-        convertido === cfopXml
-          ? 'CFOP_NAO_CADASTRADO'
-          : 'CFOP_DESTINO_NAO_CADASTRADO',
       motivosRevisao: [
         convertido === cfopXml
           ? 'CFOP_NAO_CADASTRADO'
@@ -737,18 +765,19 @@ export class CfopService {
         : undefined;
     const cfopSugerido = cfopConfirmado ?? sugestaoRevenda;
     return {
-      cfop: fallbackCfop(cfopXml[0], 'SAIDA'),
+      cfop: cfopProvisorio(cfopXml[0], 'SAIDA'),
       revisaoNecessaria: true,
       origemResolucao: 'PENDENTE_CLASSIFICACAO',
-      motivoRevisao: cfopConfirmado
-        ? 'CFOP_DESTINO_NAO_CADASTRADO'
-        : 'CFOP_SAIDA_PENDENTE',
       // Devolução: sem compra localizada é referência pendente; com compra, mas
-      // sem destinação conclusiva, a destinação é ambígua.
+      // sem destinação conclusiva, a destinação é ambígua. Nos dois casos o
+      // CFOP de saída continua pendente.
       motivosRevisao: cfopConfirmado
         ? ['CFOP_DESTINO_NAO_CADASTRADO']
         : devolucao
-          ? [compra ? 'DESTINACAO_AMBIGUA' : 'REFERENCIA_PENDENTE']
+          ? unirMotivos([
+              compra ? 'DESTINACAO_AMBIGUA' : 'REFERENCIA_PENDENTE',
+              'CFOP_SAIDA_PENDENTE',
+            ])
           : ['CFOP_SAIDA_PENDENTE'],
       motivoResolucao: cfopConfirmado
         ? `CFOP ${cfopConfirmado} da devolução indisponível no catálogo.`
@@ -799,9 +828,12 @@ export class CfopService {
     return { data: rows.map(toCfopResponse), total: totalRows[0]?.count ?? 0 };
   }
 
-  async getCfop(codigo: string) {
+  async getCfop(
+    codigo: string,
+    executor: Pick<DatabaseService['db'], 'select'> = this.database.db,
+  ) {
     const normalized = normalizeCfop(codigo);
-    const rows = await this.database.db
+    const rows = await executor
       .select()
       .from(cfops)
       .where(eq(cfops.codigo, normalized))
@@ -1087,27 +1119,6 @@ function normalizeCfop(value: string) {
 
 function tipoOperacaoFromCodigo(codigo: string): TipoOperacaoEscriturada {
   return ['1', '2', '3'].includes(codigo[0]) ? 'ENTRADA' : 'SAIDA';
-}
-
-function abrangenciaFromCodigo(codigo: string): AbrangenciaCfop {
-  if (['1', '5'].includes(codigo[0])) return 'ESTADUAL';
-  if (['2', '6'].includes(codigo[0])) return 'INTERESTADUAL';
-  return 'EXTERIOR';
-}
-
-function fallbackCfop(
-  sourcePrefix: string,
-  tipoOperacao: TipoOperacaoEscriturada,
-) {
-  const abrangencia = abrangenciaFromCodigo(sourcePrefix);
-  if (tipoOperacao === 'ENTRADA') {
-    if (abrangencia === 'INTERESTADUAL') return '2949';
-    if (abrangencia === 'EXTERIOR') return '3949';
-    return '1949';
-  }
-  if (abrangencia === 'INTERESTADUAL') return '6949';
-  if (abrangencia === 'EXTERIOR') return '7949';
-  return '5949';
 }
 
 function toCfopResponse(row: typeof cfops.$inferSelect) {

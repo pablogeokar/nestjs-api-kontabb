@@ -2,7 +2,7 @@ import {
   ImportacaoXmlFiscalService,
   prepararNfseEscrituracao,
 } from './importacao-xml-fiscal.service';
-import { documentosFiscais } from '../../database/schema';
+import { documentosFiscais, eventosAuditoria } from '../../database/schema';
 import {
   parseManualFiscalXml,
   type ParsedDocumentoFiscal,
@@ -311,6 +311,7 @@ describe('ImportacaoXmlFiscalService', () => {
         where: jest.fn().mockReturnValue({ returning }),
       };
     });
+    const auditValues = jest.fn().mockResolvedValue(undefined);
     const tx = {
       execute: jest.fn().mockResolvedValue(undefined),
       select: jest.fn().mockReturnValue({
@@ -319,22 +320,18 @@ describe('ImportacaoXmlFiscalService', () => {
         }),
       }),
       update: jest.fn().mockReturnValue({ set: updateValues }),
-      insert: jest.fn().mockReturnValue({
-        values: jest.fn().mockResolvedValue(undefined),
-      }),
+      insert: jest.fn((table) => ({
+        values:
+          table === eventosAuditoria
+            ? auditValues
+            : jest.fn().mockResolvedValue(undefined),
+      })),
     };
     const transaction = jest.fn(
       (callback: (transaction: typeof tx) => Promise<unknown>) => callback(tx),
     );
-    const auditValues = jest.fn().mockResolvedValue(undefined);
     const cancellationService = new ImportacaoXmlFiscalService(
-      {
-        db: {
-          select,
-          transaction,
-          insert: jest.fn().mockReturnValue({ values: auditValues }),
-        },
-      } as never,
+      { db: { select, transaction } } as never,
       storage as never,
       logger as never,
       createCfopServiceMock() as never,
@@ -408,6 +405,15 @@ describe('ImportacaoXmlFiscalService', () => {
     });
     expect(storage.uploadIfAbsent).toHaveBeenCalledTimes(1);
     expect(storage.delete).toHaveBeenCalledWith('nfse-autorizada.xml');
+    expect(tx.insert).toHaveBeenCalledWith(eventosAuditoria);
+    expect(auditValues).toHaveBeenCalledTimes(1);
+    expect(auditValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        acao: 'DOCUMENTO_FISCAL_CANCELADO',
+        entidadeId: 'doc-nfse-1',
+        atorUserId: 'user-1',
+      }),
+    );
   });
 
   it('adquire o advisory lock por cliente + chaveAcesso ao persistir documento novo (R1.6/R1.7)', async () => {
@@ -418,9 +424,7 @@ describe('ImportacaoXmlFiscalService', () => {
         where: jest.fn().mockReturnValue({ limit: existingLimit }),
       }),
     });
-    // db.insert (fora da transação): auditoria pós-commit.
-    const auditValues = jest.fn().mockResolvedValue(undefined);
-    const dbInsert = jest.fn().mockReturnValue({ values: auditValues });
+    const dbInsert = jest.fn();
 
     const itemValues = jest.fn().mockResolvedValue(undefined);
     const returning = jest.fn().mockResolvedValue([{ id: 'doc-1' }]);
@@ -493,6 +497,8 @@ describe('ImportacaoXmlFiscalService', () => {
 
     expect(result.status).toBe('IMPORTADO');
     expect(transaction).toHaveBeenCalledTimes(1);
+    expect(tx.insert).not.toHaveBeenCalledWith(eventosAuditoria);
+    expect(dbInsert).not.toHaveBeenCalled();
     expect(storage.uploadIfAbsent).toHaveBeenCalledWith(
       `clientes/98765432000110/fiscais/2024/08/nfe/${parsed.documento.chaveAcesso}.xml`,
       expect.any(Buffer),

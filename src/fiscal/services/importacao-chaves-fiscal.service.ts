@@ -186,6 +186,7 @@ export class ImportacaoChavesFiscalService {
     forcarReimportacao?: boolean;
     manifestarAutomaticamente?: boolean;
     actorUserId: string;
+    usuarioRepresentadoId?: string;
     requestId: string;
   }) {
     const parsed = parseChavesFromText(input.chaves.join('\n'));
@@ -442,6 +443,11 @@ export class ImportacaoChavesFiscalService {
             protocolo: manifestacao.protocolo,
             statusSefaz: manifestacao.status,
             motivoSefaz: manifestacao.motivo,
+            autoria: {
+              tipo: 'USUARIO',
+              usuarioId: input.actorUserId,
+              usuarioRepresentadoId: input.usuarioRepresentadoId,
+            },
           });
           await this.sleep(2_500);
           try {
@@ -571,7 +577,9 @@ export class ImportacaoChavesFiscalService {
     }
 
     const resumo = this.summarize(resultados);
-    await this.registrarAuditoria({ ...input, resumo });
+    if (input.manifestarAutomaticamente || input.forcarReimportacao) {
+      await this.registrarAuditoria({ ...input, resumo });
+    }
     this.logger.info('fiscal_key_import_completed', {
       requestId: input.requestId,
       userId: input.actorUserId,
@@ -753,6 +761,7 @@ export class ImportacaoChavesFiscalService {
   private async registrarAuditoria(input: {
     clienteId: string;
     actorUserId: string;
+    usuarioRepresentadoId?: string;
     requestId: string;
     manifestarAutomaticamente?: boolean;
     forcarReimportacao?: boolean;
@@ -766,6 +775,7 @@ export class ImportacaoChavesFiscalService {
         entidadeId: input.clienteId,
         dados: {
           origem: 'LISTAGEM_CHAVES',
+          usuarioRepresentadoId: input.usuarioRepresentadoId,
           requestId: input.requestId,
           manifestacaoAutomatica: Boolean(input.manifestarAutomaticamente),
           reimportacaoForcada: Boolean(input.forcarReimportacao),

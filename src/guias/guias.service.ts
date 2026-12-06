@@ -1,3 +1,4 @@
+import { autoriaUsuario } from '../common/autoria';
 import { Injectable } from '@nestjs/common';
 import {
   and,
@@ -534,7 +535,7 @@ export class GuiasService {
     const result = await this.database.db.execute(sql`
       WITH deleted_guia AS (
         DELETE FROM guias WHERE id = ${input.guiaId}::uuid
-        RETURNING id, arquivo_key, comprovante_key, arquivo_nome
+        RETURNING id, arquivo_key, comprovante_key, arquivo_nome, cliente_id, tipo, periodo
       ),
       candidate_keys AS (
         SELECT id, arquivo_key AS object_key FROM deleted_guia
@@ -550,7 +551,8 @@ export class GuiasService {
       audit_event AS (
         INSERT INTO eventos_auditoria (ator_user_id, acao, entidade_tipo, entidade_id, dados)
         SELECT ${input.actorUserId}, 'GUIA_EXCLUIDA', 'GUIA', id::text,
-          jsonb_build_object('arquivoNome', arquivo_nome, 'motivo', 'EXCLUSAO_ADMINISTRATIVA')
+          jsonb_build_object('arquivoNome', arquivo_nome, 'motivo', 'EXCLUSAO_ADMINISTRATIVA',
+            'clienteId', cliente_id, 'tipo', tipo, 'periodo', periodo)
         FROM deleted_guia
         RETURNING id
       )
@@ -644,7 +646,6 @@ export class GuiasService {
   // ─── Upload guia ───
   async uploadGuia(input: {
     requestId?: string;
-    actorUserId: string;
     client: {
       id: string;
       cnpj: string;
@@ -739,25 +740,6 @@ export class GuiasService {
             .returning({ id: fiscalApuracoesGuias.id });
           if (!guiaFiscal) throw new Error('GUIA_FISCAL_ALREADY_LINKED');
         }
-
-        await tx.insert(eventosAuditoria).values({
-          atorUserId: input.actorUserId,
-          acao:
-            vinculo.status === 'VINCULADO'
-              ? 'GUIA_ENVIADA_E_VINCULADA'
-              : 'GUIA_ENVIADA',
-          entidadeTipo: 'GUIA',
-          entidadeId: guiaId,
-          dados: {
-            clienteId: input.client.id,
-            tipo: input.tipo,
-            periodo: input.periodo,
-            vinculoStatus: vinculo.status,
-            guiaFiscalId: vinculo.guiaFiscalId,
-            diferenca: vinculo.diferenca,
-            motivo: vinculo.motivo,
-          },
-        });
       });
     } catch (error) {
       await this.storage.delete(r2Key).catch(() => {});
@@ -834,10 +816,15 @@ export class GuiasService {
     requestId?: string;
     guiaId: string;
     userId: string;
+    impersonatedBy?: string;
     observation: string | null;
     paidAtDate?: string | null;
     receipt?: { bytes: Buffer; contentType: string; extension: string };
   }) {
+    const autoria = autoriaUsuario({
+      id: input.userId,
+      impersonatedBy: input.impersonatedBy,
+    });
     let receiptKey: string | null = null;
 
     if (input.receipt) {
@@ -895,7 +882,7 @@ export class GuiasService {
           .set({
             status: 'PAGO',
             pagoEm: sql`COALESCE(${input.paidAtDate ?? null}::date + time '12:00', now()::timestamp)`,
-            pagamentoConfirmadoPor: input.userId,
+            pagamentoConfirmadoPor: autoria.usuarioId,
             observacaoPagamento: input.observation,
             ...(receiptKey ? { comprovanteKey: receiptKey } : {}),
           })
@@ -961,6 +948,7 @@ export class GuiasService {
             declaracaoManual: !receiptKey,
             documentoExterno: `guia-upload:${updatedGuia.id}`,
             observacao: input.observation,
+            autoria,
           });
           const [fiscalUpdated] = await tx
             .update(fiscalApuracoesGuias)
@@ -980,12 +968,14 @@ export class GuiasService {
         }
 
         await tx.insert(eventosAuditoria).values({
-          atorUserId: input.userId,
+          atorUserId: autoria.usuarioId,
           acao: 'PAGAMENTO_CONFIRMADO',
           entidadeTipo: 'GUIA',
           entidadeId: updatedGuia.id,
           dados: {
             possuiComprovante: receiptKey !== null,
+            clienteId: updatedGuia.clienteId,
+            usuarioRepresentadoId: autoria.usuarioRepresentadoId,
             dataPagamentoInformada: input.paidAtDate ?? null,
           },
         });
@@ -1013,11 +1003,17 @@ export class GuiasService {
     requestId?: string;
     guiaId: string;
     userId: string;
+    impersonatedBy?: string;
     observation: string | null;
     receipt: { bytes: Buffer; contentType: string; extension: string };
   }) {
+    const autoria = autoriaUsuario({
+      id: input.userId,
+      impersonatedBy: input.impersonatedBy,
+    });
     const guiaRow = await this.database.db
       .select({
+        clienteId: guias.clienteId,
         cnpj: clientes.cnpj,
         cpf: clientes.cpf,
         tipoPessoa: clientes.tipoPessoa,
@@ -1066,8 +1062,12 @@ export class GuiasService {
         ),
         audit_event AS (
           INSERT INTO eventos_auditoria (ator_user_id, acao, entidade_tipo, entidade_id, dados)
-          SELECT ${input.userId}, 'COMPROVANTE_ANEXADO_GUIA_PAGA', 'GUIA', id::text,
-            jsonb_build_object('possuiComprovante', true)
+          SELECT ${autoria.usuarioId}, 'COMPROVANTE_ANEXADO_GUIA_PAGA', 'GUIA', id::text,
+            jsonb_strip_nulls(jsonb_build_object(
+              'possuiComprovante', true,
+              'clienteId', ${guiaRow[0].clienteId}::uuid,
+              'usuarioRepresentadoId', ${autoria.usuarioRepresentadoId ?? null}::text
+            ))
           FROM updated_guia
           RETURNING id
         )

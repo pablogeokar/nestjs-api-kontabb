@@ -1,3 +1,4 @@
+import type { AutoriaOperacao } from '../../common/autoria';
 import {
   BadRequestException,
   Injectable,
@@ -7,6 +8,7 @@ import { and, asc, desc, eq, ne, sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
   clientes,
+  eventosAuditoria,
   fiscalApuracoesGuias,
   fiscalFechamentos,
   fiscalPagamentosEventos,
@@ -70,6 +72,7 @@ export interface RegistrarEventoPagamentoInput {
   documentoExterno?: string;
   /** Obrigatório para ESTORNO: o evento de pagamento que este reverte. */
   eventoEstornadoId?: string;
+  autoria?: AutoriaOperacao;
   observacao?: string;
 }
 
@@ -77,6 +80,7 @@ export interface RegistrarEventoPagamentoInput {
 export interface CancelarGuiaInput {
   clienteId: string;
   guiaId: string;
+  actorUserId: string;
   /** Motivo opcional do cancelamento — rastro mínimo. */
   motivo?: string;
 }
@@ -917,6 +921,7 @@ export class FiscalGuiasService {
         declaracaoManual: input.declaracaoManual ?? false,
         documentoExterno: input.documentoExterno ?? null,
         eventoEstornadoId: input.eventoEstornadoId ?? null,
+        autoria: input.autoria,
         observacao: input.observacao ?? null,
       })
       .returning();
@@ -965,23 +970,45 @@ export class FiscalGuiasService {
    * WHERE e é tratada como não encontrada. Idempotente para guia já cancelada.
    */
   async cancelarGuia(input: CancelarGuiaInput) {
-    const rows = await this.database.db
-      .update(fiscalApuracoesGuias)
-      .set({
-        cancelada: true,
-        canceladaEm: new Date(),
-        motivoCancelamento: input.motivo ?? null,
-        atualizadoEm: new Date(),
-      })
-      .where(
-        and(
-          eq(fiscalApuracoesGuias.id, input.guiaId),
-          eq(fiscalApuracoesGuias.clienteId, input.clienteId),
-        ),
-      )
-      .returning();
-    if (!rows[0]) throw new NotFoundException('Guia não encontrada.');
-    return this.toGuiaResponse(rows[0]);
+    return this.database.db.transaction(async (tx) => {
+      const escopoGuia = and(
+        eq(fiscalApuracoesGuias.id, input.guiaId),
+        eq(fiscalApuracoesGuias.clienteId, input.clienteId),
+      );
+      const agora = new Date();
+      const [cancelada] = await tx
+        .update(fiscalApuracoesGuias)
+        .set({
+          cancelada: true,
+          canceladaEm: agora,
+          motivoCancelamento: input.motivo ?? null,
+          atualizadoEm: agora,
+        })
+        .where(and(escopoGuia, eq(fiscalApuracoesGuias.cancelada, false)))
+        .returning();
+      if (!cancelada) {
+        const [existente] = await tx
+          .select()
+          .from(fiscalApuracoesGuias)
+          .where(escopoGuia)
+          .limit(1);
+        if (!existente) throw new NotFoundException('Guia não encontrada.');
+        return this.toGuiaResponse(existente);
+      }
+
+      await tx.insert(eventosAuditoria).values({
+        atorUserId: input.actorUserId,
+        acao: 'FISCAL_GUIA_CANCELADA',
+        entidadeTipo: 'FISCAL_GUIA',
+        entidadeId: cancelada.id,
+        dados: {
+          clienteId: cancelada.clienteId,
+          competencia: cancelada.competencia,
+          motivo: cancelada.motivoCancelamento,
+        },
+      });
+      return this.toGuiaResponse(cancelada);
+    });
   }
 
   /**

@@ -123,9 +123,14 @@ export class StorageService {
    * Download direto do objeto via SDK (sem presigned URL).
    * Mais rápido para uso interno — evita round-trip pela internet pública.
    */
-  async download(key: string): Promise<Buffer> {
+  async download(
+    key: string,
+    opcoes: { signal?: AbortSignal } = {},
+  ): Promise<Buffer> {
+    // O sinal cancela a requisição inteira, inclusive a leitura do corpo.
     const response = await this.r2.send(
       new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      { abortSignal: opcoes.signal },
     );
     const stream = response.Body;
     if (!stream) {

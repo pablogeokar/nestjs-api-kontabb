@@ -1,6 +1,7 @@
 import { avaliarVinculoGuiaSimples, GuiasService } from './guias.service';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
+import { fiscalApuracoesGuias, guias } from '../database/schema';
 
 const candidata = {
   id: 'guia-fiscal-1',
@@ -116,7 +117,6 @@ describe('GuiasService - regime tributário', () => {
     );
 
     const result = await service.uploadGuia({
-      actorUserId: 'user-1',
       client: {
         id: 'client-1',
         cnpj: '12345678000190',
@@ -139,6 +139,79 @@ describe('GuiasService - regime tributário', () => {
     expect(result).toEqual({ ok: false, code: 'ICMS_NOT_APPLICABLE' });
     expect(storage.upload).not.toHaveBeenCalled();
   });
+});
+
+describe('GuiasService - upload', () => {
+  it.each(['DARF', 'DAS'])(
+    'persiste o PDF de %s sem gravar auditoria',
+    async (tipo) => {
+      const returning = jest.fn().mockResolvedValue([{ id: candidata.id }]);
+      const set = jest.fn().mockReturnValue({
+        where: () => ({ returning }),
+      });
+      const tx = {
+        insert: jest
+          .fn()
+          .mockReturnValue({ values: jest.fn().mockResolvedValue(undefined) }),
+        update: jest.fn().mockReturnValue({ set }),
+      };
+      const db = {
+        transaction: (callback: (value: typeof tx) => unknown) => callback(tx),
+        select: () => ({
+          from: () => ({
+            innerJoin: () => ({
+              where: () => ({ limit: () => Promise.resolve([candidata]) }),
+            }),
+          }),
+        }),
+      };
+      const storage = {
+        documentObjectKey: jest.fn().mockReturnValue('guia.pdf'),
+        upload: jest.fn().mockResolvedValue(undefined),
+      };
+      const service = new GuiasService(
+        { db } as never,
+        storage as never,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
+
+      const result = await service.uploadGuia({
+        client: {
+          id: 'client-1',
+          cnpj: '12345678000190',
+          razaoSocial: 'Empresa Simples',
+          emails: [],
+          regimeTributario: 'SIMPLES_NACIONAL',
+          apuraIcms: false,
+        },
+        bytes: Buffer.from('%PDF-1.4'),
+        fileName: 'guia.pdf',
+        tipo,
+        periodo: '10/2026',
+        vencimento: candidata.dataVencimento,
+        valorNumerico: candidata.valorTotal,
+        valorLabel: null,
+        parcelaLabel: null,
+        numeroParcelamento: null,
+      });
+
+      expect(result).toMatchObject({ ok: true });
+      expect(tx.insert.mock.calls).toEqual([[guias]]);
+      if (tipo === 'DAS') {
+        expect(tx.update).toHaveBeenCalledWith(fiscalApuracoesGuias);
+        expect(set).toHaveBeenCalledWith(
+          expect.objectContaining({
+            arquivoGuiaKey: 'guia.pdf',
+            emitidaOrgao: true,
+          }),
+        );
+      } else {
+        expect(tx.update).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 describe('GuiasService - busca por identificador', () => {

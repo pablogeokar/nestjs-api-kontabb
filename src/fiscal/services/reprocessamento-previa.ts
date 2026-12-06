@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import type { CfopResolvido } from './cfop.service';
-import { documentoNfePrecisaRevisao } from './documento-fiscal-sped-metadata';
 import type { ParsedDocumentoFiscal } from './dfe-document.parser';
-import type { LeituraXmlArmazenado } from './leitura-xml-armazenado';
-import { decidirAptidaoDocumento } from './politica-aptidao-documento';
+import { avaliarDocumentoPersistido } from './fiscal-aptidao-pos-reconciliacao';
+import {
+  integridadeParaLeituraFalha,
+  type LeituraXmlArmazenado,
+} from './leitura-xml-armazenado';
 
 export interface FiltroReprocessamento {
   clienteId: string;
@@ -35,23 +37,24 @@ export function validarFiltro(filtro: FiltroReprocessamento) {
  * Identidade do plano: filtro + revisão de cada documento e item lidos +
  * decisão calculada para cada um. Muda se os dados mudarem, se uma regra ou
  * evidência mudar o resultado, ou se o XML passar a ser lido de outra forma.
+ * Cada entrada é serializada uma vez; a ordem de leitura não afeta a versão.
  */
 export function versaoDoPlano(
   filtro: FiltroReprocessamento,
   conteudo: unknown[],
 ): string {
-  const corpo = JSON.stringify([
-    filtro.clienteId,
-    filtro.documentoId ?? null,
-    filtro.dataInicio?.toISOString() ?? null,
-    filtro.dataFim?.toISOString() ?? null,
-    [...conteudo].sort((a, b) =>
-      JSON.stringify(a) < JSON.stringify(b) ? -1 : 1,
-    ),
-  ]);
-  return createHash('sha256').update(corpo).digest('hex').slice(0, 32);
+  const hash = createHash('sha256').update(
+    JSON.stringify([
+      filtro.clienteId,
+      filtro.documentoId ?? null,
+      filtro.dataInicio?.toISOString() ?? null,
+      filtro.dataFim?.toISOString() ?? null,
+    ]),
+  );
+  for (const linha of conteudo.map((entrada) => JSON.stringify(entrada)).sort())
+    hash.update('\n').update(linha);
+  return hash.digest('hex').slice(0, 32);
 }
-
 export interface DocumentoDoPlano {
   id: string;
   chaveAcesso: string;
@@ -60,6 +63,8 @@ export interface DocumentoDoPlano {
   situacao: string;
   manifestacaoStatus: string;
   escrituracaoStatus: string;
+  integridadeStatus: string;
+  quantidadeItensDeclaradaXml: number | null;
 }
 
 export interface ItemOriginalDoPlano {
@@ -98,30 +103,35 @@ export interface PlanoParaResumo {
 }
 
 /**
- * Pendência do documento depois do reprocessamento. Usada pela aplicação e
- * pela prévia, para que as duas calculem a mesma aptidão. Falha temporária de
- * leitura não regride uma conferência anterior `OK`.
+ * Aptidão que o documento terá depois de o reprocessamento gravar: projeta o
+ * estado gravado (integridade, leitura do XML, itens) e aplica a mesma regra
+ * de `reavaliarDocumentoPosReconciliacao`. A prévia usa esta projeção; a
+ * aplicação grava e reavalia, chegando ao mesmo resultado.
  */
-export function documentoTemPendencia(
-  preparado: DocumentoPreparadoDoPlano,
-  integridadeAnterior: string | undefined,
-): boolean {
-  const conferenciaPreservada =
-    preparado.leitura.estado === 'XML_INDISPONIVEL' &&
-    integridadeAnterior === 'OK';
-  return (
-    (!preparado.parsed && !conferenciaPreservada) ||
-    preparado.itens.some((item) => item.resolvido.revisaoNecessaria) ||
-    (preparado.parsed !== null &&
-      documentoNfePrecisaRevisao(
-        preparado.parsed,
-        preparado.itens.map((item) => ({
-          cfopRevisaoNecessaria: item.resolvido.revisaoNecessaria,
-        })),
-      ))
-  );
+export function projetarAptidaoDocumento(preparado: DocumentoPreparadoDoPlano) {
+  const { documento, parsed, leitura } = preparado;
+  const integridadeStatus = parsed
+    ? parsed.integridade.status === 'DIVERGENTE'
+      ? 'DIVERGENTE'
+      : 'OK'
+    : leitura.estado === 'LIDO'
+      ? documento.integridadeStatus
+      : (integridadeParaLeituraFalha(leitura)?.integridadeStatus ??
+        documento.integridadeStatus);
+  return avaliarDocumentoPersistido({
+    situacao: documento.situacao,
+    manifestacaoStatus: documento.manifestacaoStatus,
+    integridadeStatus,
+    xmlLeituraStatus: leitura.estado,
+    itensDeclarados: parsed
+      ? parsed.quantidadeItensDeclarada
+      : documento.quantidadeItensDeclaradaXml,
+    itensPersistidos: preparado.itens.length,
+    itensPendentes: preparado.itens.filter(
+      (item) => item.resolvido.revisaoNecessaria,
+    ).length,
+  }).aptidao;
 }
-
 function mascarar(chave: string) {
   return chave.length > 12 ? `${chave.slice(0, 6)}…${chave.slice(-4)}` : '…';
 }
@@ -156,7 +166,6 @@ export function resumirPlano(
     somenteFiscais?: boolean;
   },
   plano: PlanoParaResumo | { vazio: true; versao: string },
-  integridadePorDocumento: ReadonlyMap<string, string> = new Map(),
 ) {
   const pagina = Math.max(1, Math.floor(filtro.pagina ?? 1));
   const tamanho = Math.min(
@@ -260,16 +269,7 @@ export function resumirPlano(
         mudanca_fiscal: fiscal,
       });
     }
-    const aptidao = decidirAptidaoDocumento({
-      situacao: preparado.documento.situacao,
-      manifestacaoStatus: preparado.documento.manifestacaoStatus,
-      itensPendentes: documentoTemPendencia(
-        preparado,
-        integridadePorDocumento.get(preparado.documento.id),
-      )
-        ? 1
-        : 0,
-    });
+    const aptidao = projetarAptidaoDocumento(preparado);
     if (aptidao.escrituracaoStatus === 'PENDENTE_REVISAO')
       contagens.documentos_pendentes_depois += 1;
     if (aptidao.motivos.includes('MANIFESTACAO_BLOQUEANTE'))

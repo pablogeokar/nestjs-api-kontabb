@@ -246,6 +246,7 @@ export class GuiasController {
       requestId,
       guiaId: id,
       userId: currentUser.id,
+      impersonatedBy: currentUser.impersonatedBy,
       observation: body.observation?.trim() || null,
       paidAtDate,
       receipt: receiptData,
@@ -324,6 +325,7 @@ export class GuiasController {
       requestId: this.logger.generateRequestId(),
       guiaId: id,
       userId: currentUser.id,
+      impersonatedBy: currentUser.impersonatedBy,
       observation: body.observation?.trim() || null,
       receipt: {
         bytes: receiptFile.buffer,

@@ -1,9 +1,11 @@
+import type { AutoriaOperacao } from '../../common/autoria';
 import {
   boolean,
   check,
   date,
   foreignKey,
   index,
+  jsonb,
   integer,
   numeric,
   pgTable,
@@ -86,6 +88,7 @@ export const fiscalPagamentosEventos = pgTable(
     // eventos de tipo ESTORNO, mantendo o par original/reversão explícito.
     eventoEstornadoId: uuid('evento_estornado_id'),
     observacao: text('observacao'),
+    autoria: jsonb('autoria').$type<AutoriaOperacao>(),
     criadoEm: timestamp('criado_em', { withTimezone: true })
       .notNull()
       .defaultNow(),

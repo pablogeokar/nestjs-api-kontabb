@@ -351,24 +351,31 @@ function createMutacaoEscopadaDb(
   const loadRows = opts.loadRows ?? returningRows.slice(0, 1);
   const limit = jest.fn().mockResolvedValue(loadRows);
   const orderBy = jest.fn().mockResolvedValue(opts.orderByRows ?? []);
+  const auditValues = jest.fn().mockResolvedValue(undefined);
+  const tx = {
+    insert: jest.fn().mockReturnValue({ values: auditValues }),
+    select: jest.fn().mockReturnValue({
+      from: jest.fn().mockReturnValue({
+        where: jest.fn().mockReturnValue({ limit, orderBy }),
+      }),
+    }),
+    update: jest.fn().mockReturnValue({
+      set: jest.fn().mockReturnValue({
+        where: jest.fn().mockReturnValue({ returning }),
+      }),
+    }),
+    delete: jest.fn().mockReturnValue({
+      where: jest.fn().mockReturnValue({ returning }),
+    }),
+  };
   return {
     returning,
     limit,
     orderBy,
+    auditValues,
     db: {
-      select: jest.fn().mockReturnValue({
-        from: jest.fn().mockReturnValue({
-          where: jest.fn().mockReturnValue({ limit, orderBy }),
-        }),
-      }),
-      update: jest.fn().mockReturnValue({
-        set: jest.fn().mockReturnValue({
-          where: jest.fn().mockReturnValue({ returning }),
-        }),
-      }),
-      delete: jest.fn().mockReturnValue({
-        where: jest.fn().mockReturnValue({ returning }),
-      }),
+      ...tx,
+      transaction: (callback: (value: typeof tx) => unknown) => callback(tx),
     },
   };
 }
@@ -413,6 +420,7 @@ describe('FiscalGuiasService — propriedade cliente↔guia (R6.2)', () => {
     const service = new FiscalGuiasService(db as never);
     await expect(
       service.cancelarGuia({
+        actorUserId: 'user-1',
         clienteId: 'c1',
         guiaId: 'guia-de-outro-cliente',
       }),
@@ -433,12 +441,24 @@ describe('FiscalGuiasService — propriedade cliente↔guia (R6.2)', () => {
     ]);
     const service = new FiscalGuiasService(db as never);
     const guia = await service.cancelarGuia({
+      actorUserId: 'user-1',
       clienteId: 'c1',
       guiaId: 'guia-1',
       motivo: 'duplicada',
     });
     expect(guia.cancelada).toBe(true);
     expect(guia.motivo_cancelamento).toBe('duplicada');
+    expect(db.auditValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        acao: 'FISCAL_GUIA_CANCELADA',
+        atorUserId: 'user-1',
+        dados: {
+          clienteId: 'c1',
+          competencia: '2026-08-01',
+          motivo: 'duplicada',
+        },
+      }),
+    );
     expect(guia.cancelada_em).toBe('2026-09-01T00:00:00.000Z');
     // UPDATE lógico, nunca delete físico (R1.4).
     expect(db.db.update).toHaveBeenCalledTimes(1);

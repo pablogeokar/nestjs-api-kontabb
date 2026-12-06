@@ -95,8 +95,9 @@ registro resumido existente pode ser substituído pelo XML completo, e o objeto
 anterior é limpo após a gravação.
 
 A importação manual usa `nsu = 0` e não altera o controle de NSU da distribuição
-automática. Cada documento importado gera o evento de auditoria
-`DOCUMENTO_FISCAL_XML_IMPORTADO`.
+automática. Importações de rotina são registradas nos próprios documentos e
+dispensam uma linha em `eventos_auditoria`. A trilha de auditoria registra
+cancelamentos, exclusões e correções manuais de CFOP.
 
 Para migrar os caminhos antigos no ambiente local (`DATABASE_URL` em localhost
 e bucket R2 `teste`), execute `node --env-file=.env
@@ -106,8 +107,7 @@ condicionalmente e só então remove o objeto antigo. Pode ser executado de novo
 para retomar registros pendentes. Chaves antigas sem objeto no R2 permanecem
 intactas e precisam do XML original ou de acesso ao bucket de origem.
 
-Cada CT-e também gera `CTE_ESCRITURADO` ou `CTE_NAO_ESCRITURAVEL`. A linha
-fiscal é idempotente por documento e vive em
+O resultado da escrituração de CT-e fica registrado por documento em
 `documentos_fiscais_cte_escrituracao`, separada dos itens de mercadoria de
 NF-e/NFC-e.
 
@@ -131,8 +131,8 @@ vínculos do CIAP ficam com o documento anulado.
 A operação usa o mesmo lock de escopo do fechamento EFD e retorna `409` se
 houver fechamento `FECHADO` corrente na competência. Os XMLs/PDFs são apagados
 do R2 após o commit; falhas nessa limpeza são registradas em log e contadas em
-`objetos_nao_removidos`, sem desfazer a exclusão. É gerado o evento de
-auditoria `MOVIMENTACAO_FISCAL_MES_EXCLUIDA`.
+`objetos_nao_removidos`, sem desfazer a exclusão. O evento
+`MOVIMENTACAO_FISCAL_MES_EXCLUIDA` é gravado na mesma transação da exclusão.
 
 ## Resposta
 

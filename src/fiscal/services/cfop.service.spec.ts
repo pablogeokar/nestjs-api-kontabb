@@ -64,7 +64,7 @@ describe('CfopService', () => {
     });
     expect(semCompra).toMatchObject({
       revisaoNecessaria: true,
-      motivosRevisao: ['REFERENCIA_PENDENTE'],
+      motivosRevisao: ['REFERENCIA_PENDENTE', 'CFOP_SAIDA_PENDENTE'],
     });
     const comCompra = await createServiceWithQueryResults(
       [[], []],
@@ -77,7 +77,7 @@ describe('CfopService', () => {
     });
     expect(comCompra).toMatchObject({
       revisaoNecessaria: true,
-      motivosRevisao: ['DESTINACAO_AMBIGUA'],
+      motivosRevisao: ['DESTINACAO_AMBIGUA', 'CFOP_SAIDA_PENDENTE'],
     });
   });
   it.each([
@@ -204,7 +204,7 @@ describe('CfopService', () => {
     expect(result).toMatchObject({
       cfop: '6949',
       revisaoNecessaria: true,
-      motivoRevisao: 'CFOP_SAIDA_PENDENTE',
+      motivosRevisao: ['REFERENCIA_PENDENTE', 'CFOP_SAIDA_PENDENTE'],
     });
     expect(result.cfopSugerido).toBeUndefined();
   });
@@ -307,7 +307,6 @@ describe('CfopService', () => {
       cfop: '2949',
       revisaoNecessaria: true,
       origemResolucao: 'FALLBACK',
-      motivoRevisao: 'CFOP_DESTINO_NAO_CADASTRADO',
       motivosRevisao: ['CFOP_DESTINO_NAO_CADASTRADO'],
       cfopSugerido: '2999',
     });

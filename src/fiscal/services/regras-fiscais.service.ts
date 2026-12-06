@@ -1,24 +1,27 @@
+import type { AutoriaUsuario } from '../../common/autoria';
 import {
   camposClassificacao,
   normalizarFornecedor,
 } from './classificacao-destinacao.service';
-import { adquirirLockDocumento } from './fiscal-lock-protocol';
+import {
+  adquirirLockDocumento,
+  competenciaFechamentoDocumento,
+  resolverEscopoFechamentoDocumento,
+  travarFechamentoEscopo,
+} from './fiscal-lock-protocol';
 import { efeitoRegraDoItem, SEM_EFEITO_DE_REGRA } from './efeito-regra-item';
 import {
   camposContratoItem,
   SEM_PENDENCIA_DE_ITEM,
 } from './motivos-item-fiscal';
-import {
-  aptidaoParaUpdate,
-  decidirAptidaoDocumento,
-} from './politica-aptidao-documento';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, count, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
   classificacaoDestinacaoAprendizado,
@@ -26,6 +29,7 @@ import {
   documentosFiscais,
   documentosFiscaisCteEscrituracao,
   documentosFiscaisItens,
+  eventosAuditoria,
   regrasFiscais,
 } from '../../database/schema';
 import { CfopService } from './cfop.service';
@@ -33,10 +37,7 @@ import {
   FiscalRuleEngineService,
   type DestinacaoMercadoria,
 } from './fiscal-rule-engine.service';
-import {
-  FiscalClosingService,
-  type FechamentoEscopo,
-} from './fiscal-closing.service';
+import { FiscalClosingService } from './fiscal-closing.service';
 
 // Handle de transação do drizzle, derivado do callback de `db.transaction`.
 // Usado para encadear a participação no lock de escopo (R1.6) dentro da mesma
@@ -49,7 +50,6 @@ type FiscalTx = Parameters<
 // documento de uma competência, logo altera as ENTRADAS do fechamento da EFD
 // ICMS/IPI daquele período. Mutações desses dados devem participar do lock do
 // mesmo escopo (R1.6).
-const OBRIGACAO_FECHAMENTO_REGRA = 'EFD_ICMS_IPI' as const;
 
 type RegraRow = typeof regrasFiscais.$inferSelect;
 
@@ -144,7 +144,7 @@ export class RegrasFiscaisService {
       cfopSugerido: resolvido.cfopSugerido,
       classificacao: resolvido.classificacao,
       // Acrescentados: o que seria gravado no item e o motivo estruturado.
-      motivoRevisao: resolvido.motivoRevisao ?? null,
+      motivosRevisao: resolvido.motivosRevisao ?? [],
       efeitoRegraGravado: efeitoRegraDoItem(resolvido),
     };
   }
@@ -173,61 +173,145 @@ export class RegrasFiscaisService {
     return { data: rows.map((row) => this.toResponse(row)) };
   }
 
-  async criar(input: RegraMutation) {
+  async criar(input: RegraMutation, autoria: AutoriaUsuario, motivo?: string) {
     await this.validar(input);
-    const rows = await this.database.db
-      .insert(regrasFiscais)
-      .values({
-        clienteId: input.clienteId,
-        nomeRegra: input.nomeRegra,
-        prioridade: input.prioridade ?? 100,
-        tipoOperacaoOrigem: input.tipoOperacaoOrigem ?? null,
-        cfopOrigem: input.cfopOrigem ?? null,
-        ncm: input.ncm ?? null,
-        fornecedorCnpjCpf: input.fornecedorCnpjCpf ?? null,
-        ufOrigem: input.ufOrigem?.toUpperCase() ?? null,
-        destinacaoMercadoria: input.destinacaoMercadoria ?? null,
-        cfopDestino: input.cfopDestino,
-        cstIcmsDestino: input.cstIcmsDestino ?? null,
-        csosnDestino: input.csosnDestino ?? null,
-        apropriaCreditoIcms: input.apropriaCreditoIcms ?? false,
-        apropriaCreditoIpi: input.apropriaCreditoIpi ?? false,
-        cstPisDestino: input.cstPisDestino ?? null,
-        cstCofinsDestino: input.cstCofinsDestino ?? null,
-        exigeCiap: input.exigeCiap ?? false,
-        exigeDifalEntrada: input.exigeDifalEntrada ?? false,
-        observacaoFiscal: input.observacaoFiscal ?? null,
-        ativo: input.ativo ?? true,
-      })
-      .returning();
-    return this.toResponse(rows[0]);
+    return this.database.db.transaction(async (tx) => {
+      const [regra] = await tx
+        .insert(regrasFiscais)
+        .values({
+          clienteId: input.clienteId,
+          nomeRegra: input.nomeRegra,
+          prioridade: input.prioridade ?? 100,
+          tipoOperacaoOrigem: input.tipoOperacaoOrigem ?? null,
+          cfopOrigem: input.cfopOrigem ?? null,
+          ncm: input.ncm ?? null,
+          fornecedorCnpjCpf: input.fornecedorCnpjCpf ?? null,
+          ufOrigem: input.ufOrigem?.toUpperCase() ?? null,
+          destinacaoMercadoria: input.destinacaoMercadoria ?? null,
+          cfopDestino: input.cfopDestino,
+          cstIcmsDestino: input.cstIcmsDestino ?? null,
+          csosnDestino: input.csosnDestino ?? null,
+          apropriaCreditoIcms: input.apropriaCreditoIcms ?? false,
+          apropriaCreditoIpi: input.apropriaCreditoIpi ?? false,
+          cstPisDestino: input.cstPisDestino ?? null,
+          cstCofinsDestino: input.cstCofinsDestino ?? null,
+          exigeCiap: input.exigeCiap ?? false,
+          exigeDifalEntrada: input.exigeDifalEntrada ?? false,
+          observacaoFiscal: input.observacaoFiscal ?? null,
+          ativo: input.ativo ?? true,
+        })
+        .returning();
+      await this.registrarAuditoriaRegra(
+        tx,
+        'REGRA_FISCAL_CRIADA',
+        autoria,
+        motivo,
+        null,
+        regra,
+      );
+      return this.toResponse(regra);
+    });
   }
 
   async atualizar(input: {
     id: string;
     clienteId: string | null;
     patch: Partial<Omit<RegraMutation, 'clienteId'>>;
+    autoria: AutoriaUsuario;
+    motivo?: string;
   }) {
-    const atual = await this.buscarRegra(input.id, input.clienteId);
-    if (input.patch.cfopDestino) {
-      await this.assertCfopAtivo(input.patch.cfopDestino);
-    }
-    const rows = await this.database.db
-      .update(regrasFiscais)
-      .set({
-        ...this.sanitizePatch(input.patch),
-        atualizadoEm: sql`clock_timestamp()`,
-      })
-      .where(eq(regrasFiscais.id, atual.id))
-      .returning();
-    return this.toResponse(rows[0]);
+    return this.database.db.transaction(async (tx) => {
+      const atual = await this.buscarRegraParaAtualizacao(
+        tx,
+        input.id,
+        input.clienteId,
+      );
+      if (input.patch.cfopDestino) {
+        await this.cfopService.getCfop(input.patch.cfopDestino, tx);
+      }
+      const [regra] = await tx
+        .update(regrasFiscais)
+        .set({
+          ...this.sanitizePatch(input.patch),
+          atualizadoEm: sql`clock_timestamp()`,
+        })
+        .where(eq(regrasFiscais.id, atual.id))
+        .returning();
+      await this.registrarAuditoriaRegra(
+        tx,
+        'REGRA_FISCAL_ATUALIZADA',
+        input.autoria,
+        input.motivo,
+        atual,
+        regra,
+      );
+      return this.toResponse(regra);
+    });
   }
 
-  async remover(input: { id: string; clienteId: string | null }) {
-    const atual = await this.buscarRegra(input.id, input.clienteId);
-    await this.database.db
-      .delete(regrasFiscais)
-      .where(eq(regrasFiscais.id, atual.id));
+  async remover(input: {
+    id: string;
+    clienteId: string | null;
+    autoria: AutoriaUsuario;
+    motivo?: string;
+  }) {
+    await this.database.db.transaction(async (tx) => {
+      const atual = await this.buscarRegraParaAtualizacao(
+        tx,
+        input.id,
+        input.clienteId,
+      );
+      await tx.delete(regrasFiscais).where(eq(regrasFiscais.id, atual.id));
+      await this.registrarAuditoriaRegra(
+        tx,
+        'REGRA_FISCAL_EXCLUIDA',
+        input.autoria,
+        input.motivo,
+        atual,
+        null,
+      );
+    });
+  }
+
+  private async registrarAuditoriaRegra(
+    tx: FiscalTx,
+    acao:
+      | 'REGRA_FISCAL_CRIADA'
+      | 'REGRA_FISCAL_ATUALIZADA'
+      | 'REGRA_FISCAL_EXCLUIDA',
+    autoria: AutoriaUsuario,
+    motivo: string | undefined,
+    anterior: RegraRow | null,
+    posterior: RegraRow | null,
+  ) {
+    const regra = posterior ?? anterior;
+    if (!regra) return;
+    const configuracao = (row: RegraRow | null) => {
+      if (!row) return null;
+      const dados: Partial<RegraRow> = { ...row };
+      delete dados.id;
+      delete dados.clienteId;
+      delete dados.criadoEm;
+      delete dados.atualizadoEm;
+      return dados;
+    };
+    const antes = configuracao(anterior);
+    const depois = configuracao(posterior);
+    if (JSON.stringify(antes) === JSON.stringify(depois)) return;
+
+    await tx.insert(eventosAuditoria).values({
+      atorUserId: autoria.usuarioId,
+      acao,
+      entidadeTipo: 'REGRA_FISCAL',
+      entidadeId: regra.id,
+      dados: {
+        clienteId: regra.clienteId,
+        usuarioRepresentadoId: autoria.usuarioRepresentadoId,
+        motivo: motivo?.trim() || null,
+        antes,
+        depois,
+      },
+    });
   }
 
   /**
@@ -366,38 +450,7 @@ export class RegrasFiscaisService {
               .delete(classificacaoDestinacaoAprendizado)
               .where(eq(classificacaoDestinacaoAprendizado.itemId, item.id));
           }
-          const [documento] = await tx
-            .select()
-            .from(documentosFiscais)
-            .where(eq(documentosFiscais.id, item.documentoFiscalId));
-          const [pendencias] = await tx
-            .select({ total: count() })
-            .from(documentosFiscaisItens)
-            .where(
-              and(
-                eq(
-                  documentosFiscaisItens.documentoFiscalId,
-                  item.documentoFiscalId,
-                ),
-                eq(documentosFiscaisItens.cfopRevisaoNecessaria, true),
-              ),
-            );
-          if (documento)
-            await tx
-              .update(documentosFiscais)
-              .set({
-                ...aptidaoParaUpdate(
-                  decidirAptidaoDocumento({
-                    situacao: documento.situacao,
-                    manifestacaoStatus: documento.manifestacaoStatus,
-                    integridadeStatus: documento.integridadeStatus,
-                    itensPendentes: Number(pendencias?.total ?? 0),
-                  }),
-                ),
-                atualizadoEm: sql`clock_timestamp()`,
-              })
-              .where(eq(documentosFiscais.id, item.documentoFiscalId));
-
+          await reavaliarDocumentoPosReconciliacao(tx, item.documentoFiscalId);
           return {
             id: rows[0].id,
             cfop: rows[0].cfop,
@@ -422,7 +475,12 @@ export class RegrasFiscaisService {
   }
 
   /** Confirma manualmente o CFOP de um item e recalcula a aptidão do documento. */
-  async editarCfopItem(input: { itemId: string; cfop: string }) {
+  async editarCfopItem(input: {
+    itemId: string;
+    cfop: string;
+    actorUserId: string;
+    motivo?: string;
+  }) {
     return this.database.db.transaction(async (tx) => {
       const lerItem = () =>
         tx
@@ -483,33 +541,25 @@ export class RegrasFiscaisService {
             .where(eq(documentosFiscaisItens.id, registro.item.id))
             .returning();
 
-          const pendencias = await tx
-            .select({ total: count() })
-            .from(documentosFiscaisItens)
-            .where(
-              and(
-                eq(
-                  documentosFiscaisItens.documentoFiscalId,
-                  registro.item.documentoFiscalId,
-                ),
-                eq(documentosFiscaisItens.cfopRevisaoNecessaria, true),
-              ),
-            );
-          const aptidao = decidirAptidaoDocumento({
-            situacao: registro.situacao,
-            manifestacaoStatus: registro.manifestacaoStatus,
-            integridadeStatus: registro.integridadeStatus,
-            itensPendentes: Number(pendencias[0]?.total ?? 0),
-          });
-          await tx
-            .update(documentosFiscais)
-            .set({
-              ...aptidaoParaUpdate(aptidao),
-              atualizadoEm: sql`clock_timestamp()`,
-            })
-            .where(eq(documentosFiscais.id, registro.item.documentoFiscalId));
-
+          const reavaliacao = await reavaliarDocumentoPosReconciliacao(
+            tx,
+            registro.item.documentoFiscalId,
+          );
+          const aptidao = reavaliacao!.aptidao;
           const item = atualizados[0];
+          await tx.insert(eventosAuditoria).values({
+            atorUserId: input.actorUserId,
+            acao: 'DOCUMENTO_FISCAL_ITEM_CFOP_EDITADO',
+            entidadeTipo: 'DOCUMENTO_FISCAL_ITEM',
+            entidadeId: item.id,
+            dados: {
+              clienteId: registro.item.clienteId,
+              documentoId: item.documentoFiscalId,
+              cfopAnterior: anterior,
+              cfopNovo: item.cfop,
+              motivo: input.motivo?.trim() || null,
+            },
+          });
           return {
             id: item.id,
             documento_fiscal_id: item.documentoFiscalId,
@@ -532,7 +582,12 @@ export class RegrasFiscaisService {
   }
 
   /** Confirma manualmente o CFOP do CT-e sem liberar outras revisões. */
-  async editarCfopCte(input: { documentoId: string; cfop: string }) {
+  async editarCfopCte(input: {
+    documentoId: string;
+    cfop: string;
+    actorUserId: string;
+    motivo?: string;
+  }) {
     return this.database.db.transaction(async (tx) => {
       const lerCte = () =>
         tx
@@ -631,6 +686,18 @@ export class RegrasFiscaisService {
             .where(eq(documentosFiscais.id, input.documentoId));
 
           const cte = atualizados[0];
+          await tx.insert(eventosAuditoria).values({
+            atorUserId: input.actorUserId,
+            acao: 'DOCUMENTO_FISCAL_CTE_CFOP_EDITADO',
+            entidadeTipo: 'DOCUMENTO_FISCAL',
+            entidadeId: cte.documentoFiscalId,
+            dados: {
+              clienteId: registro.clienteId,
+              cfopAnterior: anterior,
+              cfopNovo: cte.cfop,
+              motivo: input.motivo?.trim() || null,
+            },
+          });
           return {
             id: cte.id,
             documento_fiscal_id: cte.documentoFiscalId,
@@ -652,6 +719,41 @@ export class RegrasFiscaisService {
     });
   }
 
+  /**
+   * A releitura sob lock deve encontrar o mesmo documento e a mesma
+   * competência da leitura que escolheu os locks; se mudou, os locks
+   * adquiridos não protegem o escopo certo e a edição precisa ser refeita.
+   */
+  private exigirItemEstavel(
+    previo: {
+      dataEmissaoFiscal: string | null;
+      dataEmissao: Date | null;
+      chaveAcesso: string;
+    },
+    atual:
+      | {
+          dataEmissaoFiscal: string | null;
+          dataEmissao: Date | null;
+          chaveAcesso: string;
+        }
+      | undefined,
+  ): asserts atual is NonNullable<typeof atual> {
+    if (!atual) throw new NotFoundException('Item fiscal não encontrado.');
+    if (
+      previo.chaveAcesso !== atual.chaveAcesso ||
+      competenciaFechamentoDocumento(
+        previo.dataEmissaoFiscal,
+        previo.dataEmissao,
+      ) !==
+        competenciaFechamentoDocumento(
+          atual.dataEmissaoFiscal,
+          atual.dataEmissao,
+        )
+    )
+      throw new ConflictException(
+        'O documento foi alterado por outra operação. Recarregue e tente novamente.',
+      );
+  }
   /**
    * Participação da edição de regra/CFOP no lock/versionamento do fechamento
    * (R1.6, tarefa 3.4).
@@ -679,35 +781,6 @@ export class RegrasFiscaisService {
    * é correto porque sem (cliente, competência) não existe uma chave de escopo
    * para serializar.
    */
-  /**
-   * A releitura sob lock deve encontrar o mesmo documento e a mesma
-   * competência da leitura que escolheu os locks; se mudou, os locks
-   * adquiridos não protegem o escopo certo e a edição precisa ser refeita.
-   */
-  private exigirItemEstavel(
-    previo: {
-      dataEmissaoFiscal: string | null;
-      dataEmissao: Date | null;
-      chaveAcesso: string;
-    },
-    atual:
-      | {
-          dataEmissaoFiscal: string | null;
-          dataEmissao: Date | null;
-          chaveAcesso: string;
-        }
-      | undefined,
-  ): asserts atual is NonNullable<typeof atual> {
-    if (!atual) throw new NotFoundException('Item fiscal não encontrado.');
-    if (
-      previo.chaveAcesso !== atual.chaveAcesso ||
-      this.competenciaEmissao(previo.dataEmissaoFiscal, previo.dataEmissao) !==
-        this.competenciaEmissao(atual.dataEmissaoFiscal, atual.dataEmissao)
-    )
-      throw new ConflictException(
-        'O documento foi alterado por outra operação. Recarregue e tente novamente.',
-      );
-  }
   private async comLockFechamentoItem<T>(
     tx: FiscalTx,
     origem: {
@@ -721,83 +794,32 @@ export class RegrasFiscaisService {
   ): Promise<T> {
     if (origem.clienteId && origem.chaveAcesso)
       await adquirirLockDocumento(tx, origem.clienteId, origem.chaveAcesso);
-    const escopo = this.resolverEscopoFechamento(origem);
-    if (!escopo) {
-      // Sem (cliente, competência) a escrita não mapeia para um fechamento
-      // concreto — nada a serializar; segue direto.
-      return fn();
-    }
-    return this.closing.withEscopoLock(tx, escopo, async () => {
-      await this.closing.sinalizarRevisaoPosFechamento(tx, escopo);
-      return fn();
-    });
+    // Sem (cliente, competência) a escrita não mapeia para um fechamento
+    // concreto: nada a serializar.
+    const escopo = resolverEscopoFechamentoDocumento(origem);
+    if (escopo) await travarFechamentoEscopo(this.closing, tx, escopo);
+    return fn();
   }
 
-  /**
-   * Resolve o escopo de fechamento (cliente/EFD ICMS-IPI/competência) a partir
-   * da data fiscal de emissão do documento, ou `null` quando não há escopo
-   * concreto (sem cliente ou sem data de emissão). A competência é 'AAAA-MM'
-   * derivada de `dataEmissaoFiscal` (preferida) ou do timestamp `dataEmissao`.
-   */
-  private resolverEscopoFechamento(origem: {
-    clienteId: string | null;
-    dataEmissaoFiscal: string | null;
-    dataEmissao: Date | null;
-  }): FechamentoEscopo | null {
-    if (!origem.clienteId) return null;
-    const competencia = this.competenciaEmissao(
-      origem.dataEmissaoFiscal,
-      origem.dataEmissao,
-    );
-    if (!competencia) return null;
-    return {
-      clienteId: origem.clienteId,
-      obrigacao: OBRIGACAO_FECHAMENTO_REGRA,
-      competencia,
-    };
-  }
-
-  /**
-   * Deriva a competência 'AAAA-MM' da emissão fiscal: prioriza a data fiscal
-   * `date` ('AAAA-MM-DD') e cai para o mês (UTC) do timestamp de emissão,
-   * espelhando o recorte de EMISSAO da seleção de período. Retorna `null`
-   * quando nenhuma das duas está disponível.
-   */
-  private competenciaEmissao(
-    dataEmissaoFiscal: string | null,
-    dataEmissao: Date | null,
-  ): string | null {
-    const match = /^(\d{4})-(0[1-9]|1[0-2])-\d{2}$/.exec(
-      dataEmissaoFiscal ?? '',
-    );
-    if (match) return `${match[1]}-${match[2]}`;
-    if (dataEmissao instanceof Date && !Number.isNaN(dataEmissao.getTime())) {
-      return `${dataEmissao.getUTCFullYear()}-${String(
-        dataEmissao.getUTCMonth() + 1,
-      ).padStart(2, '0')}`;
-    }
-    return null;
-  }
-
-  private async buscarRegra(
+  private async buscarRegraParaAtualizacao(
+    tx: FiscalTx,
     id: string,
     clienteId: string | null,
   ): Promise<RegraRow> {
-    const rows = await this.database.db
+    const [regra] = await tx
       .select()
       .from(regrasFiscais)
-      .where(eq(regrasFiscais.id, id))
-      .limit(1);
-    const regra = rows[0];
+      .where(
+        and(
+          eq(regrasFiscais.id, id),
+          clienteId === null
+            ? isNull(regrasFiscais.clienteId)
+            : eq(regrasFiscais.clienteId, clienteId),
+        ),
+      )
+      .limit(1)
+      .for('update');
     if (!regra) throw new NotFoundException('Regra fiscal não encontrada.');
-    // Cliente só administra as próprias regras; admin (clienteId null) só as
-    // globais quando o escopo assim exigir.
-    if (clienteId !== null && regra.clienteId !== clienteId) {
-      throw new NotFoundException('Regra fiscal não encontrada.');
-    }
-    if (clienteId === null && regra.clienteId !== null) {
-      throw new NotFoundException('Regra fiscal não encontrada.');
-    }
     return regra;
   }
 

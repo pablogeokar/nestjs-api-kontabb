@@ -156,11 +156,12 @@ export class UsuariosService {
   async deleteSystemUser(input: { userId: string; actorUserId: string }) {
     const result = await this.database.db.execute(sql`
       WITH deleted_user AS (
-        DELETE FROM "user" WHERE id = ${input.userId} RETURNING id
+        DELETE FROM "user" WHERE id = ${input.userId} RETURNING id, name
       ),
       audit_event AS (
-        INSERT INTO eventos_auditoria (ator_user_id, acao, entidade_tipo, entidade_id)
-        SELECT ${input.actorUserId}, 'USUARIO_EXCLUIDO', 'USUARIO', id FROM deleted_user
+        INSERT INTO eventos_auditoria (ator_user_id, acao, entidade_tipo, entidade_id, dados)
+        SELECT ${input.actorUserId}, 'USUARIO_EXCLUIDO', 'USUARIO', id,
+          jsonb_build_object('nomeUsuario', name) FROM deleted_user
         RETURNING id
       )
       SELECT EXISTS (SELECT 1 FROM deleted_user) AS deleted

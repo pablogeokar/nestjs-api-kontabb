@@ -12,6 +12,7 @@ import { ClientesModule } from './clientes/clientes.module';
 import { GuiasModule } from './guias/guias.module';
 import { UploadModule } from './upload/upload.module';
 import { UsuariosModule } from './usuarios/usuarios.module';
+import { AuditoriaModule } from './auditoria/auditoria.module';
 import { ClienteModule } from './cliente/cliente.module';
 import { RhModule } from './rh/rh.module';
 import { FiscalModule } from './fiscal/fiscal.module';
@@ -45,6 +46,7 @@ import { FaturamentoModule } from './fiscal/faturamento.module';
     GuiasModule,
     UploadModule,
     UsuariosModule,
+    AuditoriaModule,
     ClienteModule,
     RhModule,
     FiscalModule,
@@ -59,6 +61,9 @@ import { FaturamentoModule } from './fiscal/faturamento.module';
     CronController,
     StorageAdminController,
   ],
-  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }, DashboardService],
+  providers: [
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    DashboardService,
+  ],
 })
 export class AppModule {}

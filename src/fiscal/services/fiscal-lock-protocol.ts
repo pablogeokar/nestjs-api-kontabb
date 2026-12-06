@@ -63,9 +63,25 @@ export function ordenarDocumentosParaLock<
 export const OBRIGACAO_FECHAMENTO_ESCRITURACAO = 'EFD_ICMS_IPI' as const;
 
 /**
+ * Competência 'AAAA-MM' de fechamento de um documento: prioriza a data fiscal
+ * (`date`) e cai para o mês UTC do timestamp de emissão. `null` quando não há
+ * como derivá-la.
+ */
+export function competenciaFechamentoDocumento(
+  dataEmissaoFiscal: string | null,
+  dataEmissao: Date | null,
+): string | null {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])-\d{2}$/.exec(dataEmissaoFiscal ?? '');
+  if (match) return `${match[1]}-${match[2]}`;
+  if (dataEmissao instanceof Date && !Number.isNaN(dataEmissao.getTime()))
+    return `${dataEmissao.getUTCFullYear()}-${String(
+      dataEmissao.getUTCMonth() + 1,
+    ).padStart(2, '0')}`;
+  return null;
+}
+/**
  * Escopo de fechamento (EFD ICMS/IPI, competência de emissão) de um
- * documento. Prioriza a data fiscal (`date`) e cai para o mês UTC do
- * timestamp de emissão. `null` quando não há como derivar a competência.
+ * documento. `null` quando não há cliente ou competência.
  */
 export function resolverEscopoFechamentoDocumento(origem: {
   clienteId: string | null;
@@ -73,18 +89,10 @@ export function resolverEscopoFechamentoDocumento(origem: {
   dataEmissao: Date | null;
 }): FechamentoEscopo | null {
   if (!origem.clienteId) return null;
-  const match = /^(\d{4})-(0[1-9]|1[0-2])-\d{2}$/.exec(
-    origem.dataEmissaoFiscal ?? '',
+  const competencia = competenciaFechamentoDocumento(
+    origem.dataEmissaoFiscal,
+    origem.dataEmissao,
   );
-  let competencia: string | null = match ? `${match[1]}-${match[2]}` : null;
-  if (
-    !competencia &&
-    origem.dataEmissao instanceof Date &&
-    !Number.isNaN(origem.dataEmissao.getTime())
-  )
-    competencia = `${origem.dataEmissao.getUTCFullYear()}-${String(
-      origem.dataEmissao.getUTCMonth() + 1,
-    ).padStart(2, '0')}`;
   if (!competencia) return null;
   return {
     clienteId: origem.clienteId,
@@ -92,7 +100,6 @@ export function resolverEscopoFechamentoDocumento(origem: {
     competencia,
   };
 }
-
 /**
  * Adquire o lock de fechamento do escopo e abre (ou reutiliza) a revisão
  * pós-fechamento quando a competência já foi entregue. Pressupõe que os locks

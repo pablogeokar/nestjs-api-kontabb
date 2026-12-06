@@ -6,6 +6,8 @@ import type { AbrangenciaCfop, TipoOperacaoEscriturada } from './cfop.service';
 import { cfopVedaCreditoIcms } from './decisao-credito';
 import type { MotivoItemFiscal } from './motivos-item-fiscal';
 import {
+  abrangenciaFromCodigo,
+  cfopProvisorio,
   convertDirection,
   ehVendaStComRetencaoAnterior,
 } from './documento-fiscal-operacao';
@@ -39,8 +41,16 @@ export type OrigemResolucaoRegra =
   | 'ALGORITMO'
   | 'PENDENTE_CLASSIFICACAO';
 
+/**
+ * Regras ativas por empresa, carregadas uma vez por execução (lote de
+ * importação, reprocessamento ou uma resolução avulsa). Mesmo ciclo de vida
+ * do `perfilCache`: quem cria o lote cria o mapa.
+ */
+export type RegrasFiscaisCache = Map<string, Promise<RegraRow[]>>;
+
 export interface RuleEvaluationInput {
   perfilCache?: PerfilClassificacaoCache;
+  regrasCache?: RegrasFiscaisCache;
   clienteId: string;
   itemId?: string;
   codigoProduto?: string | null;
@@ -106,7 +116,9 @@ export class FiscalRuleEngineService {
     @Optional() private readonly classificacao?: ClassificacaoDestinacaoService,
   ) {}
 
-  async evaluate(input: RuleEvaluationInput): Promise<RuleEvaluationResult> {
+  async evaluate(entrada: RuleEvaluationInput): Promise<RuleEvaluationResult> {
+    // Sem cache do chamador, as regras ainda são lidas uma vez nesta avaliação.
+    const input = { ...entrada, regrasCache: entrada.regrasCache ?? new Map() };
     const cfopXml = normalizeCfop(input.cfopXml);
 
     // Destinação manual é uma decisão, não um critério que regras podem substituir.
@@ -288,7 +300,10 @@ export class FiscalRuleEngineService {
 
     // 6. Sem correspondência segura: marca para revisão, sem alterar cegamente.
     return {
-      cfopEscriturado: fallbackCfop(cfopXml[0], input.tipoOperacaoEscriturada),
+      cfopEscriturado: cfopProvisorio(
+        cfopXml[0],
+        input.tipoOperacaoEscriturada,
+      ),
       apropriaCreditoIcms: false,
       apropriaCreditoIpi: false,
       exigeCiap: false,
@@ -348,17 +363,26 @@ export class FiscalRuleEngineService {
     );
   }
 
-  /** Regras ativas da empresa e globais, em ordem de prioridade e id. */
-  private async carregarRegras(input: RuleEvaluationInput) {
+  /**
+   * Regras ativas da empresa e globais, em ordem de prioridade e id. Com
+   * `regrasCache`, a leitura acontece uma vez por empresa na execução.
+   */
+  private carregarRegras(input: RuleEvaluationInput): Promise<RegraRow[]> {
+    const emCache = input.regrasCache?.get(input.clienteId);
+    if (emCache) return emCache;
     const escopo: SQL = or(
       eq(regrasFiscais.clienteId, input.clienteId),
       isNull(regrasFiscais.clienteId),
     )!;
-    return this.database.db
-      .select()
-      .from(regrasFiscais)
-      .where(and(escopo, eq(regrasFiscais.ativo, true)))
-      .orderBy(asc(regrasFiscais.prioridade), asc(regrasFiscais.id));
+    const leitura = Promise.resolve(
+      this.database.db
+        .select()
+        .from(regrasFiscais)
+        .where(and(escopo, eq(regrasFiscais.ativo, true)))
+        .orderBy(asc(regrasFiscais.prioridade), asc(regrasFiscais.id)),
+    );
+    input.regrasCache?.set(input.clienteId, leitura);
+    return leitura;
   }
 
   /**
@@ -697,26 +721,6 @@ function normalizeTaxId(value?: string | null): string {
 
 function tipoOperacaoFromCodigo(codigo: string): TipoOperacaoEscriturada {
   return ['1', '2', '3'].includes(codigo[0]) ? 'ENTRADA' : 'SAIDA';
-}
-
-function abrangenciaFromCodigo(codigo: string): AbrangenciaCfop {
-  if (['1', '5'].includes(codigo[0])) return 'ESTADUAL';
-  if (['2', '6'].includes(codigo[0])) return 'INTERESTADUAL';
-  return 'EXTERIOR';
-}
-
-function fallbackCfop(
-  sourcePrefix: string,
-  tipoOperacao: TipoOperacaoEscriturada,
-): string {
-  if (tipoOperacao === 'ENTRADA') {
-    if (sourcePrefix === '6') return '2949';
-    if (sourcePrefix === '7') return '3949';
-    return '1949';
-  }
-  if (sourcePrefix === '2') return '6949';
-  if (sourcePrefix === '3') return '7949';
-  return '5949';
 }
 
 export function compraClassificavel(cfop: string): boolean {

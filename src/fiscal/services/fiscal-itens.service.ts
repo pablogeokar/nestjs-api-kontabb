@@ -723,7 +723,8 @@ export class FiscalItensService {
         cfop_sugerido: cfopSugerido,
         // PERSISTIDO: gravado pela decisão. DERIVADO_LEGADO: item anterior ao
         // contrato de motivos, sugestão reconstruída por troca de prefixo até
-        // o próximo reprocessamento.
+        // o próximo reprocessamento. Critério de remoção deste ramo em
+        // docs/fiscal-escrituracao-inteligente.md ("Saída do legado").
         cfop_sugerido_origem: item.cfopSugerido
           ? 'PERSISTIDO'
           : cfopSugerido

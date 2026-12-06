@@ -46,6 +46,24 @@ Essas proteções não substituem validação no PVA e revisão fiscal por compe
 6. Validar o arquivo no PVA correspondente à competência. Só então repetir por cliente/competência em produção.
 7. Rollback de aplicação: os campos novos são aditivos e podem permanecer; preservar a tabela de evidências. Versão antiga não conhece a proteção `cfop_manual`, portanto suspender reprocessamentos durante rollback.
 
+## Saída do legado `DERIVADO_LEGADO`
+Itens gravados antes do contrato de motivos (em revisão, sem motivos, sem decisão manual e fora de `PENDENTE_CLASSIFICACAO`) recebem na listagem uma sugestão estimada pela troca de prefixo do CFOP do XML, marcada `cfop_sugerido_origem = DERIVADO_LEGADO`. O reprocessamento do período grava motivos e sugestão calculados pelo motor, e o item deixa de ser legado.
+
+Critério de remoção: a consulta abaixo retornar zero em produção. Então removem-se o ramo `legado` de `FiscalItensService` (sugestão derivada), o valor `DERIVADO_LEGADO` do contrato e o rótulo correspondente no frontend (`ORIGEM_SUGESTAO_LABELS`).
+
+```sql
+SELECT count(*) FROM documentos_fiscais_itens
+WHERE cfop_revisao_necessaria
+  AND cardinality(cfop_motivos_revisao) = 0
+  AND NOT cfop_manual
+  AND coalesce(cfop_origem_resolucao, '') <> 'PENDENTE_CLASSIFICACAO';
+```
+
+Em 06/12/2026 o banco de desenvolvimento tinha 173 itens nessa condição (de 5.892 em revisão).
+
+## Catálogo de motivos no frontend
+Os códigos de `MOTIVOS_ITEM_FISCAL` são contrato. O frontend mantém os textos em `web/components/fiscal/motivos-revisao.ts` e mostra códigos desconhecidos sem quebrar. O teste `motivos-item-fiscal.spec.ts` compara a lista completa: incluir, remover ou reordenar um código falha o teste até a lista ser atualizada, lembrando de atualizar o frontend e o teste dele (`web/tests/unit/motivos-revisao.test.ts`).
+
 ## Fontes consultadas em 06/09/2026
 
 - [LC 87/1996, arts. 20 e 33](https://www.planalto.gov.br/ccivil_03/leis/lcp/lcp87.htm): crédito, ativo e uso/consumo (art. 33, I: entradas a partir de 2033).

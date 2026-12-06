@@ -120,6 +120,20 @@
       "when": 1796509005129,
       "tag": "0016_itens_cfop_sentido_definitivo",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796563346338,
+      "tag": "0017_autoria_auditoria",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796564586761,
+      "tag": "0018_indice_consulta_auditoria",
+      "breakpoints": true
     }
   ]
 }

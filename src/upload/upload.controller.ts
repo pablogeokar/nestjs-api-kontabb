@@ -141,7 +141,6 @@ export class UploadController {
     for (const file of files) {
       const result = await this.processFile(file, {
         requestId,
-        actorUserId: currentUser.id,
         manualCnpj,
         manualPeriod,
         manualType,
@@ -278,7 +277,6 @@ export class UploadController {
     file: Express.Multer.File,
     ctx: {
       requestId: string;
-      actorUserId: string;
       manualCnpj: string | null;
       manualPeriod: string | null;
       manualType: string | null;
@@ -396,7 +394,6 @@ export class UploadController {
 
     const upload = await this.guiasService.uploadGuia({
       requestId: ctx.requestId,
-      actorUserId: ctx.actorUserId,
       client: {
         id: client.id,
         cnpj: client.cnpj,

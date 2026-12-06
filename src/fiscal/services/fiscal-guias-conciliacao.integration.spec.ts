@@ -2,6 +2,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { type SQL } from 'drizzle-orm';
 import {
   clientes,
+  eventosAuditoria,
   fiscalApuracoesGuias,
   fiscalPagamentosEventos,
 } from '../../database/schema';
@@ -113,6 +114,7 @@ interface EventoRow {
 function criarStore(seed: { clienteId: string }) {
   const guias: GuiaRow[] = [];
   const eventos: EventoRow[] = [];
+  const auditoria: Record<string, unknown>[] = [];
   const clienteIds = new Set([seed.clienteId]);
   let proximaGuia = 1;
   let proximoEvento = 1;
@@ -120,7 +122,7 @@ function criarStore(seed: { clienteId: string }) {
 
   // Valores "escaláveis" de uma linha de guia que participam de um WHERE.
   function valoresGuia(row: GuiaRow): unknown[] {
-    return [row.id, row.clienteId, row.idempotencyKey];
+    return [row.id, row.clienteId, row.idempotencyKey, row.cancelada];
   }
   function valoresEvento(row: EventoRow): unknown[] {
     return [row.id, row.guiaId, row.clienteId, row.eventoEstornadoId];
@@ -171,35 +173,43 @@ function criarStore(seed: { clienteId: string }) {
   const db = {
     select: () => ({ from: (table: unknown) => selectFrom(table) }),
     insert: (table: unknown) => ({
-      values: (vals: Record<string, unknown>) => ({
-        returning: () => {
-          if (table === fiscalApuracoesGuias) {
-            const key = (vals.idempotencyKey as string | null) ?? null;
-            // ÍNDICE ÚNICO PARCIAL (cliente_id, idempotency_key) WHERE key IS NOT
-            // NULL: um segundo insert com a mesma chave colide (23505).
-            if (
-              key != null &&
-              guias.some(
-                (g) =>
-                  g.clienteId === vals.clienteId && g.idempotencyKey === key,
-              )
-            ) {
-              return Promise.reject(
-                Object.assign(new Error('unique_violation'), { code: '23505' }),
-              );
+      values: (vals: Record<string, unknown>) => {
+        if (table === eventosAuditoria) {
+          auditoria.push(vals);
+          return Promise.resolve();
+        }
+        return {
+          returning: () => {
+            if (table === fiscalApuracoesGuias) {
+              const key = (vals.idempotencyKey as string | null) ?? null;
+              // ÍNDICE ÚNICO PARCIAL (cliente_id, idempotency_key) WHERE key IS NOT
+              // NULL: um segundo insert com a mesma chave colide (23505).
+              if (
+                key != null &&
+                guias.some(
+                  (g) =>
+                    g.clienteId === vals.clienteId && g.idempotencyKey === key,
+                )
+              ) {
+                return Promise.reject(
+                  Object.assign(new Error('unique_violation'), {
+                    code: '23505',
+                  }),
+                );
+              }
+              const row = novaGuia(vals);
+              guias.push(row);
+              return Promise.resolve([row]);
             }
-            const row = novaGuia(vals);
-            guias.push(row);
-            return Promise.resolve([row]);
-          }
-          if (table === fiscalPagamentosEventos) {
-            const row = novoEvento(vals);
-            eventos.push(row);
-            return Promise.resolve([row]);
-          }
-          throw new Error('tabela não modelada no insert');
-        },
-      }),
+            if (table === fiscalPagamentosEventos) {
+              const row = novoEvento(vals);
+              eventos.push(row);
+              return Promise.resolve([row]);
+            }
+            throw new Error('tabela não modelada no insert');
+          },
+        };
+      },
     }),
     update: (table: unknown) => ({
       set: (patch: Record<string, unknown>) => ({
@@ -284,8 +294,14 @@ function criarStore(seed: { clienteId: string }) {
   }
 
   return {
-    service: new FiscalGuiasService({ db } as never),
+    service: new FiscalGuiasService({
+      db: {
+        ...db,
+        transaction: (callback: (tx: typeof db) => unknown) => callback(db),
+      },
+    } as never),
     guias,
+    auditoria,
     eventos,
     get deleteChamado() {
       return deleteChamado;
@@ -495,6 +511,7 @@ describe('Fase 5 · grupo 1 — pagamento parcial/cancelado preserva histórico 
     });
 
     const cancelada = await store.service.cancelarGuia({
+      actorUserId: 'user-1',
       clienteId: CLIENTE,
       guiaId: guia.id,
       motivo: 'duplicada',
@@ -503,6 +520,21 @@ describe('Fase 5 · grupo 1 — pagamento parcial/cancelado preserva histórico 
     // Cancelamento é um UPDATE lógico: a linha permanece, marcada.
     expect(cancelada.cancelada).toBe(true);
     expect(cancelada.motivo_cancelamento).toBe('duplicada');
+    const retry = await store.service.cancelarGuia({
+      actorUserId: 'user-2',
+      clienteId: CLIENTE,
+      guiaId: guia.id,
+      motivo: 'tentativa repetida',
+    });
+    expect(retry.cancelada_em).toBe(cancelada.cancelada_em);
+    expect(retry.motivo_cancelamento).toBe('duplicada');
+    expect(store.auditoria).toEqual([
+      expect.objectContaining({
+        atorUserId: 'user-1',
+        acao: 'FISCAL_GUIA_CANCELADA',
+        entidadeId: guia.id,
+      }),
+    ]);
     expect(store.guias).toHaveLength(1);
     expect(store.guias[0].cancelada).toBe(true);
     // Jamais um delete físico (invariante duro do store).
@@ -533,7 +565,11 @@ describe('Fase 5 · grupo 1 — pagamento parcial/cancelado preserva histórico 
       dataEvento: '2026-09-10',
       comprovanteKey: 'comprovantes/p1.pdf',
     });
-    await store.service.cancelarGuia({ clienteId: CLIENTE, guiaId: guia.id });
+    await store.service.cancelarGuia({
+      actorUserId: 'user-1',
+      clienteId: CLIENTE,
+      guiaId: guia.id,
+    });
 
     await expect(
       store.service.registrarEventoPagamento({

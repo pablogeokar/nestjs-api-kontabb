@@ -7,16 +7,18 @@ import {
   lerXmlArmazenado,
   type LeituraXmlArmazenado,
 } from './leitura-xml-armazenado';
-import {
-  aptidaoParaUpdate,
-  decidirAptidaoDocumento,
-} from './politica-aptidao-documento';
-import type { DestinacaoMercadoria } from './fiscal-rule-engine.service';
+import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+import type {
+  DestinacaoMercadoria,
+  RegrasFiscaisCache,
+} from './fiscal-rule-engine.service';
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { and, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
@@ -25,6 +27,7 @@ import {
   clientes,
   documentosFiscais,
   documentosFiscaisItens,
+  eventosAuditoria,
   regrasFiscais,
 } from '../../database/schema';
 import { StorageService } from '../../storage/storage.service';
@@ -34,9 +37,12 @@ import {
   type CfopResolvido,
   type TipoOperacaoEscriturada,
 } from './cfop.service';
-import { marcarSentidoIndeterminado } from './cfop.service';
 import {
-  documentoTemPendencia,
+  chaveDeResolucao,
+  marcarSentidoIndeterminado,
+  type ParametrosResolucaoCfop,
+} from './cfop.service';
+import {
   type FiltroReprocessamento,
   resumirPlano,
   validarFiltro,
@@ -65,6 +71,7 @@ interface DocumentoReprocessado {
   situacao: string;
   manifestacaoStatus: string;
   integridadeStatus: string;
+  quantidadeItensDeclaradaXml: number | null;
   numeroDocumento: string;
   escrituracaoStatus: string;
   tpNfXml: string | null;
@@ -85,19 +92,16 @@ export const XML_PARSE_BATCH_SIZE = 8;
  * divididos por período até existir execução assíncrona persistida.
  */
 export const LIMITE_DOCUMENTOS_PREVIA = 400;
-/** Prazo de cada leitura de XML no storage durante o reprocessamento. */
-const PRAZO_LEITURA_XML_MS = 10_000;
-
-export function comPrazo<T>(promessa: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const prazo = new Promise<never>((_, rejeitar) => {
-    timer = setTimeout(
-      () => rejeitar(new Error('Prazo de leitura do XML esgotado.')),
-      ms,
-    );
-  });
-  return Promise.race([promessa, prazo]).finally(() => clearTimeout(timer));
-}
+/**
+ * Prazo de cada leitura de XML no storage durante o reprocessamento. Esgotado,
+ * o download é cancelado (não fica ocupando conexão) e a leitura conta como
+ * XML indisponível.
+ */
+export const PRAZO_LEITURA_XML_MS = 10_000;
+/** Token opcional para trocar o teto da prévia (usado por testes). */
+export const LIMITE_DOCUMENTOS_PREVIA_TOKEN = Symbol(
+  'LIMITE_DOCUMENTOS_PREVIA',
+);
 
 function formatarDia(data: Date) {
   return data.toISOString().slice(0, 10).split('-').reverse().join('/');
@@ -112,6 +116,12 @@ function descreverRecorte(filtro: FiltroReprocessamento) {
   if (filtro.dataFim) return `até ${formatarDia(filtro.dataFim)}`;
   return 'sem período (todas as datas)';
 }
+type ExecucaoReprocessamento = FiltroReprocessamento & {
+  versaoPrevia?: string;
+  actorUserId?: string;
+  motivo?: string;
+};
+
 type PlanoComDados = Extract<
   Awaited<ReturnType<EscrituracaoFiscalService['montarPlano']>>,
   { vazio: false }
@@ -125,17 +135,12 @@ export class EscrituracaoFiscalService {
     private readonly cfopService: CfopService,
     private readonly fiscalCteService: FiscalCteService,
     private readonly closing: FiscalClosingService,
+    @Optional()
+    @Inject(LIMITE_DOCUMENTOS_PREVIA_TOKEN)
+    private readonly limiteDocumentosPrevia: number = LIMITE_DOCUMENTOS_PREVIA,
   ) {}
 
-  /** Ajustável em testes; produção usa `LIMITE_DOCUMENTOS_PREVIA`. */
-  limiteDocumentosPrevia = LIMITE_DOCUMENTOS_PREVIA;
-
-  async reprocessar(
-    input: FiltroReprocessamento & {
-      /** Versão devolvida pela prévia; quando informada, é verificada. */
-      versaoPrevia?: string;
-    },
-  ) {
+  async reprocessar(input: ExecucaoReprocessamento) {
     validarFiltro(input);
     // O fluxo versionado (prévia + confirmação) tem teto; o legado sem prévia
     // segue como antes.
@@ -148,7 +153,7 @@ export class EscrituracaoFiscalService {
         'Os dados mudaram desde a prévia. Gere uma nova prévia antes de aplicar.',
       );
     if (plano.vazio) return plano.resultado;
-    return this.aplicarPlano(input.clienteId, plano);
+    return this.aplicarPlano(input, plano);
   }
 
   /** Prévia somente leitura: o que o reprocessamento mudaria, sem gravar. */
@@ -161,15 +166,7 @@ export class EscrituracaoFiscalService {
   ) {
     validarFiltro(input);
     const plano = await this.montarPlano(input, this.limiteDocumentosPrevia);
-    return resumirPlano(
-      input,
-      plano,
-      new Map(
-        plano.vazio
-          ? []
-          : plano.documentos.map((d) => [d.id, d.integridadeStatus]),
-      ),
-    );
+    return resumirPlano(input, plano);
   }
 
   /**
@@ -215,6 +212,8 @@ export class EscrituracaoFiscalService {
         situacao: documentosFiscais.situacao,
         manifestacaoStatus: documentosFiscais.manifestacaoStatus,
         integridadeStatus: documentosFiscais.integridadeStatus,
+        quantidadeItensDeclaradaXml:
+          documentosFiscais.quantidadeItensDeclaradaXml,
         numeroDocumento: documentosFiscais.numeroDocumento,
         escrituracaoStatus: documentosFiscais.escrituracaoStatus,
         tpNfXml: documentosFiscais.tpNfXml,
@@ -306,6 +305,7 @@ export class EscrituracaoFiscalService {
         : [],
     );
     const perfilCache: PerfilClassificacaoCache = new Map();
+    const regrasCache: RegrasFiscaisCache = new Map();
     const resolucaoCache = new Map<string, CfopResolvido>();
     const itensRecalculados = new Map<string, CfopResolvido>();
     const documentosPreparados: Array<{
@@ -423,20 +423,25 @@ export class EscrituracaoFiscalService {
         const compraReferenciada = compras?.get(
           parsedItem?.codigoProduto ?? item.codigoProduto,
         );
-        const cacheKey = JSON.stringify([
-          input.clienteId,
-          documento.emitenteCnpjCpf,
-          item.codigoProduto ?? '',
-          item.descricao ?? '',
-          item.destinacaoMercadoria ?? '',
-          tipoOperacao,
+        const parametros: ParametrosResolucaoCfop = {
+          perfilCache,
+          regrasCache,
+          clienteId: input.clienteId,
           cfopXml,
-          parsedItem?.ncm ?? item.ncm ?? '',
-          cstIcmsXml ?? '',
-          csosnXml ?? '',
-          emitenteUf ?? '',
+          tipoOperacaoEscriturada: tipoOperacao,
+          ncm: parsedItem?.ncm ?? item.ncm,
+          itemId: item.id,
+          codigoProduto: item.codigoProduto,
+          descricao: item.descricao,
+          destinacaoMercadoria:
+            item.destinacaoMercadoria as DestinacaoMercadoria | null,
+          emitenteCnpjCpf: documento.emitenteCnpjCpf,
+          emitenteUf,
+          cstIcmsXml,
+          csosnXml,
           compraReferenciada,
-        ]);
+        };
+        const cacheKey = chaveDeResolucao(parametros);
         let resolvido = resolucaoCache.get(cacheKey);
         if (item.cfopManual) {
           if (
@@ -482,23 +487,8 @@ export class EscrituracaoFiscalService {
           }
         }
         if (!resolvido) {
-          resolvido = await this.cfopService.resolverCfopEquivalenteDetalhado({
-            perfilCache,
-            clienteId: input.clienteId,
-            cfopXml,
-            tipoOperacaoEscriturada: tipoOperacao,
-            ncm: parsedItem?.ncm ?? item.ncm,
-            itemId: item.id,
-            codigoProduto: item.codigoProduto,
-            descricao: item.descricao,
-            destinacaoMercadoria:
-              item.destinacaoMercadoria as DestinacaoMercadoria | null,
-            emitenteCnpjCpf: documento.emitenteCnpjCpf,
-            emitenteUf,
-            cstIcmsXml,
-            csosnXml,
-            compraReferenciada,
-          });
+          resolvido =
+            await this.cfopService.resolverCfopEquivalenteDetalhado(parametros);
           resolucaoCache.set(cacheKey, resolvido);
         }
         if (tpNfXml === '1' && tipoOperacao === 'ENTRADA') {
@@ -561,7 +551,8 @@ export class EscrituracaoFiscalService {
           'cte',
           documento.id,
           documento.revisao,
-          JSON.stringify(preparada),
+          // O que será gravado na escrituração do CT-e: é a decisão do plano.
+          preparada,
         ]),
         ['cte-falhas', ctesComFalha],
       ]),
@@ -575,7 +566,11 @@ export class EscrituracaoFiscalService {
   }
 
   /** Grava um plano já montado, sob os locks do protocolo e com revalidação. */
-  private async aplicarPlano(clienteId: string, plano: PlanoComDados) {
+  private async aplicarPlano(
+    input: ExecucaoReprocessamento,
+    plano: PlanoComDados,
+  ) {
+    const { clienteId, actorUserId } = input;
     const {
       itens,
       documentosPreparados,
@@ -603,10 +598,6 @@ export class EscrituracaoFiscalService {
         ],
       });
       for (const preparado of documentosPreparados) {
-        const pendingReview = documentoTemPendencia(
-          preparado,
-          preparado.documento.integridadeStatus,
-        );
         for (const item of preparado.itens) {
           if (item.resolvido.revisaoNecessaria) itensParaRevisao += 1;
           const alterados = await tx
@@ -654,13 +645,6 @@ export class EscrituracaoFiscalService {
           .set({
             tpNfXml: preparado.tpNfXml,
             tipoOperacaoEscriturada: preparado.tipoOperacao,
-            ...aptidaoParaUpdate(
-              decidirAptidaoDocumento({
-                situacao: preparado.documento.situacao,
-                manifestacaoStatus: preparado.documento.manifestacaoStatus,
-                itensPendentes: pendingReview ? 1 : 0,
-              }),
-            ),
             ...(preparado.parsed
               ? buildDocumentoFiscalSpedMetadata(preparado.parsed)
               : preparado.leitura.estado === 'LIDO'
@@ -674,6 +658,9 @@ export class EscrituracaoFiscalService {
             atualizadoEm: sql`clock_timestamp()`,
           })
           .where(eq(documentosFiscais.id, preparado.documento.id));
+        // A aptidão sai do estado gravado, pela mesma regra dos outros canais
+        // e da prévia (`projetarAptidaoDocumento`).
+        await reavaliarDocumentoPosReconciliacao(tx, preparado.documento.id);
       }
       for (const cte of ctesPreparadas) {
         await tx
@@ -689,6 +676,30 @@ export class EscrituracaoFiscalService {
           clienteId: clienteId,
           chaveAcesso: cte.documento.chaveAcesso,
           preparada: cte.preparada,
+        });
+      }
+      if (
+        actorUserId &&
+        (documentosPreparados.length || ctesPreparadas.length)
+      ) {
+        await tx.insert(eventosAuditoria).values({
+          atorUserId: actorUserId,
+          acao: 'ESCRITURACAO_FISCAL_REPROCESSADA',
+          entidadeTipo: 'CLIENTE',
+          entidadeId: clienteId,
+          dados: {
+            documentoId: input.documentoId ?? null,
+            dataInicio: input.dataInicio?.toISOString() ?? null,
+            dataFim: input.dataFim?.toISOString() ?? null,
+            versaoPlano: plano.versao,
+            motivo: input.motivo?.trim() || null,
+            documentosProcessados:
+              documentosPreparados.length + ctesPreparadas.length,
+            itensAtualizados: itens.length,
+            itensParaRevisao,
+            ctesAtualizados: ctesPreparadas.length,
+            ctesComFalha,
+          },
         });
       }
     });
@@ -828,7 +839,9 @@ export class EscrituracaoFiscalService {
     // Um storage lento ou um bucket sem o objeto não pode prender a prévia
     // inteira: cada leitura tem prazo e, vencido, conta como indisponível.
     const leitura = await lerXmlArmazenado(documento, (key) =>
-      comPrazo(this.storage.download(key), PRAZO_LEITURA_XML_MS),
+      this.storage.download(key, {
+        signal: AbortSignal.timeout(PRAZO_LEITURA_XML_MS),
+      }),
     );
     // CT-e só aceita XML de CT-e; qualquer outro documento é conteúdo inválido.
     if (

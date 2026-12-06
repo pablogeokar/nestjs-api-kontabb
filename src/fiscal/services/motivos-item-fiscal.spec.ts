@@ -2,24 +2,30 @@ import {
   camposContratoItem,
   ehMotivoItemFiscal,
   MOTIVOS_ITEM_FISCAL,
+  motivoDeAvisoNaImportacao,
   situacaoDoItem,
   unirMotivos,
 } from './motivos-item-fiscal';
 
 describe('contrato de motivos do item', () => {
   it('mantém os códigos estáveis exigidos pelo contrato', () => {
-    expect([...MOTIVOS_ITEM_FISCAL]).toEqual(
-      expect.arrayContaining([
-        'SENTIDO_INDETERMINADO',
-        'XML_INDISPONIVEL',
-        'XML_DIVERGENTE',
-        'REFERENCIA_PENDENTE',
-        'DESTINACAO_AMBIGUA',
-        'REGRA_INATIVA',
-        'REGRA_CONFLITANTE',
-        'DECISAO_MANUAL_INCOMPATIVEL',
-      ]),
-    );
+    // Lista completa e na ordem do catálogo. Mudou? Atualize também
+    // web/components/fiscal/motivos-revisao.ts e o teste do frontend
+    // (docs/fiscal-escrituracao-inteligente.md, "Catálogo de motivos").
+    expect([...MOTIVOS_ITEM_FISCAL]).toEqual([
+      'SENTIDO_INDETERMINADO',
+      'XML_INDISPONIVEL',
+      'XML_DIVERGENTE',
+      'REFERENCIA_PENDENTE',
+      'DESTINACAO_AMBIGUA',
+      'REGRA_INATIVA',
+      'REGRA_CONFLITANTE',
+      'DECISAO_MANUAL_INCOMPATIVEL',
+      'CLASSIFICACAO_PENDENTE',
+      'CFOP_NAO_CADASTRADO',
+      'CFOP_DESTINO_NAO_CADASTRADO',
+      'CFOP_SAIDA_PENDENTE',
+    ]);
     expect(ehMotivoItemFiscal('REGRA_CONFLITANTE')).toBe(true);
     expect(ehMotivoItemFiscal('qualquer')).toBe(false);
   });
@@ -66,5 +72,18 @@ describe('contrato de motivos do item', () => {
     expect(situacaoDoItem({ ...base, cfopRevisaoNecessaria: true })).toBe(
       'REVISAO',
     );
+  });
+  it('o aviso da importação sai da lista de motivos, pelo mais prioritário', () => {
+    expect(
+      motivoDeAvisoNaImportacao([
+        'SENTIDO_INDETERMINADO',
+        'CFOP_DESTINO_NAO_CADASTRADO',
+      ]),
+    ).toBe('CFOP_DESTINO_NAO_CADASTRADO');
+    expect(
+      motivoDeAvisoNaImportacao(['REFERENCIA_PENDENTE', 'CFOP_SAIDA_PENDENTE']),
+    ).toBe('CFOP_SAIDA_PENDENTE');
+    expect(motivoDeAvisoNaImportacao(['CLASSIFICACAO_PENDENTE'])).toBeNull();
+    expect(motivoDeAvisoNaImportacao(undefined)).toBeNull();
   });
 });

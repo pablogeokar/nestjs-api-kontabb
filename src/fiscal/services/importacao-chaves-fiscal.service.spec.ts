@@ -409,6 +409,7 @@ describe('ImportacaoChavesFiscalService', () => {
     expect(result.resumo.resumos).toBe(1);
     expect(result.itens[0].status).toBe('RESUMO_PENDENTE');
     expect(nfeWizard.enviarManifestacao).not.toHaveBeenCalled();
+    expect(database.db.insert).not.toHaveBeenCalled();
   });
 
   it('marca na prévia chaves novas, resumidas e não suportadas', async () => {

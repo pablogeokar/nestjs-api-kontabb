@@ -1,4 +1,4 @@
-import { eq, inArray } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import type { DatabaseService } from '../../database/database.service';
 import {
   ciapAtivoPermanente,
@@ -98,10 +98,9 @@ export async function arquivarItensObsoletos(
         ) as Record<string, unknown>,
       })),
     );
-    for (const id of idsArquivaveis)
-      await tx
-        .delete(documentosFiscaisItens)
-        .where(eq(documentosFiscaisItens.id, id));
+    await tx
+      .delete(documentosFiscaisItens)
+      .where(inArray(documentosFiscaisItens.id, idsArquivaveis));
   }
   return {
     arquivados: arquivaveis.length,

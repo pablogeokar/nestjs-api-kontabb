@@ -517,6 +517,8 @@ export class AdminFiscalController {
     const data = await this.regrasFiscaisService.editarCfopItem({
       itemId,
       cfop: body.cfop,
+      actorUserId: user.id,
+      motivo: body.motivo,
     });
     this.logger.info('fiscal_cfop_item_editado', {
       userId: user.id,
@@ -561,6 +563,8 @@ export class AdminFiscalController {
     const data = await this.regrasFiscaisService.editarCfopCte({
       documentoId,
       cfop: body.cfop,
+      actorUserId: user.id,
+      motivo: body.motivo,
     });
     this.logger.info('fiscal_cfop_cte_editado', {
       userId: user.id,

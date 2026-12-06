@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -16,7 +15,6 @@ import {
   clientes,
   documentosFiscais,
   eventosAuditoria,
-  fiscalFechamentos,
 } from '../../database/schema';
 import { StorageService } from '../../storage/storage.service';
 import {
@@ -35,6 +33,10 @@ import {
   resolverEscopoFechamentoDocumento,
 } from './fiscal-lock-protocol';
 import { reavaliarDocumentoPosReconciliacao } from './fiscal-aptidao-pos-reconciliacao';
+import {
+  aptidaoParaUpdate,
+  decidirAptidaoDocumento,
+} from './politica-aptidao-documento';
 import { reconciliarItensDocumento } from './fiscal-item-reconciliation';
 import type { RegimeTributario } from '../../clientes/clientes.types';
 import {
@@ -186,6 +188,7 @@ export class ImportacaoXmlFiscalService {
   async importar(input: {
     files: Express.Multer.File[];
     actorUserId: string;
+    usuarioRepresentadoId?: string;
     requestId: string;
     clienteId?: string;
   }): Promise<FiscalXmlImportResult> {
@@ -201,6 +204,7 @@ export class ImportacaoXmlFiscalService {
       resultados.push(
         await this.processFile(file, {
           actorUserId: input.actorUserId,
+          usuarioRepresentadoId: input.usuarioRepresentadoId,
           requestId: input.requestId,
           fixedTarget,
         }),
@@ -283,80 +287,55 @@ export class ImportacaoXmlFiscalService {
       ),
     );
 
-    let preservadosSefaz = 0;
-    const removidos = await this.database.db.transaction(
-      async (tx) => {
-        await this.closing.withEscopoLock(tx, escopoFechamento, async () => {
-          const [fechado] = await tx
-            .select({ obrigacao: fiscalFechamentos.obrigacao })
-            .from(fiscalFechamentos)
-            .where(
-              and(
-                eq(fiscalFechamentos.clienteId, cliente.id),
-                eq(fiscalFechamentos.competencia, range.competencia),
-                eq(fiscalFechamentos.estado, 'FECHADO'),
-                eq(fiscalFechamentos.corrente, true),
-              ),
-            )
-            .limit(1);
-          if (fechado) {
-            throw new ConflictException(
-              `A competência ${input.competencia} possui fechamento fiscal (${fechado.obrigacao}) já fechado. Reabra o fechamento antes de excluir a movimentação.`,
-            );
+    const { removidos, preservadosSefaz, porTipo } =
+      await this.database.db.transaction(
+        async (tx) => {
+          await this.closing.exigirCompetenciaAbertaParaExclusao(
+            tx,
+            escopoFechamento,
+            'a movimentação',
+          );
+          const deleted = await tx
+            .delete(documentosFiscais)
+            .where(and(doMes, eq(documentosFiscais.nsu, 0)))
+            .returning({
+              id: documentosFiscais.id,
+              xmlKey: documentosFiscais.xmlKey,
+              danfeKey: documentosFiscais.danfeKey,
+              tipoDocumento: documentosFiscais.tipoDocumento,
+            });
+          // Documentos da distribuição DF-e (nsu > 0) permanecem; informa a
+          // quantidade para o usuário entender por que ainda aparecem na lista.
+          const [preservados] = await tx
+            .select({ total: sql<number>`count(*)::int` })
+            .from(documentosFiscais)
+            .where(and(doMes, ne(documentosFiscais.nsu, 0)));
+          const porTipo: Record<string, number> = {};
+          for (const doc of deleted) {
+            porTipo[doc.tipoDocumento] = (porTipo[doc.tipoDocumento] ?? 0) + 1;
           }
-        });
-
-        const deleted = await tx
-          .delete(documentosFiscais)
-          .where(and(doMes, eq(documentosFiscais.nsu, 0)))
-          .returning({
-            id: documentosFiscais.id,
-            xmlKey: documentosFiscais.xmlKey,
-            danfeKey: documentosFiscais.danfeKey,
-            tipoDocumento: documentosFiscais.tipoDocumento,
-          });
-        // Documentos da distribuição DF-e (nsu > 0) permanecem; informa a
-        // quantidade para o usuário entender por que ainda aparecem na lista.
-        const [preservados] = await tx
-          .select({ total: sql<number>`count(*)::int` })
-          .from(documentosFiscais)
-          .where(and(doMes, ne(documentosFiscais.nsu, 0)));
-        preservadosSefaz = Number(preservados?.total ?? 0);
-        return deleted;
-      },
-      { isolationLevel: 'repeatable read' },
-    );
-
-    const porTipo: Record<string, number> = {};
-    for (const doc of removidos) {
-      porTipo[doc.tipoDocumento] = (porTipo[doc.tipoDocumento] ?? 0) + 1;
-    }
-
-    if (removidos.length > 0) {
-      await this.database.db
-        .insert(eventosAuditoria)
-        .values({
-          atorUserId: input.actorUserId,
-          acao: 'MOVIMENTACAO_FISCAL_MES_EXCLUIDA',
-          entidadeTipo: 'CLIENTE',
-          entidadeId: cliente.id,
-          dados: {
-            competencia: input.competencia,
-            totalDocumentos: removidos.length,
+          if (deleted.length > 0) {
+            await tx.insert(eventosAuditoria).values({
+              atorUserId: input.actorUserId,
+              acao: 'MOVIMENTACAO_FISCAL_MES_EXCLUIDA',
+              entidadeTipo: 'CLIENTE',
+              entidadeId: cliente.id,
+              dados: {
+                competencia: input.competencia,
+                totalDocumentos: deleted.length,
+                porTipo,
+                requestId: input.requestId,
+              },
+            });
+          }
+          return {
+            removidos: deleted,
+            preservadosSefaz: Number(preservados?.total ?? 0),
             porTipo,
-            requestId: input.requestId,
-          },
-        })
-        .catch((error: unknown) => {
-          this.logger.error('fiscal_month_delete_audit_failed', error, {
-            requestId: input.requestId,
-            userId: input.actorUserId,
-            entityType: 'CLIENTE',
-            entityId: cliente.id,
-            operation: 'excluir_movimentacao_mes',
-          });
-        });
-    }
+          };
+        },
+        { isolationLevel: 'repeatable read' },
+      );
 
     // Limpeza do storage após o commit: falha aqui não desfaz a exclusão
     // (objeto órfão é preferível a registro sem XML) e fica registrada em log.
@@ -397,6 +376,7 @@ export class ImportacaoXmlFiscalService {
     file: Express.Multer.File,
     context: {
       actorUserId: string;
+      usuarioRepresentadoId?: string;
       requestId: string;
       fixedTarget: ImportTarget | null;
     },
@@ -476,6 +456,7 @@ export class ImportacaoXmlFiscalService {
           target,
           documento,
           actorUserId: context.actorUserId,
+          usuarioRepresentadoId: context.usuarioRepresentadoId,
           requestId: context.requestId,
         });
         revisoes.push(...result.revisoes);
@@ -540,6 +521,7 @@ export class ImportacaoXmlFiscalService {
     evento: ParsedEventoCancelamento,
     context: {
       actorUserId: string;
+      usuarioRepresentadoId?: string;
       requestId: string;
       fixedTarget: ImportTarget | null;
     },
@@ -644,7 +626,11 @@ export class ImportacaoXmlFiscalService {
   private async aplicarCancelamento(
     target: ImportTarget,
     evento: ParsedEventoCancelamento,
-    context: { actorUserId: string; requestId: string },
+    context: {
+      actorUserId: string;
+      usuarioRepresentadoId?: string;
+      requestId: string;
+    },
   ): Promise<TargetStatus> {
     const inserted =
       (await this.registrarCancelamentoPendente(target, evento, context)) ===
@@ -678,6 +664,7 @@ export class ImportacaoXmlFiscalService {
         target,
         documento: { ...parsed.documento, situacao: 'CANCELADA' },
         actorUserId: context.actorUserId,
+        usuarioRepresentadoId: context.usuarioRepresentadoId,
         requestId: context.requestId,
       });
       return result.status;
@@ -689,7 +676,11 @@ export class ImportacaoXmlFiscalService {
   private async registrarCancelamentoPendente(
     target: ImportTarget | null,
     evento: ParsedEventoCancelamento,
-    context: { actorUserId: string; requestId: string },
+    context: {
+      actorUserId: string;
+      usuarioRepresentadoId?: string;
+      requestId: string;
+    },
   ): Promise<TargetStatus> {
     const inserted = await this.database.db
       .insert(cancelamentosFiscaisPendentes)
@@ -724,6 +715,7 @@ export class ImportacaoXmlFiscalService {
         entidadeId: target?.id ?? evento.chaveAcesso,
         dados: {
           origem: 'UPLOAD_MANUAL',
+          usuarioRepresentadoId: context.usuarioRepresentadoId,
           tipoDocumento: evento.tipoDocumento,
           chaveAcesso: evento.chaveAcesso,
           protocolo: evento.protocolo,
@@ -847,6 +839,7 @@ export class ImportacaoXmlFiscalService {
     target: ImportTarget;
     documento: ParsedDocumentoFiscal;
     actorUserId: string;
+    usuarioRepresentadoId?: string;
     requestId: string;
   }): Promise<PersistDocumentResult> {
     const { target } = input;
@@ -906,8 +899,8 @@ export class ImportacaoXmlFiscalService {
               itens: documento.itens,
             });
     const spedMetadata = buildDocumentoFiscalSpedMetadata(documento);
-    const nfePendenteRevisao =
-      documento.tipoDocumento !== 'CTE' &&
+    const nfsePendenteRevisao =
+      documento.tipoDocumento === 'NFSE' &&
       documentoNfePrecisaRevisao(documento, escrituracao.itens);
     const revisoes = this.buildReviewIssues({
       target,
@@ -999,17 +992,21 @@ export class ImportacaoXmlFiscalService {
       situacao: documento.situacao,
       tipoOperacaoEscriturada: escrituracao.tipoOperacaoEscriturada,
       tpNfXml: documento.tpNfXml,
-      escriturado:
-        documento.tipoDocumento !== 'CTE' &&
-        documento.situacao === 'AUTORIZADA',
-      escrituracaoStatus:
-        documento.tipoDocumento === 'CTE'
-          ? ('NAO_ESCRITURAVEL' as const)
-          : documento.situacao !== 'AUTORIZADA'
-            ? ('NAO_ESCRITURAVEL' as const)
-            : nfePendenteRevisao
-              ? ('PENDENTE_REVISAO' as const)
-              : ('ESCRITURADO' as const),
+      // NF-e/NFC-e: valor provisório, recalculado por
+      // `reavaliarDocumentoPosReconciliacao` na mesma transação, depois de
+      // gravar os itens. CT-e não é escriturável neste fluxo; NFS-e não tem
+      // itens de mercadoria nem manifestação.
+      ...(documento.tipoDocumento === 'NFSE'
+        ? aptidaoParaUpdate(
+            decidirAptidaoDocumento({
+              situacao: documento.situacao,
+              itensPendentes: nfsePendenteRevisao ? 1 : 0,
+            }),
+          )
+        : {
+            escriturado: false,
+            escrituracaoStatus: 'NAO_ESCRITURAVEL' as const,
+          }),
       xmlKey,
       danfeKey: null,
       atualizadoEm: new Date(),
@@ -1028,7 +1025,6 @@ export class ImportacaoXmlFiscalService {
 
     try {
       let persisted: Array<{ id: string }> = [];
-      let ctePersistedStatus: CteEscrituracaoPreparadaStatus | undefined;
       await this.database.db.transaction(
         async (tx) => {
           // F01/R1.6/R1.7: serializa reimportações concorrentes do mesmo
@@ -1134,17 +1130,34 @@ export class ImportacaoXmlFiscalService {
             });
             // A aptidão calculada antes da reconciliação vem dos itens recém
             // resolvidos; a final depende dos itens que de fato permaneceram.
-            if (documento.tipoDocumento === 'NFE')
+            if (
+              documento.tipoDocumento === 'NFE' ||
+              documento.tipoDocumento === 'NFCE'
+            )
               await reavaliarDocumentoPosReconciliacao(tx, documentoFiscalId);
             if (ctePreparada) {
-              const ctePersistida =
-                await this.fiscalCteService.persistirEscrituracao(tx, {
-                  documentoFiscalId,
-                  clienteId: target.id,
+              await this.fiscalCteService.persistirEscrituracao(tx, {
+                documentoFiscalId,
+                clienteId: target.id,
+                chaveAcesso: documento.chaveAcesso,
+                preparada: ctePreparada,
+              });
+            }
+            if (values.situacao === 'CANCELADA') {
+              await tx.insert(eventosAuditoria).values({
+                atorUserId: input.actorUserId,
+                acao: 'DOCUMENTO_FISCAL_CANCELADO',
+                entidadeTipo: 'DOCUMENTO_FISCAL',
+                entidadeId: documentoFiscalId,
+                dados: {
+                  origem: 'UPLOAD_MANUAL',
+                  usuarioRepresentadoId: input.usuarioRepresentadoId,
+                  tipoDocumento: documento.tipoDocumento,
                   chaveAcesso: documento.chaveAcesso,
-                  preparada: ctePreparada,
-                });
-              ctePersistedStatus = ctePersistida.status;
+                  clienteId: target.id,
+                  requestId: input.requestId,
+                },
+              });
             }
           }
         },
@@ -1161,18 +1174,6 @@ export class ImportacaoXmlFiscalService {
         return { status: 'DUPLICADO', revisoes };
       }
 
-      await this.registrarAuditoria({
-        documentoId: persisted[0].id,
-        actorUserId: input.actorUserId,
-        requestId: input.requestId,
-        chaveAcesso: documento.chaveAcesso,
-        tipoDocumento: documento.tipoDocumento,
-        clienteId: target.id,
-        situacao: documento.situacao,
-        cteEscrituracaoStatus:
-          ctePersistedStatus ?? ctePreparada?.escrituracaoStatus,
-      });
-
       if (existing) {
         await this.deletePreviousObjects(
           [existing.xmlKey, existing.danfeKey].filter(
@@ -1187,76 +1188,6 @@ export class ImportacaoXmlFiscalService {
         await this.storage.upload(xmlKey, previousXml, 'application/xml');
       }
       throw error;
-    }
-  }
-
-  private async registrarAuditoria(input: {
-    documentoId: string;
-    actorUserId: string;
-    requestId: string;
-    chaveAcesso: string;
-    tipoDocumento: string;
-    clienteId: string;
-    situacao: ParsedDocumentoFiscal['situacao'];
-    cteEscrituracaoStatus?: CteEscrituracaoPreparadaStatus;
-  }) {
-    try {
-      await this.database.db.insert(eventosAuditoria).values([
-        {
-          atorUserId: input.actorUserId,
-          acao: 'DOCUMENTO_FISCAL_XML_IMPORTADO',
-          entidadeTipo: 'DOCUMENTO_FISCAL',
-          entidadeId: input.documentoId,
-          dados: {
-            origem: 'UPLOAD_MANUAL',
-            tipoDocumento: input.tipoDocumento,
-            chaveAcesso: input.chaveAcesso,
-            clienteId: input.clienteId,
-          },
-        },
-        ...(input.situacao === 'CANCELADA'
-          ? [
-              {
-                atorUserId: input.actorUserId,
-                acao: 'DOCUMENTO_FISCAL_CANCELADO',
-                entidadeTipo: 'DOCUMENTO_FISCAL',
-                entidadeId: input.documentoId,
-                dados: {
-                  origem: 'UPLOAD_MANUAL',
-                  tipoDocumento: input.tipoDocumento,
-                  chaveAcesso: input.chaveAcesso,
-                  clienteId: input.clienteId,
-                },
-              },
-            ]
-          : []),
-        ...(input.cteEscrituracaoStatus
-          ? [
-              {
-                atorUserId: input.actorUserId,
-                acao:
-                  input.cteEscrituracaoStatus === 'NAO_ESCRITURAVEL'
-                    ? 'CTE_NAO_ESCRITURAVEL'
-                    : 'CTE_ESCRITURADO',
-                entidadeTipo: 'DOCUMENTO_FISCAL',
-                entidadeId: input.documentoId,
-                dados: {
-                  origem: 'UPLOAD_MANUAL',
-                  clienteId: input.clienteId,
-                  escrituracaoStatus: input.cteEscrituracaoStatus,
-                },
-              },
-            ]
-          : []),
-      ]);
-    } catch (error: unknown) {
-      this.logger.error('fiscal_xml_import_audit_failed', error, {
-        requestId: input.requestId,
-        userId: input.actorUserId,
-        entityType: 'DOCUMENTO_FISCAL',
-        entityId: input.documentoId,
-        operation: 'registrar_auditoria_importacao_xml',
-      });
     }
   }
 
@@ -1323,13 +1254,17 @@ export class ImportacaoXmlFiscalService {
         mensagem:
           codigo === 'CFOP_SAIDA_PENDENTE'
             ? 'A nota corresponde a uma saída para a empresa. O CFOP de saída requer confirmação e foi aplicado um código genérico temporário.'
-            : codigo === 'CFOP_DESTINO_NAO_CADASTRADO'
-              ? `A conversão de CFOP (${mappings}) não encontrou um destino ativo no catálogo. Um CFOP genérico foi aplicado temporariamente.`
-              : `O CFOP ${missingCfops} não está ativo no catálogo da escrituração. Um CFOP genérico foi aplicado temporariamente.`,
+            : codigo === 'SENTIDO_INDETERMINADO'
+              ? 'Não foi possível concluir se a nota é entrada ou saída para a empresa. O CFOP aplicado é provisório.'
+              : codigo === 'CFOP_DESTINO_NAO_CADASTRADO'
+                ? `A conversão de CFOP (${mappings}) não encontrou um destino ativo no catálogo. Um CFOP genérico foi aplicado temporariamente.`
+                : `O CFOP ${missingCfops} não está ativo no catálogo da escrituração. Um CFOP genérico foi aplicado temporariamente.`,
         acao_recomendada:
           codigo === 'CFOP_SAIDA_PENDENTE'
             ? 'Confira a operação original e defina o CFOP de saída na revisão do item.'
-            : 'Cadastre ou ative o CFOP sugerido em Fiscal > Regras CFOP e reprocese o período antes de gerar o SPED.',
+            : codigo === 'SENTIDO_INDETERMINADO'
+              ? 'Confira a operação original e defina o CFOP na revisão do item.'
+              : 'Cadastre ou ative o CFOP sugerido em Fiscal > Regras CFOP e reprocese o período antes de gerar o SPED.',
         ...common,
         itens: revisoes.map((item) => ({
           numero_item: item.numeroItem,
@@ -1416,9 +1351,6 @@ export class ImportacaoXmlFiscalService {
     return parts.join(', ') || 'Nenhum registro processado.';
   }
 }
-
-type CteEscrituracaoPreparadaStatus =
-  'ESCRITURADO' | 'NAO_ESCRITURAVEL' | 'PENDENTE_REVISAO';
 
 function normalizeTaxId(value: string) {
   return value.replace(/[^0-9A-Za-z]/g, '').toUpperCase();

@@ -1,3 +1,4 @@
+import type { AutoriaOperacao } from '../../common/autoria';
 import {
   BadRequestException,
   Injectable,
@@ -101,6 +102,7 @@ export interface RegistrarEntregaInput {
   /** Key do comprovante/recibo do PVA no storage (nunca URL — SKILL). */
   reciboKey?: string;
   transmitidaEm?: Date;
+  autoria?: AutoriaOperacao;
 }
 
 export type StatusValidacaoEntrega =
@@ -151,6 +153,7 @@ export interface RetificarEntregaInput {
   /** Key do recibo/comprovante PRÓPRIO da retificadora (nunca URL — SKILL). */
   reciboKey?: string;
   transmitidaEm?: Date;
+  autoria?: AutoriaOperacao;
 }
 
 /**
@@ -269,6 +272,7 @@ export class FiscalEntregasService {
         assinaturaTitular: input.assinaturaTitular ?? null,
         assinaturaEm: input.assinaturaEm ?? null,
         protocoloNumero: input.protocoloNumero ?? null,
+        autoria: input.autoria,
         reciboKey: input.reciboKey ?? null,
         // Entrega ORIGINAL: nunca referencia outra entrega nem carrega diferença.
         entregaOriginalId: null,
@@ -366,6 +370,7 @@ export class FiscalEntregasService {
         assinaturaTitular: input.assinaturaTitular ?? null,
         assinaturaEm: input.assinaturaEm ?? null,
         protocoloNumero: input.protocoloNumero ?? null,
+        autoria: input.autoria,
         // Recibo PRÓPRIO da retificadora (R2.2): não reaproveita o da original.
         reciboKey: input.reciboKey ?? null,
         // Vínculo de retificação + diferença: o par original/retificação.
@@ -407,7 +412,14 @@ export class FiscalEntregasService {
 
     // 1) SNAPSHOT no banco (transação do próprio `registrarEntrega`). COMMITA
     //    antes do upload externo: o snapshot nunca depende do storage.
-    const entrega = await this.registrarEntrega(input);
+    const entrega = await this.registrarEntrega({
+      ...input,
+      autoria:
+        input.autoria ??
+        (input.actorUserId
+          ? { tipo: 'USUARIO', usuarioId: input.actorUserId }
+          : undefined),
+    });
 
     // 2) UPLOAD externo (R2), FORA da transação do snapshot.
     try {

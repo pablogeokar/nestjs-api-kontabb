@@ -40,8 +40,16 @@ describe('substituição de certificado A1', () => {
 
   it('remove todos os registros anteriores e agenda a exclusão dos respectivos arquivos', async () => {
     const certificadosAnteriores = [
-      { id: 'certificado-anterior-1', arquivoKey: 'certificados/anterior-1' },
-      { id: 'certificado-anterior-2', arquivoKey: 'certificados/anterior-2' },
+      {
+        id: 'certificado-anterior-1',
+        arquivoKey: 'certificados/anterior-1',
+        thumbprint: 'anterior-1',
+      },
+      {
+        id: 'certificado-anterior-2',
+        arquivoKey: 'certificados/anterior-2',
+        thumbprint: 'anterior-2',
+      },
     ];
     const initialQuery = {
       from: jest.fn().mockReturnValue({
@@ -66,6 +74,9 @@ describe('substituição de certificado A1', () => {
     };
     const deleteWhere = jest.fn().mockResolvedValue(undefined);
     const insertCertificateValues = jest.fn().mockResolvedValue(undefined);
+    const insertAuditValues = jest
+      .fn<Promise<void>, [unknown]>()
+      .mockResolvedValue(undefined);
     const cleanupReturning = jest
       .fn()
       .mockResolvedValue([{ id: 'cleanup-1' }, { id: 'cleanup-2' }]);
@@ -84,6 +95,7 @@ describe('substituição de certificado A1', () => {
       insert: jest
         .fn()
         .mockReturnValueOnce({ values: insertCertificateValues })
+        .mockReturnValueOnce({ values: insertAuditValues })
         .mockReturnValueOnce({ values: insertCleanupValues }),
     };
     const database = {
@@ -133,12 +145,28 @@ describe('substituição de certificado A1', () => {
       pfxBuffer: Buffer.from('certificado'),
       senha: 'senha-segura',
       uploadadoPor: 'usuario-1',
+      usuarioRepresentadoId: 'usuario-cliente',
     });
 
     expect(deleteWhere).toHaveBeenCalledTimes(1);
     expect(insertCertificateValues).toHaveBeenCalledWith(
       expect.objectContaining({ clienteId, cnpj: metadata.cnpj }),
     );
+    const auditoria = insertAuditValues.mock.calls[0]?.[0];
+    expect(auditoria).toMatchObject({
+      atorUserId: 'usuario-1',
+      acao: 'CERTIFICADO_CLIENTE_SUBSTITUIDO',
+      entidadeId: clienteId,
+      dados: {
+        thumbprint: metadata.thumbprint,
+        usuarioRepresentadoId: 'usuario-cliente',
+        certificadosAnteriores: [
+          { id: 'certificado-anterior-1', thumbprint: 'anterior-1' },
+          { id: 'certificado-anterior-2', thumbprint: 'anterior-2' },
+        ],
+      },
+    });
+    expect(JSON.stringify(auditoria)).not.toContain('senha-segura');
     expect(insertCleanupValues).toHaveBeenCalledWith([
       {
         objectKey: 'certificados/anterior-1',

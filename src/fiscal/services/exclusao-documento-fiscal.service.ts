@@ -4,9 +4,10 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { eq, inArray, or, sql } from 'drizzle-orm';
 import { AppLogger } from '../../common/logger.service';
 import { DatabaseService } from '../../database/database.service';
+import { colunaQualificada } from '../../database/coluna-qualificada';
 import {
   ciapAtivoPermanente,
   ciapMovimentos,
@@ -14,7 +15,6 @@ import {
   documentosFiscaisCteEscrituracao,
   documentosFiscaisItens,
   eventosAuditoria,
-  fiscalFechamentos,
 } from '../../database/schema';
 import { StorageService } from '../../storage/storage.service';
 import { FiscalClosingService } from './fiscal-closing.service';
@@ -50,14 +50,14 @@ export function documentoPodeSerExcluido(documento: {
  * informar à tela onde mostrar o botão. O backend revalida na exclusão.
  */
 export function documentoPodeSerExcluidoSql() {
-  // Colunas qualificadas à mão: numa consulta de tabela única o Drizzle omite
-  // o nome da tabela, e `"id"` dentro da subconsulta passaria a apontar para a
+  // Colunas qualificadas: numa consulta de tabela única o Drizzle omite o nome
+  // da tabela, e `"id"` dentro da subconsulta passaria a apontar para a
   // própria escrituração do CT-e (o EXISTS daria sempre falso).
-  return sql<boolean>`(${sql.raw('"documentos_fiscais"."tipo_documento"')} = 'CTE'
-    AND ${sql.raw('"documentos_fiscais"."escrituracao_status"')} = 'NAO_ESCRITURAVEL'
+  return sql<boolean>`(${colunaQualificada(documentosFiscais.tipoDocumento)} = 'CTE'
+    AND ${colunaQualificada(documentosFiscais.escrituracaoStatus)} = 'NAO_ESCRITURAVEL'
     AND EXISTS (
       SELECT 1 FROM documentos_fiscais_cte_escrituracao cte_exclusao
-      WHERE cte_exclusao.documento_fiscal_id = ${sql.raw('"documentos_fiscais"."id"')}
+      WHERE cte_exclusao.documento_fiscal_id = ${colunaQualificada(documentosFiscais.id)}
         AND cte_exclusao.escrituravel = false
         AND cte_exclusao.motivo_nao_escrituravel = ${MOTIVO_CTE_EXCLUIVEL}
     ))`;
@@ -109,6 +109,7 @@ export class ExclusaoDocumentoFiscalService {
           clienteId: documentosFiscais.clienteId,
           tipoDocumento: documentosFiscais.tipoDocumento,
           modelo: documentosFiscais.modelo,
+          numeroDocumento: documentosFiscais.numeroDocumento,
           nsu: documentosFiscais.nsu,
           escrituracaoStatus: documentosFiscais.escrituracaoStatus,
           dataEmissaoFiscal: documentosFiscais.dataEmissaoFiscal,
@@ -137,27 +138,12 @@ export class ExclusaoDocumentoFiscalService {
         );
 
       const escopo = resolverEscopoFechamentoDocumento(documento);
-      if (escopo) {
-        await this.closing.withEscopoLock(tx, escopo, async () => {
-          const [fechado] = await tx
-            .select({ obrigacao: fiscalFechamentos.obrigacao })
-            .from(fiscalFechamentos)
-            .where(
-              and(
-                eq(fiscalFechamentos.clienteId, documento.clienteId),
-                eq(fiscalFechamentos.competencia, `${escopo.competencia}-01`),
-                eq(fiscalFechamentos.estado, 'FECHADO'),
-                eq(fiscalFechamentos.corrente, true),
-              ),
-            )
-            .limit(1);
-          if (fechado)
-            throw new ConflictException(
-              `A competência ${escopo.competencia} possui fechamento fiscal (${fechado.obrigacao}) já fechado. Reabra o fechamento antes de excluir o documento.`,
-            );
-        });
-      }
-
+      if (escopo)
+        await this.closing.exigirCompetenciaAbertaParaExclusao(
+          tx,
+          escopo,
+          'o documento',
+        );
       // Vínculo com o CIAP (pelo documento ou por item) impede a exclusão: a
       // FK anularia o vínculo em silêncio.
       const itens = await tx
@@ -190,37 +176,24 @@ export class ExclusaoDocumentoFiscalService {
       await tx
         .delete(documentosFiscais)
         .where(eq(documentosFiscais.id, documento.id));
-      return documento;
-    });
-
-    await this.database.db
-      .insert(eventosAuditoria)
-      .values({
+      await tx.insert(eventosAuditoria).values({
         atorUserId: input.actorUserId,
         acao: 'DOCUMENTO_FISCAL_EXCLUIDO',
         entidadeTipo: 'CLIENTE',
-        entidadeId: removido.clienteId,
+        entidadeId: documento.clienteId,
         dados: {
-          documentoId: removido.id,
-          tipoDocumento: removido.tipoDocumento,
-          modelo: removido.modelo,
-          origem: removido.nsu > 0 ? 'DISTRIBUICAO_SEFAZ' : 'IMPORTACAO',
+          documentoId: documento.id,
+          documentoNumero: documento.numeroDocumento,
+          tipoDocumento: documento.tipoDocumento,
+          modelo: documento.modelo,
+          origem: documento.nsu > 0 ? 'DISTRIBUICAO_SEFAZ' : 'IMPORTACAO',
           motivo: MOTIVO_CTE_EXCLUIVEL,
           requestId: input.requestId,
         },
-      })
-      .catch((error: unknown) => {
-        this.logger.error('fiscal_document_delete_audit_failed', error, {
-          requestId: input.requestId,
-          userId: input.actorUserId,
-          entityType: 'CLIENTE',
-          entityId: removido.clienteId,
-          operation: 'excluir_documento_fiscal',
-        });
       });
+      return documento;
+    });
 
-    // Storage depois do commit: falha aqui não desfaz a exclusão (objeto
-    // órfão é preferível a registro sem XML) e fica registrada em log.
     const chaves = [removido.xmlKey, removido.danfeKey].filter(
       (chave): chave is string => Boolean(chave),
     );
