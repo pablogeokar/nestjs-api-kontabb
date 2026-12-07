@@ -7,6 +7,8 @@ import { NfseAcessoService } from './nfse-acesso.service';
 import { NfseConfigService } from './nfse-config.service';
 import { NfseContextoService } from './nfse-contexto.service';
 import { NfseProntidaoService } from './nfse-prontidao.service';
+import { NfseRascunhoService } from './nfse-rascunho.service';
+import { NfseEmissaoService } from './nfse-emissao.service';
 
 @Module({
   imports: [AuthModule, ClientesModule],
@@ -16,6 +18,8 @@ import { NfseProntidaoService } from './nfse-prontidao.service';
     NfseConfigService,
     NfseContextoService,
     NfseProntidaoService,
+    NfseRascunhoService,
+    NfseEmissaoService,
   ],
 })
 export class NfseModule {}

@@ -162,6 +162,13 @@
       "when": 1796682243859,
       "tag": "0022_nfse_emissor_configuracao",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796682939169,
+      "tag": "0023_nfse_emissoes",
+      "breakpoints": true
     }
   ]
 }
