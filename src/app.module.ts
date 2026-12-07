@@ -14,6 +14,7 @@ import { UploadModule } from './upload/upload.module';
 import { UsuariosModule } from './usuarios/usuarios.module';
 import { AuditoriaModule } from './auditoria/auditoria.module';
 import { ClienteModule } from './cliente/cliente.module';
+import { NfseModule } from './nfse/nfse.module';
 import { RhModule } from './rh/rh.module';
 import { FiscalModule } from './fiscal/fiscal.module';
 import { ColaboradorModule } from './colaborador/colaborador.module';
@@ -48,6 +49,7 @@ import { FaturamentoModule } from './fiscal/faturamento.module';
     UsuariosModule,
     AuditoriaModule,
     ClienteModule,
+    NfseModule,
     RhModule,
     FiscalModule,
     ColaboradorModule,

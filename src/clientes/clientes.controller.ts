@@ -290,6 +290,7 @@ export class ClientesController {
       nire: dto.nire,
       contadorId: dto.contador_id,
       modulosHabilitados: dto.modulos_habilitados,
+      actorRole: currentUser.role,
     });
 
     if (!result.ok) {
@@ -421,6 +422,7 @@ export class ClientesController {
       nire: dto.nire,
       contadorId: dto.contador_id,
       modulosHabilitados: dto.modulos_habilitados,
+      actorRole: currentUser.role,
     });
     if (!updated) throw new NotFoundException('Cliente não encontrado.');
     return { success: true };

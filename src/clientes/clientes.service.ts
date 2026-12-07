@@ -1,9 +1,15 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { normalizarModulos, type ClienteModulo } from './clientes.modulos';
+import {
+  normalizarModulos,
+  temEmissaoNfse,
+  MODULO_EMISSAO_NFSE,
+  type ClienteModulo,
+} from './clientes.modulos';
 import { asc, eq, ilike, inArray, like, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { clientes, contadores, user } from '../database/schema';
@@ -11,7 +17,7 @@ import { resultRows } from '../common/db-result';
 import { AppLogger } from '../common/logger.service';
 import { StorageService } from '../storage/storage.service';
 import { StorageCleanupService } from '../storage/storage-cleanup.service';
-import type { PaginationParams } from '../common/types';
+import type { PaginationParams, UserRole } from '../common/types';
 import { AuthService } from '../auth/auth.service';
 import { CLIENT_PROVISIONAL_PASSWORD, CrmService } from '../crm/crm.service';
 import type {
@@ -262,8 +268,20 @@ export class ClientesService {
       simplesNacionalFonte?: FonteConsultaCnpj | null;
       contadorId?: string | null;
       modulosHabilitados?: ClienteModulo[];
+      /** Papel do ator; somente ADMIN pode habilitar NFS-e no cadastro. */
+      actorRole?: UserRole;
     } & ClientDeclarationData,
   ) {
+    if (
+      temEmissaoNfse(input.modulosHabilitados) &&
+      input.actorRole !== 'ADMIN'
+    ) {
+      throw new ForbiddenException({
+        code: 'NFSE_MODULE_ADMIN_ONLY',
+        message:
+          'Somente administradores podem habilitar ou desabilitar a emissão de NFS-e.',
+      });
+    }
     const simplesNacional = this.normalizeSimplesNacionalRegistration(
       input.tipoPessoa,
       input,
@@ -353,7 +371,8 @@ export class ClientesService {
               'tipoPessoa', ${input.tipoPessoa}::text,
               'regimeCompetencia', ${input.regimeCompetencia ?? true}::boolean,
               'optanteSimplesNacional', ${simplesNacional.optanteSimplesNacional}::boolean,
-              'simplesNacionalFonte', ${simplesNacional.simplesNacionalFonte}::text
+              'simplesNacionalFonte', ${simplesNacional.simplesNacionalFonte}::text,
+              'emissaoNfse', ${temEmissaoNfse(input.modulosHabilitados)}::boolean
             )
           FROM inserted_client
           RETURNING id
@@ -409,6 +428,8 @@ export class ClientesService {
       simplesNacionalFonte?: FonteConsultaCnpj | null;
       contadorId?: string | null;
       modulosHabilitados?: ClienteModulo[];
+      /** Papel do ator; somente ADMIN altera o opt-in de NFS-e. */
+      actorRole?: UserRole;
     } & ClientDeclarationData,
   ) {
     if (input.contadorId) await this.assertContador(input.contadorId);
@@ -418,12 +439,26 @@ export class ClientesService {
         regimeTributario: clientes.regimeTributario,
         tipoContribuinteIcms: clientes.tipoContribuinteIcms,
         optanteSimplesNacional: clientes.optanteSimplesNacional,
+        modulosHabilitados: clientes.modulosHabilitados,
       })
       .from(clientes)
       .where(eq(clientes.id, input.clientId))
       .limit(1);
     const existing = existingRows[0];
     if (!existing) return false;
+    const nfseAnterior = temEmissaoNfse(existing.modulosHabilitados);
+    const nfseNova =
+      input.modulosHabilitados !== undefined
+        ? temEmissaoNfse(input.modulosHabilitados)
+        : nfseAnterior;
+    const nfseAlterada = nfseAnterior !== nfseNova;
+    if (nfseAlterada && input.actorRole !== 'ADMIN') {
+      throw new ForbiddenException({
+        code: 'NFSE_MODULE_ADMIN_ONLY',
+        message:
+          'Somente administradores podem habilitar ou desabilitar a emissão de NFS-e.',
+      });
+    }
 
     const simplesNacionalUpdate = this.normalizeSimplesNacionalUpdate(
       existing,
@@ -444,6 +479,9 @@ export class ClientesService {
     const modulosHabilitados = JSON.stringify(
       normalizarModulos(input.modulosHabilitados),
     );
+    // Garantia atômica: quem não é ADMIN preserva o opt-in de NFS-e que está
+    // no banco no momento da gravação, mesmo sob edição concorrente.
+    const preservarNfseDoBanco = input.actorRole !== 'ADMIN';
     const hasDataAbertura = input.dataAberturaCnpj !== undefined;
     const hasInscricaoMunicipal = input.inscricaoMunicipal !== undefined;
     const inscricaoMunicipal =
@@ -494,7 +532,16 @@ export class ClientesService {
             ELSE simples_nacional_consultado_em
           END,
           contador_id = CASE WHEN ${hasContadorId} THEN ${input.contadorId ?? null}::uuid ELSE contador_id END,
-          modulos_habilitados = CASE WHEN ${hasModulos} THEN ${modulosHabilitados}::jsonb ELSE modulos_habilitados END
+          modulos_habilitados = CASE WHEN ${hasModulos} THEN (
+            SELECT COALESCE(jsonb_agg(m ORDER BY ord), '[]'::jsonb)
+            FROM (
+              SELECT m, ord FROM jsonb_array_elements_text(${modulosHabilitados}::jsonb) WITH ORDINALITY AS t(m, ord)
+              WHERE m <> ${MODULO_EMISSAO_NFSE} OR NOT ${preservarNfseDoBanco}
+              UNION ALL
+              SELECT ${MODULO_EMISSAO_NFSE}, 99
+              WHERE ${preservarNfseDoBanco} AND modulos_habilitados ? ${MODULO_EMISSAO_NFSE}
+            ) x
+          ) ELSE modulos_habilitados END
         WHERE id = ${input.clientId}::uuid
         RETURNING id
       ),
@@ -525,6 +572,13 @@ export class ClientesService {
           || (
             CASE WHEN ${hasDataAbertura} THEN jsonb_build_object(
               'dataAberturaCnpj', ${input.dataAberturaCnpj ?? null}::text
+            ) ELSE '{}'::jsonb END
+          )
+          || (
+            CASE WHEN ${nfseAlterada} THEN jsonb_build_object(
+              'modulo', ${MODULO_EMISSAO_NFSE}::text,
+              'emissaoNfseAnterior', ${nfseAnterior}::boolean,
+              'emissaoNfseNova', ${nfseNova}::boolean
             ) ELSE '{}'::jsonb END
           )
         FROM updated_client
