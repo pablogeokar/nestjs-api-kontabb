@@ -51,8 +51,8 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
       INSERT INTO "user" (id, name, email) VALUES (${ator}, 'T', 't@t.com')`);
     const inserir = async (cnpj: string) => {
       const rows = await database.db.execute(sql`
-        INSERT INTO clientes (cnpj, razao_social, codigo_municipio_ibge, inscricao_municipal)
-        VALUES (${cnpj}, 'Empresa Teste', '2927408', '12345') RETURNING id`);
+        INSERT INTO clientes (cnpj, razao_social, codigo_municipio_ibge, inscricao_municipal, regime_tributario)
+        VALUES (${cnpj}, 'Empresa Teste', '2927408', '12345', 'SIMPLES_NACIONAL') RETURNING id`);
       return (rows as unknown as { id: string }[])[0].id;
     };
     clienteId = await inserir(CNPJ);
@@ -62,9 +62,7 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
       {
         ambiente: 'SIMULACAO',
         versao_leiaute: '1.02',
-        perfil_fiscal: 'SIMPLES_ME_EPP',
         regime_apuracao_sn: 1,
-        municipio_emissao_ibge: '2927408',
         serie: '1',
         numero_inicial: 10,
         vigencia_inicio: '2020-01-01',
@@ -232,4 +230,42 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
     const preparado = await prepararDps(dados, credencialSimulacao(CNPJ));
     expect(preparado).toMatchObject({ ok: true, versaoLeiaute: '1.02' });
   }, 60_000);
+
+  it('prestador vem do cadastro: município, IM e regime com proveniência', async () => {
+    const r = await rascunhoCompleto();
+    await emissao.confirmar(clienteId, r.id, r.revisao, 'cadastro', ator);
+    const rows = await database.db.execute(
+      sql`SELECT snapshot->'prestador' AS p FROM nfse_emissoes WHERE id = ${r.id}`,
+    );
+    const p = (rows as unknown as { p: Record<string, unknown> }[])[0].p;
+    expect(p).toMatchObject({
+      municipioEmissaoIbge: '2927408',
+      inscricaoMunicipal: '12345',
+      perfilFiscal: 'SIMPLES_ME_EPP',
+      perfilOrigem: { regimeCadastro: 'SIMPLES_NACIONAL', optanteMei: false },
+    });
+  });
+
+  it('bloqueia confirmação quando o cadastro não tem município', async () => {
+    await database.db.execute(
+      sql`UPDATE clientes SET codigo_municipio_ibge = NULL WHERE id = ${clienteId}`,
+    );
+    try {
+      const r = await rascunhoCompleto();
+      await expect(
+        emissao.confirmar(clienteId, r.id, r.revisao, 'sem-mun', ator),
+      ).rejects.toMatchObject({
+        response: {
+          code: 'NFSE_VALIDACAO',
+          errors: expect.arrayContaining([
+            expect.objectContaining({ campo: 'prestador.municipio' }),
+          ]) as unknown,
+        },
+      });
+    } finally {
+      await database.db.execute(
+        sql`UPDATE clientes SET codigo_municipio_ibge = '2927408' WHERE id = ${clienteId}`,
+      );
+    }
+  });
 });

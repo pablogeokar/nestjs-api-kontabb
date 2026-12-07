@@ -34,8 +34,6 @@ describe('DTOs de NFS-e', () => {
   const config = {
     ambiente: 'SIMULACAO',
     versao_leiaute: '1.02',
-    perfil_fiscal: 'SIMPLES_ME_EPP',
-    municipio_emissao_ibge: '2927408',
     serie: '1',
     vigencia_inicio: '2026-12-07',
     fonte: 'Contabilidade',
@@ -47,8 +45,7 @@ describe('DTOs de NFS-e', () => {
     for (const ruim of [
       { ambiente: 'TESTE' },
       { serie: '123456' },
-      { municipio_emissao_ibge: '123' },
-      { perfil_fiscal: 'X' },
+      { optante_mei: 'sim' },
     ]) {
       const erros = await validate(
         plainToInstance(UpsertNfseConfiguracaoDto, { ...config, ...ruim }),

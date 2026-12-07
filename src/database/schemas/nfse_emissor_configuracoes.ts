@@ -32,15 +32,13 @@ export const nfseEmissorConfiguracoes = pgTable(
       .notNull()
       .default('SEFIN_NACIONAL'),
     versaoLeiaute: varchar('versao_leiaute', { length: 10 }).notNull(),
-    perfilFiscal: varchar('perfil_fiscal', { length: 20 }).notNull(),
+    // O cadastro registra só SIMPLES_NACIONAL; MEI é distinguido aqui.
+    // Perfil, município emissor (codigo_municipio_ibge) e IM vêm de `clientes`
+    // e do histórico `clientes_perfis_fiscais`, nunca de cópias nesta tabela.
+    optanteMei: boolean('optante_mei').notNull().default(false),
     // regApTribSN da DPS (ME/EPP): 1 = SN; 2 = federais SN e ISSQN fora;
     // 3 = federais e ISSQN fora do SN. Obrigatório para SIMPLES_ME_EPP.
     regimeApuracaoSn: smallint('regime_apuracao_sn'),
-    // Município emissor (cLocEmi), IBGE de 7 dígitos.
-    municipioEmissaoIbge: varchar('municipio_emissao_ibge', {
-      length: 7,
-    }).notNull(),
-    inscricaoMunicipal: text('inscricao_municipal'),
     // Série aprovada (até 5 dígitos) e primeiro número a reservar.
     serie: varchar('serie', { length: 5 }).notNull(),
     numeroInicial: integer('numero_inicial').notNull().default(1),
@@ -71,14 +69,6 @@ export const nfseEmissorConfiguracoes = pgTable(
     check(
       'chk_nfse_emissor_cfg_ambiente',
       sql`${table.ambiente} IN ('SIMULACAO', 'HOMOLOGACAO', 'PRODUCAO')`,
-    ),
-    check(
-      'chk_nfse_emissor_cfg_perfil',
-      sql`${table.perfilFiscal} IN ('REGULAR', 'SIMPLES_ME_EPP', 'MEI')`,
-    ),
-    check(
-      'chk_nfse_emissor_cfg_municipio',
-      sql`${table.municipioEmissaoIbge} ~ '^[0-9]{7}$'`,
     ),
     check('chk_nfse_emissor_cfg_serie', sql`${table.serie} ~ '^[0-9]{1,5}$'`),
     check(

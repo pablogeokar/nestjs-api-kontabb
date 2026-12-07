@@ -13,10 +13,8 @@ import {
 } from 'class-validator';
 import {
   NFSE_AMBIENTES,
-  NFSE_PERFIS_FISCAIS,
   NFSE_RETENCOES_ISS,
   type NfseAmbiente,
-  type NfsePerfilFiscal,
   type NfseRetencaoIss,
 } from './nfse.constants';
 import { VERSOES_SERIALIZAVEIS } from './dps/nfse-artefatos';
@@ -32,9 +30,14 @@ export class UpsertNfseConfiguracaoDto {
   @IsIn(VERSOES_SERIALIZAVEIS)
   versao_leiaute!: string;
 
-  @ApiProperty({ enum: NFSE_PERFIS_FISCAIS })
-  @IsIn(NFSE_PERFIS_FISCAIS)
-  perfil_fiscal!: NfsePerfilFiscal;
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Empresa é MEI. O cadastro registra só SIMPLES_NACIONAL; o perfil fiscal é derivado do regime do cadastro.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  optante_mei?: boolean;
 
   @ApiPropertyOptional({
     nullable: true,
@@ -46,16 +49,6 @@ export class UpsertNfseConfiguracaoDto {
   @Min(1)
   @Max(3)
   regime_apuracao_sn?: number | null;
-
-  @ApiProperty({ description: 'Município emissor (IBGE, 7 dígitos)' })
-  @Matches(/^\d{7}$/)
-  municipio_emissao_ibge!: string;
-
-  @ApiPropertyOptional({ nullable: true })
-  @IsOptional()
-  @IsString()
-  @Matches(/^[0-9A-Za-z./-]{2,20}$/)
-  inscricao_municipal?: string | null;
 
   @ApiProperty({ description: 'Série aprovada (1 a 5 dígitos)' })
   @Matches(/^\d{1,5}$/)

@@ -8,7 +8,6 @@ import {
 import { and, desc, eq, gte, isNull, lte, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import {
-  clientes,
   nfseComandos,
   nfseDpsContadores,
   nfseEmissaoHistorico,
@@ -17,6 +16,8 @@ import {
   nfseServicos,
 } from '../database/schema';
 import { montarDpsId, valorParaCentavos } from './nfse-documentos';
+import { lerCadastroPrestador } from './nfse-cadastro';
+import { perfilNfseNaCompetencia } from './nfse-perfil';
 import { ambienteDaImplantacao } from './nfse.constants';
 
 type Tx = Parameters<Parameters<DatabaseService['db']['transaction']>[0]>[0];
@@ -178,17 +179,14 @@ export class NfseEmissaoService {
           mensagem: 'Informe a discriminação do serviço.',
         });
 
-      const [cliente] = await tx
-        .select({
-          cnpj: clientes.cnpj,
-          razaoSocial: clientes.razaoSocial,
-          tipoPessoa: clientes.tipoPessoa,
-          municipio: clientes.codigoMunicipioIbge,
-          im: clientes.inscricaoMunicipal,
-        })
-        .from(clientes)
-        .where(eq(clientes.id, clienteId))
-        .limit(1);
+      const cliente = await lerCadastroPrestador(tx, clienteId);
+      if (!cliente?.municipioIbge) {
+        erros.push({
+          campo: 'prestador.municipio',
+          mensagem:
+            'Informe o código IBGE do município no cadastro da empresa.',
+        });
+      }
 
       const hoje = sql`current_date`;
       const [config] = await tx
@@ -242,22 +240,44 @@ export class NfseEmissaoService {
         });
       }
 
+      const perfil =
+        config && cliente && doc.competencia
+          ? perfilNfseNaCompetencia(
+              cliente.historico,
+              doc.competencia,
+              cliente.regimeTributario,
+              config.optanteMei,
+            )
+          : null;
+      if (config && cliente && doc.competencia && !perfil?.perfil) {
+        erros.push({
+          campo: 'prestador.regime',
+          mensagem:
+            'O regime tributário da empresa não está informado no cadastro.',
+        });
+      }
       const dpsPreview =
-        config && cliente
+        config && cliente?.municipioIbge
           ? montarDpsId({
-              municipioIbge: config.municipioEmissaoIbge,
+              municipioIbge: cliente.municipioIbge,
               cnpj: cliente.cnpj,
               serie: config.serie,
               numero: 1,
             })
           : null;
-      if (config && cliente && !dpsPreview) {
+      if (config && cliente?.municipioIbge && !dpsPreview) {
         erros.push({
           campo: 'prestador',
           mensagem: 'CNPJ do prestador sem suporte na versão do leiaute.',
         });
       }
-      if (erros.length || !config || !cliente || !servico) {
+      if (
+        erros.length ||
+        !config ||
+        !cliente?.municipioIbge ||
+        !servico ||
+        !perfil?.perfil
+      ) {
         throw new UnprocessableEntityException({
           code: 'NFSE_VALIDACAO',
           message: 'Há pendências antes de confirmar a emissão.',
@@ -271,8 +291,9 @@ export class NfseEmissaoService {
         serie: config.serie,
         numeroInicial: config.numeroInicial,
       });
+      const municipioIbge = cliente.municipioIbge;
       const dpsId = montarDpsId({
-        municipioIbge: config.municipioEmissaoIbge,
+        municipioIbge,
         cnpj: cliente.cnpj,
         serie: config.serie,
         numero,
@@ -282,9 +303,16 @@ export class NfseEmissaoService {
         prestador: {
           cnpj: cliente.cnpj,
           razaoSocial: cliente.razaoSocial,
-          inscricaoMunicipal: config.inscricaoMunicipal ?? cliente.im,
-          municipioEmissaoIbge: config.municipioEmissaoIbge,
-          perfilFiscal: config.perfilFiscal,
+          inscricaoMunicipal: cliente.inscricaoMunicipal,
+          municipioEmissaoIbge: municipioIbge,
+          perfilFiscal: perfil.perfil,
+          // Proveniência do perfil (regime do cadastro na competência).
+          perfilOrigem: {
+            regimeCadastro: perfil.regimeCadastro,
+            fonte: perfil.fonte,
+            confianca: perfil.confianca,
+            optanteMei: config.optanteMei,
+          },
           regimeApuracaoSn: config.regimeApuracaoSn,
         },
         tomador: dados.tomador,
@@ -307,7 +335,7 @@ export class NfseEmissaoService {
           autorizador: config.autorizador,
         },
         // Local da prestação no piloto: município emissor (prestação no Brasil).
-        localPrestacaoIbge: config.municipioEmissaoIbge,
+        localPrestacaoIbge: municipioIbge,
         serie: config.serie,
         numeroDps: numero,
       };

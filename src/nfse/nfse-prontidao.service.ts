@@ -3,7 +3,6 @@ import { and, desc, eq, gt, gte, isNull, lte, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import {
   certificadosDigitais,
-  clientes,
   nfseEmissorConfiguracoes,
   nfseServicos,
 } from '../database/schema';
@@ -13,6 +12,8 @@ import {
   type NfseAmbiente,
 } from './nfse.constants';
 import { DESTINOS_OFICIAIS } from './autorizador/nfse-destinos';
+import { lerCadastroPrestador } from './nfse-cadastro';
+import { perfilNfseNaCompetencia } from './nfse-perfil';
 import { pacoteParaVersao, VERSOES_SERIALIZAVEIS } from './dps/nfse-artefatos';
 
 export interface NfsePendencia {
@@ -25,6 +26,13 @@ export interface NfseProntidao {
   transmissao_ativa: boolean;
   pronto: boolean;
   pendencias: NfsePendencia[];
+  /** Dados do prestador lidos do cadastro da empresa (fonte única). */
+  cadastro: {
+    municipio_ibge: string | null;
+    inscricao_municipal: string | null;
+    regime_tributario: string | null;
+    perfil_nfse: string | null;
+  } | null;
   servicos: {
     id: string;
     codigo_tributacao_nacional: string;
@@ -44,15 +52,7 @@ export class NfseProntidaoService {
     const pend = (codigo: string, mensagem: string) =>
       pendencias.push({ codigo, mensagem });
 
-    const [cliente] = await this.database.db
-      .select({
-        tipoPessoa: clientes.tipoPessoa,
-        municipio: clientes.codigoMunicipioIbge,
-        im: clientes.inscricaoMunicipal,
-      })
-      .from(clientes)
-      .where(eq(clientes.id, clienteId))
-      .limit(1);
+    const cliente = await lerCadastroPrestador(this.database.db, clienteId);
 
     const [config] = await this.database.db
       .select()
@@ -99,31 +99,64 @@ export class NfseProntidaoService {
         'O piloto atende somente prestadores com CNPJ.',
       );
     }
-    if (!cliente?.municipio) {
-      pend('MUNICIPIO_AUSENTE', 'Informe o município da empresa no cadastro.');
+    if (!cliente?.municipioIbge) {
+      pend(
+        'MUNICIPIO_AUSENTE',
+        'Informe o código IBGE do município no cadastro da empresa.',
+      );
     }
+    const perfil = cliente
+      ? perfilNfseNaCompetencia(
+          cliente.historico,
+          new Date().toISOString().slice(0, 10),
+          cliente.regimeTributario,
+          config?.optanteMei ?? false,
+        )
+      : null;
     if (!config) {
       pend(
         'CONFIGURACAO_FISCAL_PENDENTE',
         'A contabilidade ainda precisa concluir a configuração fiscal do emissor.',
       );
     } else {
-      if (
-        !(config.inscricaoMunicipal || cliente?.im) &&
-        config.perfilFiscal !== 'MEI'
-      ) {
-        pend('INSCRICAO_MUNICIPAL_AUSENTE', 'Informe a inscrição municipal.');
+      if (!perfil?.perfil) {
+        pend(
+          'REGIME_AUSENTE',
+          'Informe o regime tributário no cadastro da empresa.',
+        );
       }
       if (
-        config.perfilFiscal === 'SIMPLES_ME_EPP' &&
-        !config.regimeApuracaoSn
+        config.optanteMei &&
+        perfil?.regimeCadastro &&
+        perfil.regimeCadastro !== 'SIMPLES_NACIONAL'
       ) {
+        pend(
+          'MEI_INCOERENTE',
+          'A empresa está marcada como MEI, mas o regime do cadastro não é Simples Nacional.',
+        );
+      }
+      if (
+        cliente?.optanteSimplesNacional === false &&
+        perfil?.regimeCadastro === 'SIMPLES_NACIONAL'
+      ) {
+        pend(
+          'SIMPLES_DIVERGENTE',
+          'O cadastro indica Simples Nacional, mas a última consulta aponta não optante.',
+        );
+      }
+      if (!cliente?.inscricaoMunicipal && perfil?.perfil !== 'MEI') {
+        pend(
+          'INSCRICAO_MUNICIPAL_AUSENTE',
+          'Informe a inscrição municipal no cadastro da empresa.',
+        );
+      }
+      if (perfil?.perfil === 'SIMPLES_ME_EPP' && !config.regimeApuracaoSn) {
         pend(
           'REGIME_APURACAO_SN_AUSENTE',
           'Informe o regime de apuração do Simples Nacional.',
         );
       }
-      if (config.perfilFiscal === 'REGULAR') {
+      if (perfil?.perfil === 'REGULAR') {
         pend(
           'PERFIL_SEM_COBERTURA',
           'O regime regular ainda não faz parte do piloto.',
@@ -197,6 +230,14 @@ export class NfseProntidaoService {
       transmissao_ativa: transmissao,
       pronto: pendencias.length === 0,
       pendencias,
+      cadastro: cliente
+        ? {
+            municipio_ibge: cliente.municipioIbge,
+            inscricao_municipal: cliente.inscricaoMunicipal,
+            regime_tributario: cliente.regimeTributario,
+            perfil_nfse: perfil?.perfil ?? null,
+          }
+        : null,
       servicos,
     };
   }

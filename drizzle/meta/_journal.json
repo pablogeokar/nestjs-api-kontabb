@@ -176,6 +176,13 @@
       "when": 1796684046556,
       "tag": "0024_nfse_campos_dps",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796685309555,
+      "tag": "0025_nfse_reusar_cadastro",
+      "breakpoints": true
     }
   ]
 }
