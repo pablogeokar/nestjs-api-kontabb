@@ -155,6 +155,13 @@
       "when": 1796573335638,
       "tag": "0021_decisao_futura_justificativa_opcional",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796682243859,
+      "tag": "0022_nfse_emissor_configuracao",
+      "breakpoints": true
     }
   ]
 }
