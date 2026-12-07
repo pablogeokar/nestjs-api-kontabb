@@ -5,6 +5,7 @@ import {
   index,
   integer,
   pgTable,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -32,6 +33,9 @@ export const nfseEmissorConfiguracoes = pgTable(
       .default('SEFIN_NACIONAL'),
     versaoLeiaute: varchar('versao_leiaute', { length: 10 }).notNull(),
     perfilFiscal: varchar('perfil_fiscal', { length: 20 }).notNull(),
+    // regApTribSN da DPS (ME/EPP): 1 = SN; 2 = federais SN e ISSQN fora;
+    // 3 = federais e ISSQN fora do SN. Obrigatório para SIMPLES_ME_EPP.
+    regimeApuracaoSn: smallint('regime_apuracao_sn'),
     // Município emissor (cLocEmi), IBGE de 7 dígitos.
     municipioEmissaoIbge: varchar('municipio_emissao_ibge', {
       length: 7,
@@ -77,6 +81,10 @@ export const nfseEmissorConfiguracoes = pgTable(
       sql`${table.municipioEmissaoIbge} ~ '^[0-9]{7}$'`,
     ),
     check('chk_nfse_emissor_cfg_serie', sql`${table.serie} ~ '^[0-9]{1,5}$'`),
+    check(
+      'chk_nfse_emissor_cfg_reg_ap_sn',
+      sql`${table.regimeApuracaoSn} IS NULL OR ${table.regimeApuracaoSn} BETWEEN 1 AND 3`,
+    ),
     check('chk_nfse_emissor_cfg_numero', sql`${table.numeroInicial} >= 1`),
     check(
       'chk_nfse_emissor_cfg_vigencia',

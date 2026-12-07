@@ -169,6 +169,13 @@
       "when": 1796682939169,
       "tag": "0023_nfse_emissoes",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796684046556,
+      "tag": "0024_nfse_campos_dps",
+      "breakpoints": true
     }
   ]
 }

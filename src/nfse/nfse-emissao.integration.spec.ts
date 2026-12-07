@@ -9,6 +9,12 @@ import { DatabaseService } from '../database/database.service';
 import { NfseConfigService } from './nfse-config.service';
 import { NfseEmissaoService } from './nfse-emissao.service';
 import { NfseRascunhoService } from './nfse-rascunho.service';
+import { credencialSimulacao } from './dps/credencial-simulacao';
+import {
+  montarDadosDps,
+  prepararDps,
+  type SnapshotEmissao,
+} from './dps/dps-preparacao';
 
 const url = process.env.NFSE_TEST_DATABASE_URL;
 // O teste executa TRUNCATE: exige banco local e confirmação explícita.
@@ -55,8 +61,9 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
       clienteId,
       {
         ambiente: 'SIMULACAO',
-        versao_leiaute: '1.01',
+        versao_leiaute: '1.02',
         perfil_fiscal: 'SIMPLES_ME_EPP',
+        regime_apuracao_sn: 1,
         municipio_emissao_ibge: '2927408',
         serie: '1',
         numero_inicial: 10,
@@ -71,6 +78,7 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
         ambiente: 'SIMULACAO',
         codigo_tributacao_nacional: '010101',
         descricao: 'Serviço',
+        aliquota_iss: '2.00',
         vigencia_inicio: '2020-01-01',
         fonte: 'Teste',
       },
@@ -207,4 +215,21 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
     );
     expect(depois).toEqual(antes);
   });
+
+  it('snapshot da confirmação gera DPS 1.02 assinada e válida', async () => {
+    const r = await rascunhoCompleto();
+    const c = await emissao.confirmar(clienteId, r.id, r.revisao, 'e2e', ator);
+    const rows = await database.db.execute(
+      sql`SELECT snapshot FROM nfse_emissoes WHERE id = ${r.id}`,
+    );
+    const snapshot = (rows as unknown as { snapshot: SnapshotEmissao }[])[0]
+      .snapshot;
+    const dados = montarDadosDps(snapshot, {
+      ambiente: 'SIMULACAO',
+      dpsId: c.dpsId,
+      agora: new Date(),
+    });
+    const preparado = await prepararDps(dados, credencialSimulacao(CNPJ));
+    expect(preparado).toMatchObject({ ok: true, versaoLeiaute: '1.02' });
+  }, 60_000);
 });

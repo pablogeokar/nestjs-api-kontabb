@@ -39,6 +39,10 @@ export const nfseServicos = pgTable(
     retencaoIss: varchar('retencao_iss', { length: 20 })
       .notNull()
       .default('NAO_RETIDO'),
+    // Classificação IBS/CBS revisada (CST, cClassTrib e cIndOp do Anexo VII).
+    ibscbsCst: varchar('ibscbs_cst', { length: 3 }),
+    ibscbsClassTrib: varchar('ibscbs_class_trib', { length: 6 }),
+    ibscbsIndOp: varchar('ibscbs_ind_op', { length: 6 }),
     // Somente serviços homologados liberam transmissão.
     homologado: boolean('homologado').notNull().default(false),
     vigenciaInicio: date('vigencia_inicio').notNull(),
@@ -92,6 +96,10 @@ export const nfseServicos = pgTable(
     check(
       'chk_nfse_servicos_retencao',
       sql`${table.retencaoIss} IN ('NAO_RETIDO', 'RETIDO_TOMADOR')`,
+    ),
+    check(
+      'chk_nfse_servicos_ibscbs',
+      sql`(${table.ibscbsCst} IS NULL OR ${table.ibscbsCst} ~ '^[0-9]{3}$') AND (${table.ibscbsClassTrib} IS NULL OR ${table.ibscbsClassTrib} ~ '^[0-9]{6}$') AND (${table.ibscbsIndOp} IS NULL OR ${table.ibscbsIndOp} ~ '^[0-9]{6}$')`,
     ),
     check(
       'chk_nfse_servicos_vigencia',

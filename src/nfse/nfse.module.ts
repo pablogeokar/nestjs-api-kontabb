@@ -1,4 +1,6 @@
-import { Module } from '@nestjs/common';
+import { Module, type OnModuleInit } from '@nestjs/common';
+import { AppLogger } from '../common/logger.service';
+import { validarConfiguracaoNaInicializacao } from './autorizador/nfse-destinos';
 import { AuthModule } from '../auth/auth.module';
 import { ClientesModule } from '../clientes/clientes.module';
 import { NfseController } from './nfse.controller';
@@ -22,4 +24,13 @@ import { NfseEmissaoService } from './nfse-emissao.service';
     NfseEmissaoService,
   ],
 })
-export class NfseModule {}
+export class NfseModule implements OnModuleInit {
+  constructor(private readonly logger: AppLogger) {}
+
+  onModuleInit() {
+    const { ambiente, avisos } = validarConfiguracaoNaInicializacao();
+    this.logger.info('nfse_ambiente', { ambiente });
+    for (const aviso of avisos)
+      this.logger.warn('nfse_configuracao', { aviso });
+  }
+}

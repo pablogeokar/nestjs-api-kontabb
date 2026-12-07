@@ -19,6 +19,7 @@ import {
   type NfsePerfilFiscal,
   type NfseRetencaoIss,
 } from './nfse.constants';
+import { VERSOES_SERIALIZAVEIS } from './dps/nfse-artefatos';
 
 const DATA_ISO = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -27,13 +28,24 @@ export class UpsertNfseConfiguracaoDto {
   @IsIn(NFSE_AMBIENTES)
   ambiente!: NfseAmbiente;
 
-  @ApiProperty({ example: '1.01' })
-  @Matches(/^\d{1,2}\.\d{2}$/)
+  @ApiProperty({ enum: VERSOES_SERIALIZAVEIS, example: '1.02' })
+  @IsIn(VERSOES_SERIALIZAVEIS)
   versao_leiaute!: string;
 
   @ApiProperty({ enum: NFSE_PERFIS_FISCAIS })
   @IsIn(NFSE_PERFIS_FISCAIS)
   perfil_fiscal!: NfsePerfilFiscal;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'regApTribSN: 1 = SN; 2 = federais SN e ISSQN fora; 3 = ambos fora. Obrigatório para ME/EPP.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(3)
+  regime_apuracao_sn?: number | null;
 
   @ApiProperty({ description: 'Município emissor (IBGE, 7 dígitos)' })
   @Matches(/^\d{7}$/)
@@ -107,6 +119,21 @@ export class CreateNfseServicoDto {
   @IsOptional()
   @IsIn(NFSE_RETENCOES_ISS)
   retencao_iss?: NfseRetencaoIss;
+
+  @ApiPropertyOptional({ nullable: true, description: 'CST do IBS/CBS' })
+  @IsOptional()
+  @Matches(/^\d{3}$/)
+  ibscbs_cst?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, description: 'cClassTrib do IBS/CBS' })
+  @IsOptional()
+  @Matches(/^\d{6}$/)
+  ibscbs_class_trib?: string | null;
+
+  @ApiPropertyOptional({ nullable: true, description: 'cIndOp (Anexo VII)' })
+  @IsOptional()
+  @Matches(/^\d{6}$/)
+  ibscbs_ind_op?: string | null;
 
   @ApiProperty({ example: '2026-12-07' })
   @Matches(DATA_ISO)

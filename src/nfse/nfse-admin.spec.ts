@@ -33,7 +33,7 @@ describe('NfseAdminController', () => {
 describe('DTOs de NFS-e', () => {
   const config = {
     ambiente: 'SIMULACAO',
-    versao_leiaute: '1.01',
+    versao_leiaute: '1.02',
     perfil_fiscal: 'SIMPLES_ME_EPP',
     municipio_emissao_ibge: '2927408',
     serie: '1',

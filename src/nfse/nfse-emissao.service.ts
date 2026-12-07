@@ -285,6 +285,7 @@ export class NfseEmissaoService {
           inscricaoMunicipal: config.inscricaoMunicipal ?? cliente.im,
           municipioEmissaoIbge: config.municipioEmissaoIbge,
           perfilFiscal: config.perfilFiscal,
+          regimeApuracaoSn: config.regimeApuracaoSn,
         },
         tomador: dados.tomador,
         servico: {
@@ -294,6 +295,9 @@ export class NfseEmissaoService {
           codigoNbs: servico.codigoNbs,
           aliquotaIss: servico.aliquotaIss,
           retencaoIss: servico.retencaoIss,
+          ibscbsCst: servico.ibscbsCst,
+          ibscbsClassTrib: servico.ibscbsClassTrib,
+          ibscbsIndOp: servico.ibscbsIndOp,
           descricao: dados.descricao,
         },
         valores: { valorServico: doc.valorServico },
@@ -302,6 +306,8 @@ export class NfseEmissaoService {
           versao: config.versaoLeiaute,
           autorizador: config.autorizador,
         },
+        // Local da prestação no piloto: município emissor (prestação no Brasil).
+        localPrestacaoIbge: config.municipioEmissaoIbge,
         serie: config.serie,
         numeroDps: numero,
       };

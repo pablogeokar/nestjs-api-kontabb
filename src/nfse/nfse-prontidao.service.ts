@@ -12,6 +12,8 @@ import {
   transmissaoGlobalAtiva,
   type NfseAmbiente,
 } from './nfse.constants';
+import { DESTINOS_OFICIAIS } from './autorizador/nfse-destinos';
+import { pacoteParaVersao, VERSOES_SERIALIZAVEIS } from './dps/nfse-artefatos';
 
 export interface NfsePendencia {
   codigo: string;
@@ -111,6 +113,45 @@ export class NfseProntidaoService {
         config.perfilFiscal !== 'MEI'
       ) {
         pend('INSCRICAO_MUNICIPAL_AUSENTE', 'Informe a inscrição municipal.');
+      }
+      if (
+        config.perfilFiscal === 'SIMPLES_ME_EPP' &&
+        !config.regimeApuracaoSn
+      ) {
+        pend(
+          'REGIME_APURACAO_SN_AUSENTE',
+          'Informe o regime de apuração do Simples Nacional.',
+        );
+      }
+      if (config.perfilFiscal === 'REGULAR') {
+        pend(
+          'PERFIL_SEM_COBERTURA',
+          'O regime regular ainda não faz parte do piloto.',
+        );
+      }
+      if (
+        !(VERSOES_SERIALIZAVEIS as readonly string[]).includes(
+          config.versaoLeiaute,
+        )
+      ) {
+        pend(
+          'VERSAO_DESATUALIZADA',
+          `A versão ${config.versaoLeiaute} não é emitida. Atualize para 1.02.`,
+        );
+      } else if (
+        ambiente !== 'SIMULACAO' &&
+        (!pacoteParaVersao(config.versaoLeiaute, ambiente) ||
+          !DESTINOS_OFICIAIS.some(
+            (d) =>
+              d.ambiente === ambiente &&
+              d.versaoLeiaute === config.versaoLeiaute &&
+              d.basePath !== null,
+          ))
+      ) {
+        pend(
+          'CONTRATO_OFICIAL_PENDENTE',
+          `XSD e endpoint oficiais da versão ${config.versaoLeiaute} ainda não foram fixados para este ambiente.`,
+        );
       }
       if (ambiente !== 'SIMULACAO' && !config.evidenciaHomologacao) {
         pend(
