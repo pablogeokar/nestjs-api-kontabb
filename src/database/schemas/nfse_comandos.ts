@@ -1,4 +1,5 @@
 import {
+  boolean,
   check,
   index,
   integer,
@@ -33,6 +34,12 @@ export const nfseComandos = pgTable(
     estado: varchar('estado', { length: 20 }).notNull().default('PENDENTE'),
     versaoLeiaute: varchar('versao_leiaute', { length: 10 }).notNull(),
     tentativas: integer('tentativas').notNull().default(0),
+    // Envio com efeito fiscal confirmado pelo usuário (exigido em produção).
+    confirmacaoReal: boolean('confirmacao_real').notNull().default(false),
+    // Comando de cancelamento aponta o evento que transmite.
+    eventoId: uuid('evento_id'),
+    // Motivo público da última falha/pendência (sem dados sensíveis).
+    ultimoCodigo: text('ultimo_codigo'),
     limiteEm: timestamp('limite_em', { withTimezone: true }),
     proximaTentativaEm: timestamp('proxima_tentativa_em', {
       withTimezone: true,

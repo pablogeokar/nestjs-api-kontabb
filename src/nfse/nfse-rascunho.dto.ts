@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsEmail,
   IsIn,
   IsInt,
@@ -72,8 +73,34 @@ export class AtualizarRascunhoDto extends SalvarRascunhoDto {
   revisao!: number;
 }
 
-export class ConfirmarEmissaoDto {
+export class EmitirNfseDto {
+  @ApiPropertyOptional({ description: 'Revisão revisada pelo usuário' })
   @IsInt()
   @Min(1)
   revisao!: number;
+
+  @ApiPropertyOptional({
+    description: 'Obrigatório em produção: confirma efeito fiscal real',
+  })
+  @IsOptional()
+  @IsBoolean()
+  confirmo_operacao_real?: boolean;
+}
+
+export class CancelarNfseDto {
+  @ApiPropertyOptional({
+    enum: ['1', '2', '9'],
+    description: '1 erro na emissão; 2 serviço não prestado; 9 outros',
+  })
+  @IsIn(['1', '2', '9'])
+  motivo_codigo!: '1' | '2' | '9';
+
+  @IsString()
+  @MinLength(15)
+  @MaxLength(255)
+  motivo!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  confirmo_operacao_real?: boolean;
 }

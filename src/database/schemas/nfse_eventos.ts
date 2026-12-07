@@ -31,6 +31,8 @@ export const nfseEventos = pgTable(
     motivoCodigo: varchar('motivo_codigo', { length: 5 }),
     motivo: text('motivo'),
     codigoOficial: text('codigo_oficial'),
+    pedidoXmlKey: text('pedido_xml_key'),
+    pedidoXmlHash: varchar('pedido_xml_hash', { length: 64 }),
     xmlKey: text('xml_key'),
     xmlHash: varchar('xml_hash', { length: 64 }),
     criadoPor: text('criado_por').references(() => user.id, {

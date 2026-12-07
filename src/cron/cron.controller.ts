@@ -16,6 +16,7 @@ import { RateLimitService } from '../common/rate-limit.service';
 import { CrmService } from '../crm/crm.service';
 import { getBahiaDate } from '../common/document-status';
 import { FinanceiroFaturasService } from '../financeiro/services/financeiro-faturas.service';
+import { NfseWorkerService } from '../nfse/nfse-worker.service';
 
 @ApiTags('Cron')
 @Controller('cron')
@@ -28,6 +29,7 @@ export class CronController {
     private readonly rateLimit: RateLimitService,
     private readonly crmService: CrmService,
     private readonly financeiroFaturas: FinanceiroFaturasService,
+    private readonly nfseWorker: NfseWorkerService,
   ) {}
 
   @Get('storage-cleanup')
@@ -80,6 +82,35 @@ export class CronController {
         });
       }
     }
+  }
+
+  @Get('nfse')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Processamento e recuperação da emissão de NFS-e (cron)',
+    description:
+      'Chamado por cron externo a cada minuto. Processa comandos pendentes, reconsulta resultados incertos e projeta notas de produção na escrituração. Requer Bearer <CRON_SECRET>.',
+  })
+  @ApiHeader({
+    name: 'authorization',
+    required: true,
+    description: 'Bearer <CRON_SECRET>',
+  })
+  async runNfse(@Headers('authorization') authHeader: string) {
+    const secret = this.configService.get<string>('CRON_SECRET');
+    if (!secret) {
+      this.logger.warn('cron_not_configured', { operation: 'nfse_worker' });
+      return {
+        code: 'CRON_NOT_CONFIGURED',
+        message: 'Rotina não configurada.',
+      };
+    }
+    if (!this.hasValidAuthorization(authHeader, secret)) {
+      throw new UnauthorizedException('Não autorizado.');
+    }
+    const requestId = this.logger.generateRequestId();
+    const resumo = await this.nfseWorker.processar({ requestId });
+    return { success: true, ...resumo };
   }
 
   private hasValidAuthorization(

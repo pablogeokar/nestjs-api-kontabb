@@ -5,7 +5,12 @@ import {
 } from '../nfse.constants';
 import type { ContextoChamada } from './nfse-autorizador';
 
-export type OperacaoSefin = 'ENVIAR_DPS' | 'CONSULTAR_DPS' | 'OBTER_NFSE';
+export type OperacaoSefin =
+  | 'ENVIAR_DPS'
+  | 'CONSULTAR_DPS'
+  | 'OBTER_NFSE'
+  | 'REGISTRAR_EVENTO'
+  | 'CONSULTAR_EVENTO';
 
 /**
  * Destinos oficiais por ambiente e versão. É a única fonte de URL: nada vem
@@ -111,7 +116,11 @@ export function resolverDestino(
       `Contrato da versão ${ctx.versaoLeiaute} ainda não fixado para ${implantacao}.`,
     );
   }
-  if (implantacao === 'PRODUCAO' && operacao === 'ENVIAR_DPS') {
+  // Eventos com efeito fiscal têm a mesma barreira do envio da DPS.
+  if (
+    implantacao === 'PRODUCAO' &&
+    (operacao === 'ENVIAR_DPS' || operacao === 'REGISTRAR_EVENTO')
+  ) {
     if (!transmissaoGlobalAtiva()) {
       throw new DestinoBloqueadoError(
         'NFSE_TRANSMISSAO_DESLIGADA',

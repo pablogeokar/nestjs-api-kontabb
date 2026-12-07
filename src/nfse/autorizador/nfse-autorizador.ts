@@ -1,3 +1,6 @@
+/** Token de injeção do autorizador escolhido pelo ambiente da implantação. */
+export const NFSE_AUTORIZADOR = Symbol('NFSE_AUTORIZADOR');
+
 import type { NfseAmbiente } from '../nfse.constants';
 
 export type MotivoIncerto =
@@ -39,6 +42,21 @@ export type ResultadoObterNfse =
   | { tipo: 'NAO_ENCONTRADA' }
   | { tipo: 'INCERTO'; motivo: MotivoIncerto; repetirAposMs?: number };
 
+export type ResultadoEvento =
+  | { tipo: 'ACEITO'; eventoXml: Buffer; httpStatus: number }
+  | { tipo: 'REJEITADO'; codigos: CodigoOficial[]; httpStatus: number }
+  | {
+      tipo: 'INCERTO';
+      motivo: MotivoIncerto;
+      httpStatus?: number;
+      repetirAposMs?: number;
+    };
+
+export type ResultadoConsultaEvento =
+  | { tipo: 'ENCONTRADO'; eventoXml: Buffer }
+  | { tipo: 'NAO_ENCONTRADO' }
+  | { tipo: 'INCERTO'; motivo: MotivoIncerto; repetirAposMs?: number };
+
 /** Credencial de transporte já validada, vinculada ao ambiente que a carregou. */
 export interface CredencialTransporte {
   ambiente: NfseAmbiente;
@@ -73,4 +91,15 @@ export interface NfseAutorizador {
     ctx: ContextoChamada,
     chaveAcesso: string,
   ): Promise<ResultadoObterNfse>;
+  registrarEvento(
+    ctx: ContextoChamada,
+    chaveAcesso: string,
+    pedidoXmlAssinado: Buffer,
+  ): Promise<ResultadoEvento>;
+  consultarEvento(
+    ctx: ContextoChamada,
+    chaveAcesso: string,
+    tipoEvento: string,
+    sequencia: number,
+  ): Promise<ResultadoConsultaEvento>;
 }

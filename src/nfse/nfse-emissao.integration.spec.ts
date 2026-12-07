@@ -56,6 +56,10 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
       return (rows as unknown as { id: string }[])[0].id;
     };
     clienteId = await inserir(CNPJ);
+    // Perfil fiscal com vigência: a emissão exige regime comprovado na competência.
+    await database.db.execute(sql`
+      UPDATE clientes_perfis_fiscais SET vigencia_inicio = '2020-01-01'
+      WHERE cliente_id = ${clienteId}`);
     outroClienteId = await inserir('45723174000110');
     await config.salvarConfiguracao(
       clienteId,
@@ -266,6 +270,28 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
       await database.db.execute(
         sql`UPDATE clientes SET codigo_municipio_ibge = '2927408' WHERE id = ${clienteId}`,
       );
+    }
+  });
+
+  it('bloqueia competência sem regime comprovado', async () => {
+    await database.db.execute(sql`
+      UPDATE clientes_perfis_fiscais SET vigencia_inicio = '2026-12-01'
+      WHERE cliente_id = ${clienteId}`);
+    try {
+      const r = await rascunhoCompleto();
+      await expect(
+        emissao.confirmar(clienteId, r.id, r.revisao, 'baixa', ator),
+      ).rejects.toMatchObject({
+        response: {
+          errors: expect.arrayContaining([
+            expect.objectContaining({ campo: 'prestador.regime' }),
+          ]) as unknown,
+        },
+      });
+    } finally {
+      await database.db.execute(sql`
+        UPDATE clientes_perfis_fiscais SET vigencia_inicio = '2020-01-01'
+        WHERE cliente_id = ${clienteId}`);
     }
   });
 });

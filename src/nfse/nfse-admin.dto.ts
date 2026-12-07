@@ -50,6 +50,25 @@ export class UpsertNfseConfiguracaoDto {
   @Max(3)
   regime_apuracao_sn?: number | null;
 
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'Cancelamento direto pela API permitido pela regra municipal aprovada.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  cancelamento_direto?: boolean;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description:
+      'Orientação exibida quando o cancelamento direto não está disponível.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  orientacao_cancelamento?: string | null;
+
   @ApiProperty({ description: 'Série aprovada (1 a 5 dígitos)' })
   @Matches(/^\d{1,5}$/)
   serie!: string;

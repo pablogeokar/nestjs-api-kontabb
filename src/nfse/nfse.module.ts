@@ -11,9 +11,16 @@ import { NfseContextoService } from './nfse-contexto.service';
 import { NfseProntidaoService } from './nfse-prontidao.service';
 import { NfseRascunhoService } from './nfse-rascunho.service';
 import { NfseEmissaoService } from './nfse-emissao.service';
+import { NfseDocumentoService } from './nfse-documento.service';
+import { NfseWorkerService } from './nfse-worker.service';
+import { NfseCredencialService } from './nfse-credencial.service';
+import { NFSE_AUTORIZADOR } from './autorizador/nfse-autorizador';
+import { criarAutorizador } from './autorizador/nfse-autorizador.factory';
+import { FiscalModule } from '../fiscal/fiscal.module';
+import { StorageModule } from '../storage/storage.module';
 
 @Module({
-  imports: [AuthModule, ClientesModule],
+  imports: [AuthModule, ClientesModule, FiscalModule, StorageModule],
   controllers: [NfseController, NfseAdminController],
   providers: [
     NfseAcessoService,
@@ -22,7 +29,12 @@ import { NfseEmissaoService } from './nfse-emissao.service';
     NfseProntidaoService,
     NfseRascunhoService,
     NfseEmissaoService,
+    NfseDocumentoService,
+    NfseWorkerService,
+    NfseCredencialService,
+    { provide: NFSE_AUTORIZADOR, useFactory: () => criarAutorizador() },
   ],
+  exports: [NfseWorkerService],
 })
 export class NfseModule implements OnModuleInit {
   constructor(private readonly logger: AppLogger) {}

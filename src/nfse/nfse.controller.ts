@@ -9,8 +9,13 @@ import {
   Patch,
   Post,
   Query,
+  Res,
+  Headers,
+  BadRequestException,
+  UnprocessableEntityException,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -20,6 +25,40 @@ import { NfseContextoService } from './nfse-contexto.service';
 import { NfseRascunhoService } from './nfse-rascunho.service';
 import { AtualizarRascunhoDto, SalvarRascunhoDto } from './nfse-rascunho.dto';
 import { parsePaginationParams } from '../common/pagination';
+import { RateLimitService } from '../common/rate-limit.service';
+import { AppLogger } from '../common/logger.service';
+import { NfseEmissaoService } from './nfse-emissao.service';
+import { NfseDocumentoService } from './nfse-documento.service';
+import { NfseWorkerService } from './nfse-worker.service';
+import { CancelarNfseDto, EmitirNfseDto } from './nfse-rascunho.dto';
+import { ambienteDaImplantacao } from './nfse.constants';
+
+const UUID = new ParseUUIDPipe({ version: '4' });
+
+function chaveIdempotencia(valor: string | undefined): string {
+  if (!valor || !/^[A-Za-z0-9_-]{8,100}$/.test(valor)) {
+    throw new BadRequestException({
+      code: 'NFSE_IDEMPOTENCIA_AUSENTE',
+      message: 'Envie o cabeçalho Idempotency-Key (8 a 100 caracteres).',
+    });
+  }
+  return valor;
+}
+
+function enviarArquivo(
+  res: Response,
+  arquivo: { nome: string; dados: Buffer },
+  tipo: string,
+) {
+  res.setHeader('Content-Type', tipo);
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${arquivo.nome.replace(/[^A-Za-z0-9._-]/g, '_')}"`,
+  );
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(arquivo.dados);
+}
 
 @ApiTags('Cliente NFS-e')
 @ApiBearerAuth('session-token')
@@ -30,7 +69,49 @@ export class NfseController {
     private readonly acesso: NfseAcessoService,
     private readonly contexto: NfseContextoService,
     private readonly rascunhos: NfseRascunhoService,
+    private readonly emissao: NfseEmissaoService,
+    private readonly documentos: NfseDocumentoService,
+    private readonly worker: NfseWorkerService,
+    private readonly rateLimit: RateLimitService,
+    private readonly logger: AppLogger,
   ) {}
+
+  /** Dispara o worker sem bloquear a resposta; o cron recupera falhas. */
+  private disparar(comandoId: string) {
+    setImmediate(() => {
+      this.worker
+        .processar({ comandoIds: [comandoId] })
+        .catch((error: unknown) =>
+          this.logger.error('nfse_disparo_falhou', error, {
+            operation: 'nfse_worker',
+            entityType: 'NFSE_COMANDO',
+            entityId: comandoId,
+          }),
+        );
+    });
+  }
+
+  private async limitar(acao: string, clienteId: string, userId: string) {
+    await this.rateLimit.consume({
+      key: `nfse:${acao}:empresa:${clienteId}`,
+      limit: 30,
+      windowMs: 60_000,
+    });
+    await this.rateLimit.consume({
+      key: `nfse:${acao}:usuario:${userId}`,
+      limit: 20,
+      windowMs: 60_000,
+    });
+  }
+
+  private exigirConfirmacaoReal(confirmado: boolean | undefined) {
+    if (ambienteDaImplantacao() === 'PRODUCAO' && confirmado !== true) {
+      throw new UnprocessableEntityException({
+        code: 'NFSE_CONFIRMACAO_REAL_AUSENTE',
+        message: 'Confirme que esta operação tem efeito fiscal real.',
+      });
+    }
+  }
 
   @Get('contexto')
   @ApiOperation({
@@ -94,6 +175,139 @@ export class NfseController {
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
   ) {
     const { clienteId } = await this.acesso.autorizar(user);
-    return this.rascunhos.obter(clienteId, id);
+    return this.documentos.detalhe(clienteId, id);
+  }
+
+  @Post(':id/validar')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Pré-validar rascunho (sem efeitos)' })
+  async validar(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id', UUID) id: string,
+  ) {
+    const { clienteId } = await this.acesso.autorizar(user);
+    return this.emissao.validar(clienteId, id);
+  }
+
+  @Post(':id/emitir')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Confirmar e emitir (comando durável, idempotente)',
+  })
+  async emitir(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id', UUID) id: string,
+    @Headers('idempotency-key') chave: string | undefined,
+    @Body() dto: EmitirNfseDto,
+  ) {
+    const { clienteId } = await this.acesso.autorizar(user);
+    const idempotencia = chaveIdempotencia(chave);
+    this.exigirConfirmacaoReal(dto.confirmo_operacao_real);
+    await this.limitar('emitir', clienteId, user.id);
+    const r = await this.emissao.confirmar(
+      clienteId,
+      id,
+      dto.revisao,
+      idempotencia,
+      user.id,
+      dto.confirmo_operacao_real === true,
+    );
+    if (!r.repetida) this.disparar(r.comandoId);
+    return {
+      id: r.id,
+      estado: r.estado,
+      operacao_id: r.comandoId,
+      repetida: r.repetida,
+    };
+  }
+
+  @Post(':id/cancelar')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Solicitar cancelamento (evento e101101)' })
+  async cancelar(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id', UUID) id: string,
+    @Headers('idempotency-key') chave: string | undefined,
+    @Body() dto: CancelarNfseDto,
+  ) {
+    const { clienteId } = await this.acesso.autorizar(user);
+    const idempotencia = chaveIdempotencia(chave);
+    this.exigirConfirmacaoReal(dto.confirmo_operacao_real);
+    await this.limitar('cancelar', clienteId, user.id);
+    const r = await this.documentos.solicitarCancelamento(
+      clienteId,
+      id,
+      {
+        motivoCodigo: dto.motivo_codigo,
+        motivo: dto.motivo,
+        chaveIdempotencia: idempotencia,
+        confirmacaoReal: dto.confirmo_operacao_real === true,
+      },
+      user.id,
+    );
+    if (!r.repetida) this.disparar(r.comandoId);
+    return {
+      id: r.id,
+      estado: 'CANCELAMENTO_EM_ANDAMENTO',
+      operacao_id: r.comandoId,
+      repetida: r.repetida,
+    };
+  }
+
+  @Post(':id/novo-rascunho')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Corrigir rejeição em novo rascunho derivado' })
+  async novoRascunho(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id', UUID) id: string,
+  ) {
+    const { clienteId } = await this.acesso.autorizar(user);
+    return this.documentos.novoRascunho(clienteId, id, user.id);
+  }
+
+  @Get(':id/xml')
+  @ApiOperation({ summary: 'XML original da NFS-e autorizada' })
+  async xml(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id', UUID) id: string,
+    @Res() res: Response,
+  ) {
+    const { clienteId } = await this.acesso.autorizar(user);
+    enviarArquivo(
+      res,
+      await this.documentos.xmlNfse(clienteId, id),
+      'application/xml',
+    );
+  }
+
+  @Get(':id/danfse')
+  @ApiOperation({ summary: 'DANFSe gerado do XML autorizado' })
+  async danfse(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id', UUID) id: string,
+    @Res() res: Response,
+  ) {
+    const { clienteId } = await this.acesso.autorizar(user);
+    enviarArquivo(
+      res,
+      await this.documentos.danfse(clienteId, id),
+      'application/pdf',
+    );
+  }
+
+  @Get(':id/eventos/:eventoId/xml')
+  @ApiOperation({ summary: 'XML de evento oficial' })
+  async xmlEvento(
+    @CurrentUser() user: CurrentUserType,
+    @Param('id', UUID) id: string,
+    @Param('eventoId', UUID) eventoId: string,
+    @Res() res: Response,
+  ) {
+    const { clienteId } = await this.acesso.autorizar(user);
+    enviarArquivo(
+      res,
+      await this.documentos.xmlEvento(clienteId, id, eventoId),
+      'application/xml',
+    );
   }
 }

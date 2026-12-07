@@ -3,7 +3,9 @@ import type {
   ContextoChamada,
   NfseAutorizador,
   ResultadoConsultaDps,
+  ResultadoConsultaEvento,
   ResultadoEnvioDps,
+  ResultadoEvento,
   ResultadoObterNfse,
 } from './nfse-autorizador';
 import { resumirNfse } from './nfse-payload';
@@ -12,12 +14,14 @@ import { NFSE_NAMESPACE } from '../dps/nfse-artefatos';
 
 export type CenarioSimulacao =
   | 'AUTORIZAR'
+  | 'REJEITAR_CANCELAMENTO'
   | 'REJEITAR'
   | 'TIMEOUT_APOS_AUTORIZAR'
   | 'INDISPONIVEL'
   | 'LIMITE';
 
 const ALFANUM = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const DIGITOS = '0123456789';
 
 /** DV módulo 11 sobre a representação numérica (caractere - 48). */
 export function dvModulo11(base: string): string {
@@ -43,9 +47,17 @@ export class NfseSimuladorAdapter implements NfseAutorizador {
   >();
   private numero = 0;
 
+  private readonly eventos = new Map<string, Buffer>();
+  private readonly dpsPorChave = new Map<string, string>();
+
   constructor(
     private readonly cenario: (dpsId: string) => CenarioSimulacao = () =>
       'AUTORIZAR',
+    /**
+     * Código aleatório da chave: numérico por padrão (aceito também pelo
+     * pacote de eventos fixado); alfanumérico para testar leitores 1.02.
+     */
+    private readonly codigoAlfanumerico = false,
   ) {}
 
   private gerar(dpsXml: string, dpsId: string) {
@@ -54,7 +66,11 @@ export class NfseSimuladorAdapter implements NfseAutorizador {
     const serie = dpsId.slice(25, 30);
     const nNFSe = String(++this.numero);
     const aamm = new Date().toISOString().slice(2, 7).replace('-', '');
-    const aleat = Array.from(randomBytes(4), (b) => ALFANUM[b % 36]).join('');
+    const alfabeto = this.codigoAlfanumerico ? ALFANUM : DIGITOS;
+    const aleat = Array.from(
+      randomBytes(4),
+      (b) => alfabeto[b % alfabeto.length],
+    ).join('');
     // Amb.Ger. 2 (Sefin Nacional) e inscrição tipo 2 (CNPJ).
     const base = `${cMun}2${'2'}${insc}${nNFSe.padStart(13, '0')}${aamm}${serie}${aleat}`;
     const chave = `${base}${dvModulo11(base)}`;
@@ -101,6 +117,7 @@ export class NfseSimuladorAdapter implements NfseAutorizador {
       return { tipo: 'INCERTO', motivo: 'RESPOSTA_INVALIDA' };
     }
     this.autorizadas.set(dpsId, gerada);
+    this.dpsPorChave.set(gerada.chave, dpsId);
     if (cenario === 'TIMEOUT_APOS_AUTORIZAR')
       return { tipo: 'INCERTO', motivo: 'TIMEOUT' };
     return {
@@ -131,5 +148,56 @@ export class NfseSimuladorAdapter implements NfseAutorizador {
       if (a.chave === chave) return { tipo: 'OBTIDA', nfseXml: a.xml };
     }
     return { tipo: 'NAO_ENCONTRADA' };
+  }
+
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async registrarEvento(
+    _ctx: ContextoChamada,
+    chave: string,
+    pedido: Buffer,
+  ): Promise<ResultadoEvento> {
+    const dpsId = this.dpsPorChave.get(chave);
+    if (!dpsId) {
+      return {
+        tipo: 'REJEITADO',
+        httpStatus: 400,
+        codigos: [
+          { codigo: 'E1800', descricao: 'NFS-e inexistente (simulação).' },
+        ],
+      };
+    }
+    if (this.cenario(dpsId) === 'REJEITAR_CANCELAMENTO') {
+      return {
+        tipo: 'REJEITADO',
+        httpStatus: 400,
+        codigos: [
+          { codigo: 'E0000', descricao: 'Cancelamento rejeitado (simulação).' },
+        ],
+      };
+    }
+    const existente = this.eventos.get(chave);
+    if (existente)
+      return { tipo: 'INCERTO', motivo: 'DUPLICIDADE', httpStatus: 400 };
+    const pedidoXml = pedido.toString('utf8').replace(/^<\?xml[^>]*\?>/, '');
+    const xml = Buffer.from(
+      `<evento xmlns="${NFSE_NAMESPACE}" versao="1.02"><infEvento Id="EVT${chave}101101001">` +
+        `<verAplic>SIMULADOR</verAplic><ambGer>2</ambGer><nSeqEvento>1</nSeqEvento>` +
+        `<dhProc>${new Date().toISOString().slice(0, 19)}-03:00</dhProc><nDFSe>1</nDFSe>` +
+        `${pedidoXml}</infEvento></evento>`,
+      'utf8',
+    );
+    this.eventos.set(chave, xml);
+    return { tipo: 'ACEITO', eventoXml: xml, httpStatus: 201 };
+  }
+
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async consultarEvento(
+    _ctx: ContextoChamada,
+    chave: string,
+  ): Promise<ResultadoConsultaEvento> {
+    const xml = this.eventos.get(chave);
+    return xml
+      ? { tipo: 'ENCONTRADO', eventoXml: xml }
+      : { tipo: 'NAO_ENCONTRADO' };
   }
 }

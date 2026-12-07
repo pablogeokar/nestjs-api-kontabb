@@ -15,6 +15,8 @@ export interface PacoteXsd {
   namespace: string;
   /** Arquivo raiz da DPS e demais arquivos carregados em memória. */
   raizDps: string;
+  /** Raiz do pedido de registro de evento. */
+  raizEvento: string;
   arquivos: Readonly<Record<string, string>>;
 }
 
@@ -54,6 +56,7 @@ export const PACOTES_XSD: readonly PacoteXsd[] = [
     obtidoEm: '2026-12-07',
     namespace: NFSE_NAMESPACE,
     raizDps: 'DPS_v1.01.xsd',
+    raizEvento: 'pedRegEvento_v1.01.xsd',
     arquivos: ARQUIVOS_PR_20261124,
   },
   {
@@ -66,6 +69,7 @@ export const PACOTES_XSD: readonly PacoteXsd[] = [
     obtidoEm: '2026-12-07',
     namespace: NFSE_NAMESPACE,
     raizDps: 'DPS_v1.01.xsd',
+    raizEvento: 'pedRegEvento_v1.01.xsd',
     arquivos: {
       ...ARQUIVOS_PR_20261124,
       'tiposSimples_v1.01.xsd':

@@ -18,6 +18,7 @@ describe('CronController.runStorageCleanup', () => {
     { cleanupExpired } as never,
     {} as never,
     {} as never,
+    {} as never,
   );
 
   beforeEach(() => {

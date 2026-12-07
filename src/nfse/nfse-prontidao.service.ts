@@ -119,6 +119,12 @@ export class NfseProntidaoService {
         'A contabilidade ainda precisa concluir a configuração fiscal do emissor.',
       );
     } else {
+      if (perfil?.perfil && perfil.confianca === 'BAIXA') {
+        pend(
+          'REGIME_SEM_COMPROVACAO',
+          'O regime tributário atual não tem histórico com vigência. Registre o perfil fiscal da empresa.',
+        );
+      }
       if (!perfil?.perfil) {
         pend(
           'REGIME_AUSENTE',

@@ -47,6 +47,23 @@ export async function validarDpsXsd(
   versao: string,
   ambiente: NfseAmbiente,
 ): Promise<ResultadoXsd> {
+  return validarXsd(xml, versao, ambiente, 'DPS');
+}
+
+export async function validarEventoXsd(
+  xml: string,
+  versao: string,
+  ambiente: NfseAmbiente,
+): Promise<ResultadoXsd> {
+  return validarXsd(xml, versao, ambiente, 'EVENTO');
+}
+
+async function validarXsd(
+  xml: string,
+  versao: string,
+  ambiente: NfseAmbiente,
+  tipo: 'DPS' | 'EVENTO',
+): Promise<ResultadoXsd> {
   const pacote = pacoteParaVersao(versao, ambiente);
   if (!pacote) {
     return {
@@ -66,9 +83,10 @@ export async function validarDpsXsd(
     return { valido: false, pacote: pacote.id, erros: ['DTD não permitido.'] };
   }
   const arquivos = carregarPacote(pacote);
-  const raiz = arquivos.find((a) => a.fileName === pacote.raizDps)!;
+  const nomeRaiz = tipo === 'DPS' ? pacote.raizDps : pacote.raizEvento;
+  const raiz = arquivos.find((a) => a.fileName === nomeRaiz)!;
   const resultado = await validateXML({
-    xml: [{ fileName: 'dps.xml', contents: xml }],
+    xml: [{ fileName: 'documento.xml', contents: xml }],
     schema: [raiz],
     preload: arquivos.filter((a) => a !== raiz),
     modifyArguments: (args) => ['--nonet', ...args],

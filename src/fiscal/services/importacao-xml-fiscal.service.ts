@@ -229,6 +229,68 @@ export class ImportacaoXmlFiscalService {
   }
 
   /**
+   * Ingestão interna e idempotente da NFS-e emitida pelo módulo de emissão.
+   * Restrita à empresa prestadora: o emitente do XML precisa ser o cliente.
+   * Reusa a mesma persistência, escrituração, fechamento e unicidade da
+   * importação manual. `cancelada` aplica o evento oficial de cancelamento.
+   */
+  async projetarNfseEmitida(input: {
+    clienteId: string;
+    xml: Buffer;
+    cancelada: boolean;
+    actorUserId: string;
+    requestId: string;
+  }): Promise<
+    | { status: 'IMPORTADO' | 'DUPLICADO'; documentoId: string | null }
+    | { status: 'CONFLITO'; motivo: string }
+  > {
+    const target = await this.findClienteById(input.clienteId);
+    if (!target)
+      return { status: 'CONFLITO', motivo: 'EMPRESA_NAO_ENCONTRADA' };
+    const parsed = parseManualFiscalXml(
+      this.normalizeXmlEncoding(this.decodeXml(input.xml)),
+    );
+    if (
+      parsed.status !== 'DOCUMENTO' ||
+      parsed.documento.tipoDocumento !== 'NFSE'
+    ) {
+      return { status: 'CONFLITO', motivo: 'XML_NAO_RECONHECIDO' };
+    }
+    if (parsed.documento.emitenteCnpjCpf !== target.cnpj) {
+      return { status: 'CONFLITO', motivo: 'PRESTADOR_DIVERGENTE' };
+    }
+    let resultado: PersistDocumentResult;
+    try {
+      resultado = await this.persistirDocumento({
+        target,
+        documento: input.cancelada
+          ? { ...parsed.documento, situacao: 'CANCELADA' }
+          : parsed.documento,
+        actorUserId: input.actorUserId,
+        requestId: input.requestId,
+      });
+    } catch (error: unknown) {
+      this.logger.error('nfse_projecao_falhou', error, {
+        requestId: input.requestId,
+        entityType: 'DOCUMENTO_FISCAL',
+        operation: 'projetar_nfse_emitida',
+      });
+      return { status: 'CONFLITO', motivo: 'PERSISTENCIA_FALHOU' };
+    }
+    const [doc] = await this.database.db
+      .select({ id: documentosFiscais.id })
+      .from(documentosFiscais)
+      .where(
+        and(
+          eq(documentosFiscais.clienteId, target.id),
+          eq(documentosFiscais.chaveAcesso, parsed.documento.chaveAcesso),
+        ),
+      )
+      .limit(1);
+    return { status: resultado.status, documentoId: doc?.id ?? null };
+  }
+
+  /**
    * Exclui a movimentação fiscal IMPORTADA MANUALMENTE (nsu = 0) de um mês para
    * que o usuário possa reimportar os XMLs. Documentos obtidos pela distribuição
    * da SEFAZ (nsu > 0) são preservados, pois não seriam recuperáveis pelo

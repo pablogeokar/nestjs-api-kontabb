@@ -58,6 +58,12 @@ export const nfseEmissoes = pgTable(
     dpsXmlHash: varchar('dps_xml_hash', { length: 64 }),
     nfseXmlKey: text('nfse_xml_key'),
     nfseXmlHash: varchar('nfse_xml_hash', { length: 64 }),
+    danfseKey: text('danfse_key'),
+    // Projeção do XML autorizado de produção em documentos_fiscais.
+    projecaoEstado: varchar('projecao_estado', { length: 20 })
+      .notNull()
+      .default('NAO_APLICAVEL'),
+    documentoFiscalId: uuid('documento_fiscal_id'),
     // Novo rascunho derivado de uma rejeição confirmada.
     derivadoDeId: uuid('derivado_de_id'),
     criadoPor: text('criado_por').references(() => user.id, {
@@ -93,6 +99,10 @@ export const nfseEmissoes = pgTable(
     check(
       'chk_nfse_emissoes_estado',
       sql`${table.estado} IN ('RASCUNHO', 'EM_PROCESSAMENTO', 'EM_CONSULTA', 'AUTORIZADA', 'REJEITADA', 'CANCELAMENTO_EM_ANDAMENTO', 'CANCELADA')`,
+    ),
+    check(
+      'chk_nfse_emissoes_projecao',
+      sql`${table.projecaoEstado} IN ('NAO_APLICAVEL', 'PENDENTE', 'CONCLUIDA', 'CONFLITO')`,
     ),
     check('chk_nfse_emissoes_revisao', sql`${table.revisao} >= 1`),
     check(

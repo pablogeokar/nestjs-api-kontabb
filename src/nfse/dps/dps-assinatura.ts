@@ -144,8 +144,15 @@ export function carregarCredencialA1(
   };
 }
 
-/** Assina infDPS e devolve o XML final (bytes a preservar até o envio). */
-export function assinarDps(xml: string, credencial: CredencialA1): string {
+export type ElementoAssinado = 'infDPS' | 'infPedReg';
+
+/** Assina o elemento (infDPS ou infPedReg) e devolve o XML final. */
+export function assinarXml(
+  xml: string,
+  credencial: CredencialA1,
+  elemento: ElementoAssinado,
+): string {
+  const xpath = `//*[local-name(.)='${elemento}']`;
   const sig = new SignedXml({
     privateKey: credencial.chavePrivadaPem,
     publicCert: credencial.certificadoPem,
@@ -153,14 +160,19 @@ export function assinarDps(xml: string, credencial: CredencialA1): string {
     canonicalizationAlgorithm: PERFIL_ASSINATURA.canonicalizacao,
   });
   sig.addReference({
-    xpath: "//*[local-name(.)='infDPS']",
+    xpath,
     digestAlgorithm: PERFIL_ASSINATURA.digest,
     transforms: [...PERFIL_ASSINATURA.transforms],
   });
   sig.computeSignature(xml, {
-    location: { reference: "//*[local-name(.)='infDPS']", action: 'after' },
+    location: { reference: xpath, action: 'after' },
   });
   return sig.getSignedXml();
+}
+
+/** Assina infDPS e devolve o XML final (bytes a preservar até o envio). */
+export function assinarDps(xml: string, credencial: CredencialA1): string {
+  return assinarXml(xml, credencial, 'infDPS');
 }
 
 export interface VerificacaoAssinatura {
@@ -170,13 +182,14 @@ export interface VerificacaoAssinatura {
 
 /**
  * Verifica a forma final assinada sem ambiguidade: uma única Signature, uma
- * única Reference para #Id, um único elemento com esse Id (o infDPS) e
- * assinatura válida com o certificado embutido.
+ * única Reference para #Id, um único elemento com esse Id (o elemento
+ * esperado) e assinatura válida com o certificado informado.
  */
-export function verificarAssinaturaDps(
+export function verificarAssinatura(
   xml: string,
   idEsperado: string,
   certificadoPem: string,
+  elemento: ElementoAssinado,
 ): VerificacaoAssinatura {
   const doc = new DOMParser({
     errorHandler: {
@@ -202,7 +215,7 @@ export function verificarAssinaturaDps(
   const comId = Array.from(doc.getElementsByTagName('*')).filter(
     (n) => n.getAttribute('Id') === idEsperado,
   );
-  if (comId.length !== 1 || comId[0].localName !== 'infDPS') {
+  if (comId.length !== 1 || comId[0].localName !== elemento) {
     return { valida: false, motivo: 'Identificador ambíguo.' };
   }
   const verificador = new SignedXml({ publicCert: certificadoPem });
@@ -217,4 +230,12 @@ export function verificarAssinaturaDps(
       motivo: error instanceof Error ? error.message : 'Assinatura inválida.',
     };
   }
+}
+
+export function verificarAssinaturaDps(
+  xml: string,
+  idEsperado: string,
+  certificadoPem: string,
+): VerificacaoAssinatura {
+  return verificarAssinatura(xml, idEsperado, certificadoPem, 'infDPS');
 }

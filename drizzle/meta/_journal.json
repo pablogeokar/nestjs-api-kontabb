@@ -183,6 +183,13 @@
       "when": 1796685309555,
       "tag": "0025_nfse_reusar_cadastro",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796686069896,
+      "tag": "0026_nfse_worker_eventos",
+      "breakpoints": true
     }
   ]
 }

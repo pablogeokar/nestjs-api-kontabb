@@ -39,6 +39,10 @@ export const nfseEmissorConfiguracoes = pgTable(
     // regApTribSN da DPS (ME/EPP): 1 = SN; 2 = federais SN e ISSQN fora;
     // 3 = federais e ISSQN fora do SN. Obrigatório para SIMPLES_ME_EPP.
     regimeApuracaoSn: smallint('regime_apuracao_sn'),
+    // Cancelamento direto pela API só quando a regra municipal aprovada
+    // permite; caso contrário a WEB mostra a orientação operacional.
+    cancelamentoDireto: boolean('cancelamento_direto').notNull().default(false),
+    orientacaoCancelamento: text('orientacao_cancelamento'),
     // Série aprovada (até 5 dígitos) e primeiro número a reservar.
     serie: varchar('serie', { length: 5 }).notNull(),
     numeroInicial: integer('numero_inicial').notNull().default(1),
