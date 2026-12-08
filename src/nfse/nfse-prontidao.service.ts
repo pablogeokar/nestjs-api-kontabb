@@ -28,6 +28,8 @@ export interface NfseProntidao {
   pendencias: NfsePendencia[];
   /** Dados do prestador lidos do cadastro da empresa (fonte única). */
   cadastro: {
+    razao_social: string;
+    cnpj: string;
     municipio_ibge: string | null;
     inscricao_municipal: string | null;
     regime_tributario: string | null;
@@ -37,6 +39,8 @@ export interface NfseProntidao {
     id: string;
     codigo_tributacao_nacional: string;
     descricao: string;
+    aliquota_iss: string | null;
+    retencao_iss: string;
   }[];
 }
 
@@ -77,6 +81,8 @@ export class NfseProntidaoService {
         id: nfseServicos.id,
         codigo_tributacao_nacional: nfseServicos.codigoTributacaoNacional,
         descricao: nfseServicos.descricao,
+        aliquota_iss: nfseServicos.aliquotaIss,
+        retencao_iss: nfseServicos.retencaoIss,
       })
       .from(nfseServicos)
       .where(
@@ -238,6 +244,8 @@ export class NfseProntidaoService {
       pendencias,
       cadastro: cliente
         ? {
+            razao_social: cliente.razaoSocial,
+            cnpj: cliente.cnpj,
             municipio_ibge: cliente.municipioIbge,
             inscricao_municipal: cliente.inscricaoMunicipal,
             regime_tributario: cliente.regimeTributario,
