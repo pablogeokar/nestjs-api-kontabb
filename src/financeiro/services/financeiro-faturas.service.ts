@@ -19,6 +19,7 @@ import {
   sql,
   type SQL,
   isNull,
+  isNotNull,
 } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
@@ -51,6 +52,7 @@ import {
 } from '../financeiro.utils';
 import type {
   CancelarFaturaDto,
+  ExcluirMovimentacaoDto,
   FiltroFaturasDto,
   GerarFaturaAvulsaDto,
   GerarFaturasLoteDto,
@@ -59,9 +61,17 @@ import { estadoNaCompetencia } from '../contrato-historico';
 
 type Database = DatabaseService['db'];
 type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+type LancamentoNovo = typeof financeiroLancamentos.$inferInsert;
 
 export const TIPO_MENSALIDADE = 'MENSALIDADE';
 export const TIPO_ENCERRAMENTO = 'ENCERRAMENTO_EXERCICIO';
+const ACAO_MOVIMENTACAO_EXCLUIDA = 'FINANCEIRO_MOVIMENTACAO_EXCLUIDA';
+const ENTIDADE_COMPETENCIA = 'FINANCEIRO_COMPETENCIA';
+
+const descricaoMensalidade = (competencia: string) =>
+  `Honorários contábeis - ${competencia}`;
+const descricaoDecimoTerceiro = (competencia: string) =>
+  `Encerramento de exercício (13º) - ${competencia}`;
 
 export interface ResumoGeracaoFaturas {
   totalProcessados: number;
@@ -74,6 +84,22 @@ export interface ResumoGeracaoFaturas {
 interface ItemCalculo {
   natureza: string;
   valor: string;
+}
+
+function cobraDecimoTerceiro(
+  contrato:
+    | Pick<
+        typeof financeiroContratos.$inferSelect,
+        'gera13o' | 'mes13o' | 'valorMensalidade'
+      >
+    | undefined,
+  competencia: string,
+): boolean {
+  return (
+    !!contrato?.gera13o &&
+    contrato.mes13o === Number(competencia.slice(0, 2)) &&
+    toCents(contrato.valorMensalidade) > 0
+  );
 }
 
 function totalizar(itens: ItemCalculo[]) {
@@ -115,7 +141,7 @@ export class FinanceiroFaturasService {
       throw new BadRequestException('Competência inválida. Use MM/AAAA.');
     }
     const hoje = getBahiaDate();
-    const clienteIds = await this.resolverClientesElegiveis(
+    const elegiveis = await this.resolverClientesElegiveis(
       dto.competencia,
       dto.clienteIds,
     );
@@ -128,35 +154,12 @@ export class FinanceiroFaturasService {
       faturasIds: [],
     };
 
-    for (const clienteId of clienteIds) {
+    for (const { clienteId } of elegiveis) {
       resumo.totalProcessados += 1;
 
-      const [existente] = await this.db
-        .select({ id: financeiroFaturas.id })
-        .from(financeiroFaturas)
-        .where(
-          and(
-            eq(financeiroFaturas.clienteId, clienteId),
-            eq(financeiroFaturas.competencia, dto.competencia),
-            ne(financeiroFaturas.status, 'CANCELADA'),
-          ),
-        )
-        .limit(1);
-      if (existente) {
-        this.logger.info('financeiro_fatura_ja_existente', {
-          requestId,
-          operation: 'gerar_faturas_competencia',
-          entityType: 'CLIENTE',
-          entityId: clienteId,
-          competencia: dto.competencia,
-        });
-        resumo.totalPuladas += 1;
-        continue;
-      }
-
       try {
-        const faturaId = await this.db.transaction((tx) =>
-          this.gerarFaturaCliente(
+        const faturasIds = await this.db.transaction((tx) =>
+          this.gerarFaturasCliente(
             tx,
             clienteId,
             dto.competencia,
@@ -165,13 +168,10 @@ export class FinanceiroFaturasService {
             fechamentoEm,
           ),
         );
-        if (faturaId) {
-          resumo.totalGeradas += 1;
-          resumo.faturasIds.push(faturaId);
-          void this.notificarFaturaDisponivel(faturaId);
-        } else {
-          resumo.totalPuladas += 1;
-        }
+        if (!faturasIds.length) resumo.totalPuladas += 1;
+        resumo.totalGeradas += faturasIds.length;
+        resumo.faturasIds.push(...faturasIds);
+        for (const id of faturasIds) void this.notificarFaturaDisponivel(id);
       } catch (error) {
         if (isUniqueViolation(error)) {
           // Outra execução concorrente gerou a fatura: idempotência preservada.
@@ -252,28 +252,75 @@ export class FinanceiroFaturasService {
     return { competencia, ...resumo };
   }
 
-  /** Clientes elegíveis à fatura da competência que ainda não possuem fatura ativa. */
+  /** Clientes elegíveis que ainda têm alguma cobrança a gerar na competência. */
   async contarClientesSemFatura(competencia: string): Promise<number> {
     const elegiveis = await this.resolverClientesElegiveis(competencia);
     if (elegiveis.length === 0) return 0;
-    const faturados = await this.db
-      .select({ clienteId: financeiroFaturas.clienteId })
+    const faturadas = await this.buscarFaturasAtivas(
+      this.db,
+      competencia,
+      elegiveis.map(({ clienteId }) => clienteId),
+    );
+    const regulares = new Set<string>();
+    const decimosTerceiros = new Set<string>();
+    for (const fatura of faturadas) {
+      if (fatura.tipo === 'REGULAR') regulares.add(fatura.clienteId);
+      if (fatura.cobreDecimoTerceiro) decimosTerceiros.add(fatura.clienteId);
+    }
+    return elegiveis.filter(
+      ({ clienteId, temDecimoTerceiro }) =>
+        !regulares.has(clienteId) ||
+        (temDecimoTerceiro && !decimosTerceiros.has(clienteId)),
+    ).length;
+  }
+
+  private buscarFaturasAtivas(
+    db: Database | Tx,
+    competencia: string,
+    clienteIds: string[],
+  ) {
+    // Cobranças antigas podem conter o 13º na fatura regular.
+    const lancamentoDecimoTerceiro = db
+      .select({ id: financeiroLancamentos.id })
+      .from(financeiroLancamentos)
+      .innerJoin(
+        financeiroTiposLancamento,
+        eq(
+          financeiroLancamentos.tipoLancamentoId,
+          financeiroTiposLancamento.id,
+        ),
+      )
+      .where(
+        and(
+          eq(financeiroLancamentos.faturaId, financeiroFaturas.id),
+          eq(financeiroLancamentos.status, 'FATURADO'),
+          eq(financeiroLancamentos.natureza, 'DEBITO'),
+          isNull(financeiroLancamentos.contratoItemId),
+          eq(financeiroTiposLancamento.codigo, TIPO_ENCERRAMENTO),
+        ),
+      );
+    return db
+      .select({
+        clienteId: financeiroFaturas.clienteId,
+        tipo: financeiroFaturas.tipo,
+        cobreDecimoTerceiro: sql<boolean>`
+          ${financeiroFaturas.tipo} = 'DECIMO_TERCEIRO' OR EXISTS (${lancamentoDecimoTerceiro})
+        `,
+      })
       .from(financeiroFaturas)
       .where(
         and(
           eq(financeiroFaturas.competencia, competencia),
           ne(financeiroFaturas.status, 'CANCELADA'),
-          inArray(financeiroFaturas.clienteId, elegiveis),
+          inArray(financeiroFaturas.clienteId, clienteIds),
         ),
       );
-    const comFatura = new Set(faturados.map((f) => f.clienteId));
-    return elegiveis.filter((id) => !comFatura.has(id)).length;
   }
 
   private async resolverClientesElegiveis(
     competencia: string,
     clienteIds?: string[],
-  ): Promise<string[]> {
+  ) {
     const filtroClientes = clienteIds?.length
       ? inArray(clientes.id, clienteIds)
       : undefined;
@@ -305,7 +352,7 @@ export class FinanceiroFaturasService {
         ),
       )
       .orderBy(asc(clientes.razaoSocial));
-    const elegiveis: string[] = [];
+    const elegiveis: { clienteId: string; temDecimoTerceiro: boolean }[] = [];
     for (const row of rows) {
       const [pendente] = await this.db
         .select({ id: financeiroLancamentos.id })
@@ -318,25 +365,32 @@ export class FinanceiroFaturasService {
           ),
         )
         .limit(1);
-      if (pendente) {
-        elegiveis.push(row.id);
-        continue;
-      }
       const [atual] = await this.db
         .select()
         .from(financeiroContratos)
         .where(eq(financeiroContratos.clienteId, row.id))
         .limit(1);
-      if (!atual) continue;
-      const estado = await estadoNaCompetencia(this.db, atual.id, competencia);
+      const estado = atual
+        ? await estadoNaCompetencia(this.db, atual.id, competencia)
+        : null;
       const vigente = estado?.contrato ?? atual;
       if (
-        !vigente.ativo ||
+        !vigente?.ativo ||
         (vigente.dataInicio &&
           competenciaIndex(competencia) <
             competenciaIndex(competenciaDeData(vigente.dataInicio)))
-      )
+      ) {
+        if (pendente)
+          elegiveis.push({ clienteId: row.id, temDecimoTerceiro: false });
         continue;
+      }
+      if (pendente || toCents(vigente.valorMensalidade) > 0) {
+        elegiveis.push({
+          clienteId: row.id,
+          temDecimoTerceiro: cobraDecimoTerceiro(vigente, competencia),
+        });
+        continue;
+      }
       const itens: Array<{
         ativo: boolean;
         competenciaInicio: string | null;
@@ -348,12 +402,11 @@ export class FinanceiroFaturasService {
           .from(financeiroContratosItens)
           .where(
             and(
-              eq(financeiroContratosItens.contratoId, atual.id),
+              eq(financeiroContratosItens.contratoId, vigente.id),
               isNull(financeiroContratosItens.removidoEm),
             ),
           ));
       if (
-        toCents(vigente.valorMensalidade) > 0 ||
         itens.some(
           (item) =>
             item.ativo &&
@@ -364,7 +417,7 @@ export class FinanceiroFaturasService {
             ),
         )
       )
-        elegiveis.push(row.id);
+        elegiveis.push({ clienteId: row.id, temDecimoTerceiro: false });
     }
     return elegiveis;
   }
@@ -377,16 +430,14 @@ export class FinanceiroFaturasService {
     return new Map(rows.map((row) => [row.codigo, row]));
   }
 
-  /** Gera a fatura de um cliente. Retorna null quando não há nada a faturar. */
-  private async gerarFaturaCliente(
+  private async gerarFaturasCliente(
     tx: Tx,
     clienteId: string,
     competencia: string,
     hoje: string,
     userId?: string,
     fechamentoEm?: string,
-  ): Promise<string | null> {
-    const mes = Number(competencia.slice(0, 2));
+  ): Promise<string[]> {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtext(${`financeiro_contrato:${clienteId}`}))`,
     );
@@ -423,8 +474,15 @@ export class FinanceiroFaturasService {
           (dia === ultimoDia && contrato.diaFechamento > dia)
         )
       )
-        return null;
+        return [];
     }
+
+    const ativas = await this.buscarFaturasAtivas(tx, competencia, [clienteId]);
+    const gerarRegular = !ativas.some((f) => f.tipo === 'REGULAR');
+    const temDecimoTerceiro = cobraDecimoTerceiro(contrato, competencia);
+    const gerarDecimoTerceiro =
+      temDecimoTerceiro && !ativas.some((f) => f.cobreDecimoTerceiro);
+    if (!gerarRegular && !gerarDecimoTerceiro) return [];
 
     const pendentes = await tx
       .select()
@@ -439,52 +497,43 @@ export class FinanceiroFaturasService {
       .for('update');
 
     const mensalidadeCents = toCents(contrato?.valorMensalidade);
-    const automaticos: Array<typeof financeiroLancamentos.$inferInsert> = [];
-
-    if (contrato && mensalidadeCents > 0) {
-      const tipos = await this.obterTiposPorCodigo(tx, [
-        TIPO_MENSALIDADE,
-        TIPO_ENCERRAMENTO,
-      ]);
+    const gerarMensalidade = gerarRegular && mensalidadeCents > 0;
+    const tipos = await this.obterTiposPorCodigo(tx, [
+      ...(gerarMensalidade ? [TIPO_MENSALIDADE] : []),
+      ...(temDecimoTerceiro ? [TIPO_ENCERRAMENTO] : []),
+    ]);
+    const encerramento = tipos.get(TIPO_ENCERRAMENTO);
+    const ehDecimoTerceiro = (l: LancamentoNovo) =>
+      l.tipoLancamentoId === encerramento?.id &&
+      !l.contratoItemId &&
+      l.natureza === 'DEBITO';
+    const base = {
+      clienteId,
+      competencia,
+      natureza: 'DEBITO',
+      valor: fromCents(mensalidadeCents),
+      dataLancamento: hoje,
+      status: 'PENDENTE',
+      criadoPor: userId ?? null,
+    };
+    const automaticos: LancamentoNovo[] = [];
+    if (gerarMensalidade) {
       const mensalidade = tipos.get(TIPO_MENSALIDADE);
-      const encerramento = tipos.get(TIPO_ENCERRAMENTO);
       if (!mensalidade) {
         throw new BadRequestException(
           'Tipo de lançamento MENSALIDADE não cadastrado. Execute o seed financeiro.',
         );
       }
-      const base = {
-        clienteId,
-        competencia,
-        natureza: 'DEBITO',
-        valor: fromCents(mensalidadeCents),
-        dataLancamento: hoje,
-        status: 'PENDENTE',
-        criadoPor: userId ?? null,
-      };
       if (!pendentes.some((l) => l.tipoLancamentoId === mensalidade.id)) {
         automaticos.push({
           ...base,
           tipoLancamentoId: mensalidade.id,
-          descricao: `Honorários contábeis - ${competencia}`,
+          descricao: descricaoMensalidade(competencia),
         });
-      }
-      if (contrato.gera13o && contrato.mes13o === mes) {
-        if (!encerramento) {
-          throw new BadRequestException(
-            'Tipo de lançamento ENCERRAMENTO_EXERCICIO não cadastrado. Execute o seed financeiro.',
-          );
-        }
-        if (!pendentes.some((l) => l.tipoLancamentoId === encerramento.id)) {
-          automaticos.push({
-            ...base,
-            tipoLancamentoId: encerramento.id,
-            descricao: `Encerramento de exercício (13º) - ${competencia}`,
-          });
-        }
       }
     }
 
+    const fixosVigentes: LancamentoNovo[] = [];
     if (contrato) {
       const fixos = estado
         ? estado.itens
@@ -517,12 +566,11 @@ export class FinanceiroFaturasService {
             competencia,
             item.competenciaInicio,
             item.competenciaFim,
-          ) ||
-          pendentes.some((l) => l.contratoItemId === item.id)
+          )
         ) {
           continue;
         }
-        automaticos.push({
+        fixosVigentes.push({
           clienteId,
           competencia,
           tipoLancamentoId: item.tipoLancamentoId,
@@ -537,30 +585,96 @@ export class FinanceiroFaturasService {
       }
     }
 
-    const itens: ItemCalculo[] = [...pendentes, ...automaticos].map((l) => ({
+    const dadosFatura = {
+      clienteId,
+      competencia,
+      dataEmissao: hoje,
+      dataVencimento: calcularVencimento(
+        competencia,
+        contrato?.diaVencimento ?? 10,
+      ),
+      criadoPor: userId ?? null,
+    };
+    const ids: string[] = [];
+    if (gerarRegular) {
+      const id = await this.persistirFatura(
+        tx,
+        { ...dadosFatura, tipo: 'REGULAR' },
+        pendentes.filter((l) => !ehDecimoTerceiro(l)),
+        [
+          ...automaticos,
+          ...fixosVigentes.filter(
+            (fixo) =>
+              !pendentes.some((l) => l.contratoItemId === fixo.contratoItemId),
+          ),
+        ],
+      );
+      if (id) ids.push(id);
+    }
+    if (gerarDecimoTerceiro) {
+      if (!encerramento) {
+        throw new BadRequestException(
+          'Tipo de lançamento ENCERRAMENTO_EXERCICIO não cadastrado. Execute o seed financeiro.',
+        );
+      }
+      const pendentesDecimoTerceiro = pendentes.filter(ehDecimoTerceiro);
+      const itensDecimoTerceiro = [...fixosVigentes];
+      if (!pendentesDecimoTerceiro.length) {
+        itensDecimoTerceiro.unshift({
+          ...base,
+          tipoLancamentoId: encerramento.id,
+          descricao: descricaoDecimoTerceiro(competencia),
+        });
+      }
+      const id = await this.persistirFatura(
+        tx,
+        { ...dadosFatura, tipo: 'DECIMO_TERCEIRO' },
+        pendentesDecimoTerceiro,
+        itensDecimoTerceiro,
+      );
+      if (id) ids.push(id);
+    }
+    return ids;
+  }
+
+  private async persistirFatura(
+    tx: Tx,
+    dados: Pick<
+      typeof financeiroFaturas.$inferSelect,
+      | 'clienteId'
+      | 'competencia'
+      | 'tipo'
+      | 'dataEmissao'
+      | 'dataVencimento'
+      | 'criadoPor'
+    >,
+    pendentes: Array<
+      Pick<
+        typeof financeiroLancamentos.$inferSelect,
+        'id' | 'natureza' | 'valor'
+      >
+    >,
+    automaticos: LancamentoNovo[],
+  ): Promise<string | null> {
+    const itens = [...pendentes, ...automaticos].map((l) => ({
       natureza: l.natureza ?? 'DEBITO',
       valor: String(l.valor),
     }));
     const totais = totalizar(itens);
     if (itens.length === 0 || totais.liquido === 0) return null;
 
-    const diaVencimento = contrato?.diaVencimento ?? 10;
-    const dataVencimento = calcularVencimento(competencia, diaVencimento);
-    const numero = await this.proximoNumero(tx, competencia);
+    const numero = await this.proximoNumero(tx, dados.competencia);
 
     const [fatura] = await tx
       .insert(financeiroFaturas)
       .values({
+        ...dados,
         numero,
-        clienteId,
-        competencia,
-        dataEmissao: hoje,
-        dataVencimento,
         valorBruto: fromCents(totais.bruto),
         valorDescontos: fromCents(totais.descontos),
         valorLiquido: fromCents(totais.liquido),
-        status: dataVencimento < hoje ? 'VENCIDA' : 'PENDENTE',
-        criadoPor: userId ?? null,
+        status:
+          dados.dataVencimento < dados.dataEmissao ? 'VENCIDA' : 'PENDENTE',
       })
       .returning({ id: financeiroFaturas.id });
 
@@ -597,6 +711,7 @@ export class FinanceiroFaturasService {
       const [fatura] = await this.db
         .select({
           numero: financeiroFaturas.numero,
+          tipo: financeiroFaturas.tipo,
           competencia: financeiroFaturas.competencia,
           dataVencimento: financeiroFaturas.dataVencimento,
           valorLiquido: financeiroFaturas.valorLiquido,
@@ -625,6 +740,7 @@ export class FinanceiroFaturasService {
         competencia: fatura.competencia,
         dataVencimento: fatura.dataVencimento,
         valorLiquido: fatura.valorLiquido,
+        decimoTerceiro: fatura.tipo === 'DECIMO_TERCEIRO',
       });
       this.logger.info('financeiro_fatura_notificacao', {
         operation: 'notificar_fatura_disponivel',
@@ -643,11 +759,7 @@ export class FinanceiroFaturasService {
 
   /** Número sequencial por competência: FAT-AAAAMM-0001 (serializado por lock). */
   private async proximoNumero(tx: Tx, competencia: string): Promise<string> {
-    const [mes, ano] = competencia.split('/');
-    const prefixo = `FAT-${ano}${mes}`;
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`financeiro_fatura_numero:${prefixo}`}))`,
-    );
+    const prefixo = await this.travarNumeracao(tx, competencia);
     const [row] = await tx
       .select({
         maximo: sql<
@@ -656,8 +768,31 @@ export class FinanceiroFaturasService {
       })
       .from(financeiroFaturas)
       .where(like(financeiroFaturas.numero, `${prefixo}-%`));
-    const sequencia = (row?.maximo ?? 0) + 1;
+    const [excluidas] = await tx
+      .select({
+        maximo: sql<
+          number | null
+        >`max((${eventosAuditoria.dados}->>'ultimaSequencia')::int)`,
+      })
+      .from(eventosAuditoria)
+      .where(
+        and(
+          eq(eventosAuditoria.entidadeTipo, ENTIDADE_COMPETENCIA),
+          eq(eventosAuditoria.entidadeId, competencia),
+          eq(eventosAuditoria.acao, ACAO_MOVIMENTACAO_EXCLUIDA),
+        ),
+      );
+    const sequencia = Math.max(row?.maximo ?? 0, excluidas?.maximo ?? 0) + 1;
     return `${prefixo}-${String(sequencia).padStart(4, '0')}`;
+  }
+
+  private async travarNumeracao(tx: Tx, competencia: string): Promise<string> {
+    const [mes, ano] = competencia.split('/');
+    const prefixo = `FAT-${ano}${mes}`;
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`financeiro_fatura_numero:${prefixo}`}))`,
+    );
+    return prefixo;
   }
 
   // ───────────────────────────── Fatura avulsa ─────────────────────────────
@@ -703,6 +838,9 @@ export class FinanceiroFaturasService {
 
     try {
       const faturaId = await this.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtext(${`financeiro_contrato:${dto.clienteId}`}))`,
+        );
         const [existente] = await tx
           .select({ id: financeiroFaturas.id })
           .from(financeiroFaturas)
@@ -710,6 +848,7 @@ export class FinanceiroFaturasService {
             and(
               eq(financeiroFaturas.clienteId, dto.clienteId),
               eq(financeiroFaturas.competencia, dto.competencia),
+              eq(financeiroFaturas.tipo, 'REGULAR'),
               ne(financeiroFaturas.status, 'CANCELADA'),
             ),
           )
@@ -1032,7 +1171,140 @@ export class FinanceiroFaturasService {
     return { data, total: count };
   }
 
-  // ───────────────────────────── Cancelamento ─────────────────────────────
+  // ─────────────────────── Exclusão e cancelamento ─────────────────────────
+
+  async excluirMovimentacao(
+    { competencia, motivo }: ExcluirMovimentacaoDto,
+    userId: string,
+    requestId?: string,
+  ) {
+    const resultado = await this.db.transaction(async (tx) => {
+      const prefixo = await this.travarNumeracao(tx, competencia);
+      // As baixas usam o mesmo bloqueio por fatura antes de registrar pagamentos.
+      const ativas = await tx
+        .select({
+          id: financeiroFaturas.id,
+          numero: financeiroFaturas.numero,
+          clienteId: financeiroFaturas.clienteId,
+          tipo: financeiroFaturas.tipo,
+          status: financeiroFaturas.status,
+          valorLiquido: financeiroFaturas.valorLiquido,
+          valorPago: financeiroFaturas.valorPago,
+        })
+        .from(financeiroFaturas)
+        .where(
+          and(
+            eq(financeiroFaturas.competencia, competencia),
+            ne(financeiroFaturas.status, 'CANCELADA'),
+          ),
+        )
+        .orderBy(asc(financeiroFaturas.id))
+        .for('update');
+
+      const emAberto = ativas.filter(
+        (f) =>
+          (f.status === 'PENDENTE' || f.status === 'VENCIDA') &&
+          toCents(f.valorPago) === 0,
+      );
+      const baixas = emAberto.length
+        ? await tx
+            .selectDistinct({ faturaId: financeiroBaixas.faturaId })
+            .from(financeiroBaixas)
+            .where(
+              inArray(
+                financeiroBaixas.faturaId,
+                emAberto.map((f) => f.id),
+              ),
+            )
+        : [];
+      const comHistoricoDeBaixa = new Set(
+        baixas.map((baixa) => baixa.faturaId),
+      );
+      const excluidas = emAberto.filter((f) => !comHistoricoDeBaixa.has(f.id));
+      const resumo = {
+        competencia,
+        totalExcluidas: excluidas.length,
+        totalPreservadas: ativas.length - excluidas.length,
+      };
+      if (!excluidas.length) return resumo;
+
+      const ids = excluidas.map((f) => f.id);
+      const automaticos = await this.obterTiposPorCodigo(tx, [
+        TIPO_MENSALIDADE,
+        TIPO_ENCERRAMENTO,
+      ]);
+      const mensalidade = automaticos.get(TIPO_MENSALIDADE);
+      const encerramento = automaticos.get(TIPO_ENCERRAMENTO);
+      const lancamentosDasFaturas = inArray(
+        financeiroLancamentos.faturaId,
+        ids,
+      );
+      // Os lançamentos base legados são identificados pelo tipo e pela descrição da geração.
+      await tx
+        .delete(financeiroLancamentos)
+        .where(
+          and(
+            lancamentosDasFaturas,
+            or(
+              isNotNull(financeiroLancamentos.contratoItemId),
+              mensalidade
+                ? and(
+                    eq(financeiroLancamentos.tipoLancamentoId, mensalidade.id),
+                    eq(
+                      financeiroLancamentos.descricao,
+                      descricaoMensalidade(competencia),
+                    ),
+                  )
+                : undefined,
+              encerramento
+                ? and(
+                    eq(financeiroLancamentos.tipoLancamentoId, encerramento.id),
+                    eq(
+                      financeiroLancamentos.descricao,
+                      descricaoDecimoTerceiro(competencia),
+                    ),
+                  )
+                : undefined,
+            ),
+          ),
+        );
+      await tx
+        .update(financeiroLancamentos)
+        .set({ status: 'PENDENTE', faturaId: null, atualizadoEm: sql`NOW()` })
+        .where(
+          and(
+            lancamentosDasFaturas,
+            eq(financeiroLancamentos.status, 'FATURADO'),
+          ),
+        );
+      await tx
+        .delete(financeiroFaturas)
+        .where(inArray(financeiroFaturas.id, ids));
+
+      let ultimaSequencia = 0;
+      for (const { numero } of excluidas) {
+        const sufixo = numero.slice(prefixo.length + 1);
+        if (numero.startsWith(`${prefixo}-`) && /^\d+$/.test(sufixo)) {
+          ultimaSequencia = Math.max(ultimaSequencia, Number(sufixo));
+        }
+      }
+      await tx.insert(eventosAuditoria).values({
+        atorUserId: userId,
+        acao: ACAO_MOVIMENTACAO_EXCLUIDA,
+        entidadeTipo: ENTIDADE_COMPETENCIA,
+        entidadeId: competencia,
+        dados: { ...resumo, motivo, ultimaSequencia, faturas: excluidas },
+      });
+      return resumo;
+    });
+    this.logger.info('financeiro_movimentacao_excluida', {
+      requestId,
+      userId,
+      operation: 'excluir_movimentacao_financeira',
+      ...resultado,
+    });
+    return resultado;
+  }
 
   async cancelar(id: string, dto: CancelarFaturaDto, userId: string) {
     await this.db.transaction(async (tx) => {

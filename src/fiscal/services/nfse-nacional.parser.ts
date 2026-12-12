@@ -90,7 +90,9 @@ export function parseNfseNacionalXml(
   const dps = asRecord(asRecord(inf.DPS)?.infDPS);
   if (!dps) return null;
 
-  const chave = /^NFS(\d{50})$/.exec(text(inf['@_Id']))?.[1] ?? '';
+  // 1.01: chave numérica; 1.02 (NT 009, item 2.17) e CNPJ alfanumérico
+  // admitem letras. Após o formato, a chave é tratada como opaca.
+  const chave = /^NFS([0-9A-Z]{50})$/.exec(text(inf['@_Id']))?.[1] ?? '';
   const numeroDocumento = text(inf.nNFSe);
   const statusProcessamento = text(inf.cStat);
   if (
@@ -238,7 +240,9 @@ export function parseNfseNacionalXml(
     codigoTributacaoNacional: cTribNac,
     codigoNbs: text(cServ?.cNBS),
     numeroDfse: text(inf.nDFSe),
-    chaveSubstituida: /^\d{50}$/.test(text(asRecord(dps.subst)?.chSubstda))
+    chaveSubstituida: /^[0-9A-Z]{50}$/.test(
+      text(asRecord(dps.subst)?.chSubstda),
+    )
       ? text(asRecord(dps.subst)?.chSubstda)
       : undefined,
   };

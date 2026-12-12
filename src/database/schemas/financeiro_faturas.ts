@@ -23,6 +23,12 @@ export const financeiroFaturas = pgTable(
       .notNull()
       .references(() => clientes.id, { onDelete: 'cascade' }),
     competencia: varchar('competencia', { length: 7 }).notNull(),
+    tipo: varchar('tipo', {
+      length: 20,
+      enum: ['REGULAR', 'DECIMO_TERCEIRO'],
+    })
+      .notNull()
+      .default('REGULAR'),
     dataEmissao: date('data_emissao').notNull(),
     dataVencimento: date('data_vencimento').notNull(),
     valorBruto: numeric('valor_bruto', { precision: 12, scale: 2 })
@@ -52,8 +58,8 @@ export const financeiroFaturas = pgTable(
   },
   (table) => [
     uniqueIndex('uidx_fin_faturas_numero').on(table.numero),
-    uniqueIndex('uidx_fin_faturas_cliente_competencia')
-      .on(table.clienteId, table.competencia)
+    uniqueIndex('uidx_fin_faturas_cliente_competencia_tipo')
+      .on(table.clienteId, table.competencia, table.tipo)
       .where(sql`${table.status} <> 'CANCELADA'`),
     index('idx_fin_faturas_cliente_id').on(table.clienteId),
     index('idx_fin_faturas_competencia').on(table.competencia),
@@ -66,6 +72,10 @@ export const financeiroFaturas = pgTable(
     check(
       'chk_fin_faturas_status',
       sql`${table.status} IN ('PENDENTE', 'PARCIALMENTE_PAGA', 'PAGA', 'VENCIDA', 'CANCELADA')`,
+    ),
+    check(
+      'chk_fin_faturas_tipo',
+      sql`${table.tipo} IN ('REGULAR', 'DECIMO_TERCEIRO')`,
     ),
     check(
       'chk_fin_faturas_valores',

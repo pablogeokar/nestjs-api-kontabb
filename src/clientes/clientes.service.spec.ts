@@ -277,6 +277,7 @@ describe('ClientesService - configuração fiscal', () => {
         cnpj: '12345678901',
         cpf: '12345678901',
         emails: ['pessoa@example.com'],
+        contadorId: null,
       }),
     ).resolves.toEqual({
       ok: true,

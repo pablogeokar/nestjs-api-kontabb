@@ -104,6 +104,7 @@ export class MailService {
     competencia: string;
     dataVencimento: string;
     valorLiquido: string;
+    decimoTerceiro: boolean;
   }): Promise<boolean> {
     const {
       to,
@@ -112,6 +113,7 @@ export class MailService {
       competencia,
       dataVencimento,
       valorLiquido,
+      decimoTerceiro,
     } = params;
     if (!this.apiToken) {
       this.logger.warn('mailtrap_not_configured', {
@@ -128,13 +130,17 @@ export class MailService {
     const vencimento = this.formatDueDate(dataVencimento);
     const valor = this.formatCurrency(valorLiquido);
     const link = `${this.portalUrl.replace(/\/+$/, '')}/cliente/financeiro`;
+    const cobranca = decimoTerceiro
+      ? 'da 13ª mensalidade'
+      : 'de prestação de serviços contábeis';
     const payload = {
       from: { email: this.senderEmail, name: this.senderName },
       to: recipients,
-      subject: `Fatura disponível · Competência ${competencia}`,
-      text: `Olá, ${clientName}\n\nA fatura de prestação de serviços contábeis está disponível para consulta na Área do Cliente.\n\nFatura: ${numero}\nCompetência: ${competencia}\nVencimento: ${vencimento}\nValor total: R$ ${valor}\n\nAcesse a Área do Cliente para consultar: ${link}\n\nAviso: Nunca enviamos documentos em anexo por e-mail.\n\n—\nKontabb · Contabilidade Borges`,
+      subject: `Fatura disponível · ${decimoTerceiro ? '13ª mensalidade · ' : ''}Competência ${competencia}`,
+      text: `Olá, ${clientName}\n\nA fatura ${cobranca} está disponível para consulta na Área do Cliente.\n\nFatura: ${numero}\nCompetência: ${competencia}\nVencimento: ${vencimento}\nValor total: R$ ${valor}\n\nAcesse a Área do Cliente para consultar: ${link}\n\nAviso: Nunca enviamos documentos em anexo por e-mail.\n\n—\nKontabb · Contabilidade Borges`,
       html: this.buildFaturaDisponivelHtml({
         clientName,
+        cobranca,
         numero,
         competencia,
         vencimento,
@@ -883,18 +889,27 @@ export class MailService {
 
   private buildFaturaDisponivelHtml(params: {
     clientName: string;
+    cobranca: string;
     numero: string;
     competencia: string;
     vencimento: string;
     valor: string;
     link: string;
   }): string {
-    const { clientName, numero, competencia, vencimento, valor, link } = params;
+    const {
+      clientName,
+      cobranca,
+      numero,
+      competencia,
+      vencimento,
+      valor,
+      link,
+    } = params;
     const esc = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const bodyContent = `
       <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Olá, ${esc(clientName)}</p>
-      <p style="color:#5F6B7A;line-height:1.6;">A fatura de prestação de serviços contábeis está disponível para consulta na Área do Cliente.</p>
+      <p style="color:#5F6B7A;line-height:1.6;">A fatura ${esc(cobranca)} está disponível para consulta na Área do Cliente.</p>
       <table width="100%" style="background:#f5f7fa;border:1px solid #e8ecf2;border-radius:12px;margin:20px 0;"><tr><td style="padding:24px;">
         <span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Fatura</span><br>
         <span style="font-size:16px;font-weight:700;color:#0B1F3A;">${esc(numero)}</span>

@@ -17,13 +17,21 @@ import { SessionTokenService } from '../../auth/session-token.service';
 import { AppLogger } from '../../common/logger.service';
 import type { Request } from 'express';
 
-describe('rotas de reajustes e aditivos (HTTP e autorização)', () => {
+describe('FinanceiroAdminController (HTTP e autorização)', () => {
   let app: INestApplication;
   let base: string;
+  let exclusaoUrl: string;
   const contratos = {
     listarAditivos: jest.fn().mockResolvedValue([]),
     previaReajuste: jest.fn().mockResolvedValue({ valorNovo: '990.00' }),
     reajustar: jest.fn().mockResolvedValue({ versao: 2 }),
+  };
+  const faturas = {
+    excluirMovimentacao: jest.fn().mockResolvedValue({
+      competencia: '12/2026',
+      totalExcluidas: 2,
+      totalPreservadas: 1,
+    }),
   };
   const clienteId = 'c0512240-4322-4bca-8e14-e3326f6d33c7';
   const payload = {
@@ -63,8 +71,8 @@ describe('rotas de reajustes e aditivos (HTTP e autorização)', () => {
           },
         },
         { provide: FinanceiroContratosService, useValue: contratos },
+        { provide: FinanceiroFaturasService, useValue: faturas },
         ...[
-          FinanceiroFaturasService,
           FinanceiroTiposService,
           FinanceiroLancamentosService,
           FinanceiroBaixasService,
@@ -86,7 +94,9 @@ describe('rotas de reajustes e aditivos (HTTP e autorização)', () => {
     );
     app.setGlobalPrefix('api');
     await app.listen(0, '127.0.0.1');
-    base = `${await app.getUrl()}/api/admin/financeiro/contratos/cliente/${clienteId}`;
+    const financeiroUrl = `${await app.getUrl()}/api/admin/financeiro`;
+    base = `${financeiroUrl}/contratos/cliente/${clienteId}`;
+    exclusaoUrl = `${financeiroUrl}/faturas/movimentacao`;
   });
   afterAll(async () => app.close());
   beforeEach(() => jest.clearAllMocks());
@@ -145,5 +155,57 @@ describe('rotas de reajustes e aditivos (HTTP e autorização)', () => {
       expect(response.status).toBe(400);
     }
     expect(contratos.reajustar).not.toHaveBeenCalled();
+  });
+
+  describe('exclusão de movimentação', () => {
+    function excluir(body: unknown, token?: string) {
+      return fetch(exclusaoUrl, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    }
+
+    const body = {
+      competencia: '12/2026',
+      motivo: '  Corrigir o faturamento  ',
+    };
+
+    it.each([undefined, 'CLIENTE'])(
+      'recusa acesso fora da equipe (%s)',
+      async (token) => {
+        expect((await excluir(body, token)).status).toBe(token ? 403 : 401);
+        expect(faturas.excluirMovimentacao).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['ADMIN', 'COLABORADOR'])(
+      'valida o ator e retorna o resumo (%s)',
+      async (token) => {
+        const resposta = await excluir(body, token);
+        expect(resposta.status).toBe(200);
+        expect(await resposta.json()).toMatchObject({
+          totalExcluidas: 2,
+          totalPreservadas: 1,
+        });
+        expect(faturas.excluirMovimentacao).toHaveBeenCalledWith(
+          { competencia: '12/2026', motivo: 'Corrigir o faturamento' },
+          'actor-test',
+          'test-request',
+        );
+      },
+    );
+
+    it.each([
+      { ...body, competencia: '2026-12' },
+      { ...body, motivo: '      ' },
+      { ...body, status: 'PAGA' },
+    ])('recusa dados inválidos antes de chamar o serviço', async (dados) => {
+      expect((await excluir(dados, 'ADMIN')).status).toBe(400);
+      expect(faturas.excluirMovimentacao).not.toHaveBeenCalled();
+    });
   });
 });

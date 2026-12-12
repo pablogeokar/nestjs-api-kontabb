@@ -165,6 +165,7 @@ import { RecuperacaoPortalService } from './services/recuperacao-portal.service'
   ],
   exports: [
     CertificadoService,
+    ImportacaoXmlFiscalService,
     DistribuicaoDfeService,
     FiscalCronService,
     CfopService,
