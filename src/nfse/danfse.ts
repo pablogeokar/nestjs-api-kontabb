@@ -12,7 +12,7 @@ import {
 type Pdf = PDFKit.PDFDocument;
 
 export type { OpcoesDanfse } from './danfse-dados';
-export const REVISAO_DANFSE = 'v2-1';
+export const REVISAO_DANFSE = 'v2-1-r2';
 export const URL_CONSULTA_PUBLICA =
   'https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=';
 
@@ -33,6 +33,7 @@ const TOPO_CORPO = TOPO_IDENTIFICACAO + 4 * ALTURA_LINHA_ID;
 const ALTURA_CANHOTO = 21;
 const MARGEM_CANHOTO = 25;
 const LARGURA_TEXTO = LARGURA - 2 * RECUO;
+// Versão horizontal distribuída na biblioteca de documentação do Portal da NFS-e.
 const LOGO = join(ASSETS_DANFSE, 'logo-nfse.png');
 
 function textoCurto(valor: string, limite: number): string {
@@ -69,9 +70,10 @@ function medirLinha(doc: Pdf, linha: LinhaDanfse): number {
       .fontSize(campo.valor === undefined ? 7 : 6);
     const alturaRotulo = textoMedido(titulo, campo.rotulo, largura);
     const conteudo = doc.font(FONTE).fontSize(7);
-    const alturaValor = campo.valor === undefined
-      ? 0
-      : textoMedido(conteudo, campo.valor || '-', largura);
+    const alturaValor =
+      campo.valor === undefined
+        ? 0
+        : textoMedido(conteudo, campo.valor || '-', largura);
     altura = Math.max(altura, alturaRotulo + alturaValor);
   }
   return Math.max(altura + 3, 11);
@@ -88,7 +90,8 @@ function desenharLinha(
   for (const campo of linha) {
     const largura = COLUNA * (campo?.colunas ?? 1);
     if (campo) {
-      if (campo.destaque) doc.rect(x, y, largura, altura).fill(CINZA);
+      if (campo.destaque)
+        doc.rect(x, y + 0.3, largura, altura - 0.6).fill(CINZA);
       const larguraTexto = largura - RECUO * 2;
       doc
         .fillColor('black')
@@ -192,7 +195,7 @@ function desenharQr(doc: Pdf, url: string) {
 }
 
 function cabecalho(doc: Pdf, dados: ReturnType<typeof dadosDanfse>) {
-  doc.rect(ESQUERDA, 8.5, LARGURA, 31.5).fill(CINZA);
+  doc.rect(ESQUERDA, 8.5, LARGURA, 32.5).fill(CINZA);
   doc.image(LOGO, ESQUERDA + RECUO, 11, { width: 114 });
   doc.fillColor('black').font(NEGRITO).fontSize(9);
   const tituloX = ESQUERDA + COLUNA;
@@ -216,17 +219,17 @@ function cabecalho(doc: Pdf, dados: ReturnType<typeof dadosDanfse>) {
   const x = ESQUERDA + COLUNA * 3 + RECUO;
   const largura = COLUNA - RECUO * 2;
   const municipio = dados.municipio ? `Município: ${dados.municipio}` : '';
-  escrever(doc, municipio, x, 10.5, largura);
+  escrever(doc, municipio, x, 8.5, largura);
   const alturaMunicipio = textoMedido(doc, municipio, largura);
   doc.fontSize(6);
   escrever(
     doc,
     `Ambiente Gerador: ${dados.ambienteGerador || '-'}\nTipo de Ambiente: ${dados.ambiente || '-'}`,
     x,
-    10.5 + alturaMunicipio,
+    8.5 + alturaMunicipio,
     largura,
   );
-  divisoria(doc, 40);
+  divisoria(doc, 41);
   dados.identificacao.forEach((linha, i) =>
     desenharLinha(
       doc,
@@ -321,10 +324,11 @@ export async function gerarDanfse(
   const alturaMinima =
     fixo + descricaoAltura + textoMedido(doc, blocoComplementos, LARGURA_TEXTO);
   const alturaPagina = Math.max(A4_ALTURA, alturaMinima);
-  let infoContribuinte = textoCurto(
-    textoCorrente(dados.informacaoContribuinte),
-    Math.max(3, 2000 - blocoComplementos.length - 3),
-  );
+  const limiteInfo = 2000 - blocoComplementos.length - 3;
+  let infoContribuinte =
+    limiteInfo > 16
+      ? textoCurto(textoCorrente(dados.informacaoContribuinte), limiteInfo)
+      : '';
   let complementos = [infoContribuinte, blocoComplementos]
     .filter(Boolean)
     .join(' | ');

@@ -257,6 +257,7 @@ export function dadosDanfse(xml: Buffer, opcoes: OpcoesDanfse) {
 
   const ibs = grupo(inf.IBSCBS);
   const valoresIbs = grupo(ibs.valores);
+  const ajusteIbs = valoresIbs.vCalcAjusteBCIBSCBS ?? valoresIbs.vCalcReeRepRes;
   const totalIbsCbs = grupo(ibs.totCIBS);
   const totalIbs = grupo(totalIbsCbs.gIBS);
   const vCbs = grupo(totalIbsCbs.gCBS).vCBS;
@@ -302,9 +303,14 @@ export function dadosDanfse(xml: Buffer, opcoes: OpcoesDanfse) {
               '107': 'NFS-e MEI',
             }),
       ),
-      campo('FINALIDADE', descricao(dps.finNFSe, {
-        '0': 'NFS-e regular', '1': 'NFS-e de crédito', '2': 'NFS-e de débito',
-      })),
+      campo(
+        'FINALIDADE',
+        descricao(dps.finNFSe, {
+          '0': 'NFS-e regular',
+          '1': 'NFS-e de crédito',
+          '2': 'NFS-e de débito',
+        }),
+      ),
     ],
   ];
 
@@ -381,10 +387,7 @@ export function dadosDanfse(xml: Buffer, opcoes: OpcoesDanfse) {
       campo(
         'Local da Prestação / Sigla UF / País',
         juntos(
-          localidade(
-            locPrest.cLocPrestacao,
-            locPrest.cPaisPrestacao ? '' : inf.xLocPrestacao,
-          ),
+          localidade(locPrest.cLocPrestacao, inf.xLocPrestacao),
           locPrest.cPaisPrestacao,
         ),
       ),
@@ -458,10 +461,7 @@ export function dadosDanfse(xml: Buffer, opcoes: OpcoesDanfse) {
   }
   const ajusteIss =
     moeda(ajustes.vAjusteBCISSQN) ||
-    somaMonetaria([
-      valores.vCalcAjusteBCISSQN ?? valores.vCalcDR,
-      valoresIbs.vCalcAjusteBCIBSCBS,
-    ]);
+    somaMonetaria([valores.vCalcAjusteBCISSQN ?? valores.vCalcDR, ajusteIbs]);
   if (valores.tpBM || valores.vCalcBM || ajusteIss || descontos.vDescIncond) {
     municipal.push([
       campo(
@@ -555,7 +555,7 @@ export function dadosDanfse(xml: Buffer, opcoes: OpcoesDanfse) {
           ? somaMonetaria(
               [
                 descontos.vDescIncond,
-                valoresIbs.vCalcAjusteBCIBSCBS,
+                ajusteIbs,
                 valores.vISSQN,
                 pisCofins.vPis,
                 pisCofins.vCofins,

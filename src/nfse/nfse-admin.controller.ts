@@ -18,6 +18,7 @@ import { AdminOnly, StaffOnly } from '../auth/roles.decorator';
 import type { CurrentUser as CurrentUserType } from '../common/types';
 import {
   CreateNfseServicoDto,
+  EditarNfseServicoDto,
   UpdateNfseServicoDto,
   UpsertNfseConfiguracaoDto,
 } from './nfse-admin.dto';
@@ -88,6 +89,22 @@ export class NfseAdminController {
     return this.config.atualizarServico(id, servicoId, dto, user.id);
   }
 
+  @Put('servicos/:servicoId')
+  @AdminOnly()
+  @ApiOperation({
+    summary: 'Editar dados do serviço',
+    description:
+      'Substitui os dados do serviço. Notas já confirmadas não mudam. Se o serviço estava homologado e algum dado mudou, a homologação é removida.',
+  })
+  editarServico(
+    @Param('id', uuid) id: string,
+    @Param('servicoId', uuid) servicoId: string,
+    @Body() dto: EditarNfseServicoDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    this.tabelas.validarServico(dto);
+    return this.config.editarServico(id, servicoId, dto, user.id);
+  }
   @Get('prontidao')
   @ApiOperation({ summary: 'Aptidão fiscal e técnica da empresa' })
   avaliarProntidao(@Param('id', uuid) id: string) {

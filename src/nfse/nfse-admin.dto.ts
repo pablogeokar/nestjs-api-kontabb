@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import {
   IsBoolean,
   IsIn,
@@ -160,6 +160,13 @@ export class CreateNfseServicoDto {
   fonte?: string;
 }
 
+/**
+ * Edição dos dados do serviço (substituição completa). O ambiente não muda:
+ * para outro ambiente, cadastre um serviço novo.
+ */
+export class EditarNfseServicoDto extends OmitType(CreateNfseServicoDto, [
+  'ambiente',
+] as const) {}
 export class UpdateNfseServicoDto {
   @ApiPropertyOptional()
   @IsOptional()

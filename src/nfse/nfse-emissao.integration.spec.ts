@@ -32,6 +32,7 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
   let clienteId: string;
   let outroClienteId: string;
   let servicoId: string;
+  let config: NfseConfigService;
   const ator = 'user-nfse-test';
 
   beforeAll(async () => {
@@ -41,7 +42,7 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
     } as unknown as ConfigService);
     rascunhos = new NfseRascunhoService(database);
     emissao = new NfseEmissaoService(database);
-    const config = new NfseConfigService(database);
+    config = new NfseConfigService(database);
     await database.db.execute(sql`
       TRUNCATE nfse_comando_tentativas, nfse_eventos, nfse_comandos,
         nfse_emissao_historico, nfse_emissoes, nfse_dps_contadores,
@@ -293,5 +294,81 @@ describeDb('NFS-e: rascunho, reserva de DPS e idempotência', () => {
         UPDATE clientes_perfis_fiscais SET vigencia_inicio = '2020-01-01'
         WHERE cliente_id = ${clienteId}`);
     }
+  });
+  it('edita serviço, remove a homologação se algo mudou e audita', async () => {
+    const criado = await config.criarServico(
+      clienteId,
+      {
+        ambiente: 'SIMULACAO',
+        codigo_tributacao_nacional: '010201',
+        descricao: 'Programação',
+        aliquota_iss: '2.00',
+        vigencia_inicio: '2020-01-01',
+      },
+      ator,
+    );
+    await config.atualizarServico(
+      clienteId,
+      criado.id,
+      { homologado: true },
+      ator,
+    );
+    const dados = {
+      codigo_tributacao_nacional: '010201',
+      descricao: 'Programação',
+      aliquota_iss: '2',
+      vigencia_inicio: '2020-01-01',
+    };
+    // Mesmo conteúdo ("2" = "2.00"): nada muda e a homologação fica.
+    await expect(
+      config.editarServico(clienteId, criado.id, dados, ator),
+    ).resolves.toMatchObject({ alterado: false, homologacaoRemovida: false });
+    await expect(
+      config.editarServico(
+        clienteId,
+        criado.id,
+        {
+          ...dados,
+          codigo_nbs: '115021000',
+          ibscbs_cst: '000',
+          ibscbs_class_trib: '000001',
+        },
+        ator,
+      ),
+    ).resolves.toMatchObject({ alterado: true, homologacaoRemovida: true });
+    const [linha] = (await database.db.execute(sql`
+      SELECT homologado, codigo_nbs, ibscbs_class_trib FROM nfse_servicos WHERE id = ${criado.id}::uuid`)) as unknown as {
+      homologado: boolean;
+      codigo_nbs: string;
+      ibscbs_class_trib: string;
+    }[];
+    expect(linha).toEqual({
+      homologado: false,
+      codigo_nbs: '115021000',
+      ibscbs_class_trib: '000001',
+    });
+    const [auditoria] = (await database.db.execute(sql`
+      SELECT dados FROM eventos_auditoria WHERE acao = 'NFSE_SERVICO_EDITADO'
+      ORDER BY criado_em DESC LIMIT 1`)) as unknown as {
+      dados: { campos: string[] };
+    }[];
+    expect(auditoria.dados.campos.sort()).toEqual([
+      'codigoNbs',
+      'ibscbsClassTrib',
+      'ibscbsCst',
+    ]);
+    // Outra empresa não edita o serviço.
+    await expect(
+      config.editarServico(outroClienteId, criado.id, dados, ator),
+    ).rejects.toThrow('Serviço não encontrado');
+    // Não pode colidir com outro serviço ativo de mesmo código e vigência.
+    await expect(
+      config.editarServico(
+        clienteId,
+        criado.id,
+        { ...dados, codigo_tributacao_nacional: '010101' },
+        ator,
+      ),
+    ).rejects.toMatchObject({ response: { code: 'NFSE_SERVICO_DUPLICADO' } });
   });
 });

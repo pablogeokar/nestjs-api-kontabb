@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import {
   clientes,
@@ -13,6 +13,7 @@ import {
 } from '../database/schema';
 import type {
   CreateNfseServicoDto,
+  EditarNfseServicoDto,
   UpdateNfseServicoDto,
   UpsertNfseConfiguracaoDto,
 } from './nfse-admin.dto';
@@ -248,6 +249,108 @@ export class NfseConfigService {
         dados: { servicoId, ...alteracoes },
       });
       return { id: servicoId };
+    });
+  }
+
+  /**
+   * Edita os dados do serviço. Notas já confirmadas não mudam: a emissão
+   * copia o serviço no momento da confirmação. Se algum dado fiscal mudar em
+   * um serviço homologado, a homologação é removida e precisa ser refeita.
+   */
+  async editarServico(
+    clienteId: string,
+    servicoId: string,
+    dto: EditarNfseServicoDto,
+    atorUserId: string,
+  ) {
+    return this.database.db.transaction(async (tx) => {
+      const [atual] = await tx
+        .select()
+        .from(nfseServicos)
+        .where(
+          and(
+            eq(nfseServicos.id, servicoId),
+            eq(nfseServicos.clienteId, clienteId),
+          ),
+        )
+        .for('update')
+        .limit(1);
+      if (!atual) throw new NotFoundException('Serviço não encontrado.');
+      const [duplicado] = await tx
+        .select({ id: nfseServicos.id })
+        .from(nfseServicos)
+        .where(
+          and(
+            eq(nfseServicos.clienteId, clienteId),
+            eq(nfseServicos.ambiente, atual.ambiente),
+            eq(
+              nfseServicos.codigoTributacaoNacional,
+              dto.codigo_tributacao_nacional,
+            ),
+            eq(nfseServicos.vigenciaInicio, dto.vigencia_inicio),
+            eq(nfseServicos.ativo, true),
+            ne(nfseServicos.id, servicoId),
+          ),
+        )
+        .limit(1);
+      if (duplicado) {
+        throw new ConflictException({
+          code: 'NFSE_SERVICO_DUPLICADO',
+          message: 'Já existe outro serviço com este código e vigência.',
+        });
+      }
+      const novo = {
+        codigoTributacaoNacional: dto.codigo_tributacao_nacional,
+        codigoTributacaoMunicipal: dto.codigo_tributacao_municipal ?? null,
+        codigoNbs: dto.codigo_nbs ?? null,
+        descricao: dto.descricao.trim(),
+        aliquotaIss: dto.aliquota_iss ?? null,
+        retencaoIss: dto.retencao_iss ?? 'NAO_RETIDO',
+        ibscbsCst: dto.ibscbs_cst ?? null,
+        ibscbsClassTrib: dto.ibscbs_class_trib ?? null,
+        ibscbsIndOp: dto.ibscbs_ind_op ?? null,
+        vigenciaInicio: dto.vigencia_inicio,
+      };
+      const texto = (v: string | null | undefined) => v ?? null;
+      const igual = (k: keyof typeof novo) => {
+        const antes = texto(atual[k]);
+        const depois = texto(novo[k]);
+        // numeric volta do banco como "2.00"; compara pelo número.
+        if (k === 'aliquotaIss' && antes !== null && depois !== null) {
+          return Number(antes) === Number(depois);
+        }
+        return antes === depois;
+      };
+      const mudou = (Object.keys(novo) as (keyof typeof novo)[]).filter(
+        (k) => !igual(k),
+      );
+      if (mudou.length === 0) {
+        return { id: servicoId, alterado: false, homologacaoRemovida: false };
+      }
+      const homologacaoRemovida = atual.homologado;
+      await tx
+        .update(nfseServicos)
+        .set({
+          ...novo,
+          ...(homologacaoRemovida && { homologado: false }),
+          ...(dto.fonte?.trim() && { fonte: dto.fonte.trim() }),
+          atualizadoEm: sql`now()`,
+        })
+        .where(eq(nfseServicos.id, servicoId));
+      await tx.insert(eventosAuditoria).values({
+        atorUserId,
+        acao: 'NFSE_SERVICO_EDITADO',
+        entidadeTipo: 'CLIENTE',
+        entidadeId: clienteId,
+        dados: {
+          servicoId,
+          campos: mudou,
+          antes: Object.fromEntries(mudou.map((k) => [k, atual[k]])),
+          depois: Object.fromEntries(mudou.map((k) => [k, novo[k]])),
+          homologacaoRemovida,
+        },
+      });
+      return { id: servicoId, alterado: true, homologacaoRemovida };
     });
   }
 }
