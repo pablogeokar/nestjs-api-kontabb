@@ -34,3 +34,20 @@ em código é `src/nfse/dps/nfse-artefatos.ts`; os testes conferem os hashes.
   `1f68683881d15ec09af01a786ed52861dad0af18d5878665d23d082a5f75a3b0`.
 - Anexo VI LeiautesRN_RTC_IBSCBS v1.04.02, SHA-256
   `5c585d80f6c789bd0180131ae526829ced4a4833d89c7d0c323be8965c319697`.
+## Tabelas de domínio (`tabelas/`)
+JSON versionados, servidos por `GET /api/admin/nfse/tabelas/:tabela` e usados
+para validar o catálogo de serviços (`NfseTabelasService`). Cada arquivo
+registra fonte, versão, data e SHA-256 do arquivo de origem. Para atualizar,
+baixe as fontes e rode `scripts/nfse-tabelas/gerar_tabelas.py`.
+- `lista-servicos-nacional.json` e `nbs.json`: Anexo B v1.01 (22/01/2026),
+  `documentacao-atual/anexo-b-nbs2-lista-servico-nacional-snnfse-v1.01-20260122.xlsx`.
+- `cindop.json`: Anexo VII v1.03.00 (NT 009), linhas com `indNFSe = S`,
+  `rtc/anexovii-indop_ibscbs_v1-03-00-nt009.xlsx`.
+- `cst-ibscbs.json` e `cclasstrib.json`: dados abertos da calculadora de
+  tributos (`piloto-cbs.tributos.gov.br/.../dados-abertos/situacoes-tributarias`
+  e `classificacoes-tributarias`), filtrados para o documento NFS-e (tipo 91).
+- `correlacao-servico.json`: Anexo VIII v01.02.00 (26/10/2026). Material em
+  elaboração segundo o Portal; usado só para sugerir NBS, cIndOp e cClassTrib.
+  Códigos ausentes das tabelas vigentes são descartados nas sugestões.
+- Não há tabela nacional de código de tributação municipal: cada município
+  define os seus.

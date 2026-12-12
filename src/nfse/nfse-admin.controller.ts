@@ -23,6 +23,7 @@ import {
 } from './nfse-admin.dto';
 import { NfseConfigService } from './nfse-config.service';
 import { NfseProntidaoService } from './nfse-prontidao.service';
+import { NfseTabelasService } from './nfse-tabelas.service';
 
 const uuid = new ParseUUIDPipe({ version: '4' });
 
@@ -36,6 +37,7 @@ export class NfseAdminController {
   constructor(
     private readonly config: NfseConfigService,
     private readonly prontidao: NfseProntidaoService,
+    private readonly tabelas: NfseTabelasService,
   ) {}
 
   @Get('configuracoes')
@@ -70,6 +72,7 @@ export class NfseAdminController {
     @Body() dto: CreateNfseServicoDto,
     @CurrentUser() user: CurrentUserType,
   ) {
+    this.tabelas.validarServico(dto);
     return this.config.criarServico(id, dto, user.id);
   }
 

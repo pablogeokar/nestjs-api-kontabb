@@ -15,6 +15,8 @@ import { NfseDocumentoService } from './nfse-documento.service';
 import { NfseWorkerService } from './nfse-worker.service';
 import { NfseCredencialService } from './nfse-credencial.service';
 import { NfseTomadoresService } from './nfse-tomadores.service';
+import { NfseTabelasService } from './nfse-tabelas.service';
+import { NfseTabelasController } from './nfse-tabelas.controller';
 import { NFSE_AUTORIZADOR } from './autorizador/nfse-autorizador';
 import { criarAutorizador } from './autorizador/nfse-autorizador.factory';
 import { FiscalModule } from '../fiscal/fiscal.module';
@@ -22,7 +24,7 @@ import { StorageModule } from '../storage/storage.module';
 
 @Module({
   imports: [AuthModule, ClientesModule, FiscalModule, StorageModule],
-  controllers: [NfseController, NfseAdminController],
+  controllers: [NfseController, NfseAdminController, NfseTabelasController],
   providers: [
     NfseAcessoService,
     NfseConfigService,
@@ -34,6 +36,7 @@ import { StorageModule } from '../storage/storage.module';
     NfseWorkerService,
     NfseCredencialService,
     NfseTomadoresService,
+    NfseTabelasService,
     { provide: NFSE_AUTORIZADOR, useFactory: () => criarAutorizador() },
   ],
   exports: [NfseWorkerService],
