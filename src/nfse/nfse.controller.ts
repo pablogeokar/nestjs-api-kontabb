@@ -32,6 +32,7 @@ import { NfseDocumentoService } from './nfse-documento.service';
 import { NfseWorkerService } from './nfse-worker.service';
 import { CancelarNfseDto, EmitirNfseDto } from './nfse-rascunho.dto';
 import { ambienteDaImplantacao } from './nfse.constants';
+import { NfseTomadoresService } from './nfse-tomadores.service';
 
 const UUID = new ParseUUIDPipe({ version: '4' });
 
@@ -74,6 +75,7 @@ export class NfseController {
     private readonly worker: NfseWorkerService,
     private readonly rateLimit: RateLimitService,
     private readonly logger: AppLogger,
+    private readonly tomadores: NfseTomadoresService,
   ) {}
 
   /** Dispara o worker sem bloquear a resposta; o cron recupera falhas. */
@@ -168,6 +170,37 @@ export class NfseController {
     return this.rascunhos.atualizar(clienteId, id, dto);
   }
 
+  @Get('tomadores')
+  @ApiOperation({
+    summary: 'Tomadores já usados pela empresa',
+    description:
+      'Histórico da própria empresa, filtrado por nome ou início do CPF/CNPJ.',
+  })
+  async listarTomadores(
+    @CurrentUser() user: CurrentUserType,
+    @Query('busca') busca?: string,
+  ) {
+    const { clienteId } = await this.acesso.autorizar(user);
+    return this.tomadores.listarHistorico(clienteId, busca);
+  }
+  @Get('tomadores/:documento')
+  @ApiOperation({
+    summary: 'Consultar tomador por CPF/CNPJ',
+    description:
+      'Procura no histórico da empresa, depois no cadastro do Kontabb (somente o nome) e, para CNPJ, na consulta externa.',
+  })
+  async consultarTomador(
+    @CurrentUser() user: CurrentUserType,
+    @Param('documento') documento: string,
+  ) {
+    const { clienteId } = await this.acesso.autorizar(user);
+    return this.tomadores.consultarDocumento(
+      clienteId,
+      user.id,
+      documento,
+      this.logger.generateRequestId(),
+    );
+  }
   @Get(':id')
   @ApiOperation({ summary: 'Detalhe de uma NFS-e da empresa' })
   async obter(

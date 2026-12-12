@@ -21,6 +21,6 @@ import { CrmModule } from '../crm/crm.module';
     IbgeMunicipiosService,
     CepLookupService,
   ],
-  exports: [ClientesService, IbgeMunicipiosService],
+  exports: [ClientesService, IbgeMunicipiosService, CnpjLookupService],
 })
 export class ClientesModule {}

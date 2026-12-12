@@ -14,6 +14,7 @@ import { NfseEmissaoService } from './nfse-emissao.service';
 import { NfseDocumentoService } from './nfse-documento.service';
 import { NfseWorkerService } from './nfse-worker.service';
 import { NfseCredencialService } from './nfse-credencial.service';
+import { NfseTomadoresService } from './nfse-tomadores.service';
 import { NFSE_AUTORIZADOR } from './autorizador/nfse-autorizador';
 import { criarAutorizador } from './autorizador/nfse-autorizador.factory';
 import { FiscalModule } from '../fiscal/fiscal.module';
@@ -32,6 +33,7 @@ import { StorageModule } from '../storage/storage.module';
     NfseDocumentoService,
     NfseWorkerService,
     NfseCredencialService,
+    NfseTomadoresService,
     { provide: NFSE_AUTORIZADOR, useFactory: () => criarAutorizador() },
   ],
   exports: [NfseWorkerService],
