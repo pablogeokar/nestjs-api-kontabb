@@ -75,12 +75,12 @@ describe('artefatos XSD', () => {
       }
     }
   });
-  it('não oferece pacote provisório fora de SIMULACAO', () => {
-    expect(pacoteParaVersao('1.02', 'SIMULACAO')?.id).toBe(
-      'v1.02-provisorio-simulacao',
-    );
-    expect(pacoteParaVersao('1.02', 'HOMOLOGACAO')).toBeNull();
-    expect(pacoteParaVersao('1.02', 'PRODUCAO')).toBeNull();
+  it('oferece o pacote oficial 1.02 em todos os ambientes e recusa versões não serializáveis', () => {
+    for (const amb of ['SIMULACAO', 'HOMOLOGACAO', 'PRODUCAO'] as const) {
+      expect(pacoteParaVersao('1.02', amb)?.id).toBe('v1.02');
+    }
+    expect(pacoteParaVersao('1.02', 'SIMULACAO')?.oficial).toBe(true);
+    expect(pacoteParaVersao('1.00', 'PRODUCAO')).toBeNull();
   });
 });
 
@@ -163,12 +163,10 @@ describe('validação XSD em memória', () => {
       ).valido,
     ).toBe(false);
   });
-  it('falha fechado sem pacote oficial em homologação e produção', async () => {
+  it('valida com o pacote oficial em homologação e falha fechado para versão sem pacote', async () => {
     const xml = serializarDpsV102(base({ ambiente: 'HOMOLOGACAO' }));
-    expect((await validarDpsXsd(xml, '1.02', 'HOMOLOGACAO')).valido).toBe(
-      false,
-    );
-    expect((await validarDpsXsd(xml, '1.02', 'PRODUCAO')).valido).toBe(false);
+    expect((await validarDpsXsd(xml, '1.02', 'HOMOLOGACAO')).valido).toBe(true);
+    expect((await validarDpsXsd(xml, '1.01', 'PRODUCAO')).valido).toBe(false);
   });
 });
 
@@ -210,7 +208,7 @@ describe('pipeline de preparação', () => {
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.sha256).toBe(createHash('sha256').update(r.xml).digest('hex'));
-      expect(r.pacoteXsd).toBe('v1.02-provisorio-simulacao');
+      expect(r.pacoteXsd).toBe('v1.02');
     }
   });
   it('bloqueia versão antiga, perfil fora do piloto e certificado de outro titular', async () => {
