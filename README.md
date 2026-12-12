@@ -261,6 +261,19 @@ pela migration `0005_heavy_donald_blake.sql`. Aplique essa migration na API
 antes de publicar o formulário que consulta o endpoint. Contratos já salvos
 mantêm seus valores próprios.
 
+### Faturamento da 13ª mensalidade
+
+A geração por competência e o fechamento automático emitem a 13ª mensalidade
+em fatura própria no mês configurado no contrato vigente. A competência e a
+regra de vencimento são as mesmas da cobrança mensal. Os lançamentos fixos,
+avulsos e descontos da mensalidade entram na fatura regular.
+
+Aplique `pnpm db:migrate` na API antes de publicar a versão correspondente.
+A migration `0027_financeiro_fatura_decimo_terceiro.sql` adiciona o campo `tipo`
+às faturas, retornado como `REGULAR` ou `DECIMO_TERCEIRO` na listagem e nos
+detalhes. Faturas antigas com o 13º consolidado continuam válidas e o 13º já
+faturado é reconhecido se a competência for processada novamente.
+
 ### Regime de apuração do Simples Nacional
 
 `clientes.regime_competencia` está incluída na nova baseline, com default

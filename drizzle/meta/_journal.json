@@ -190,6 +190,13 @@
       "when": 1796686069896,
       "tag": "0026_nfse_worker_eventos",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797075573195,
+      "tag": "0027_financeiro_fatura_decimo_terceiro",
+      "breakpoints": true
     }
   ]
 }

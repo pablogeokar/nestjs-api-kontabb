@@ -1,11 +1,13 @@
 import { eq } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
+import { getBahiaDate } from '../../common/document-status';
 import {
   financeiroContratos,
   financeiroFaturas,
   financeiroLancamentos,
   financeiroTiposLancamento,
 } from '../../database/schema';
+import { FinanceiroBaixasService } from '../services/financeiro-baixas.service';
 import { FinanceiroFaturasService } from '../services/financeiro-faturas.service';
 import { FinanceiroLancamentosService } from '../services/financeiro-lancamentos.service';
 import {
@@ -26,15 +28,16 @@ describeDb('FinanceiroFaturasService (banco)', () => {
   let lancamentos: FinanceiroLancamentosService;
   const clienteIds: string[] = [];
 
-  async function novoClienteComContrato(valor = '500.00') {
+  async function novoClienteComContrato(mes13o = 12, diaFechamento = 25) {
     const clienteId = await criarClienteTeste(database);
     clienteIds.push(clienteId);
     await database.db.insert(financeiroContratos).values({
       clienteId,
-      valorMensalidade: valor,
+      valorMensalidade: '500.00',
       diaVencimento: 10,
       gera13o: true,
-      mes13o: 12,
+      mes13o,
+      diaFechamento,
     });
     return clienteId;
   }
@@ -161,17 +164,168 @@ describeDb('FinanceiroFaturasService (banco)', () => {
     expect(lancs).toHaveLength(1);
   });
 
-  it('adiciona o 13º no mês configurado no contrato', async () => {
-    const clienteId = await novoClienteComContrato();
+  it('fatura o 13º separadamente no mês do contrato, mesmo com lotes concorrentes', async () => {
+    const clienteId = await novoClienteComContrato(11);
+    const dto = { competencia: '11/2031', clienteIds: [clienteId] };
+    await lancamentos.create(
+      {
+        clienteId,
+        tipoLancamentoId: await tipoId('DESCONTO_ABATIMENTO'),
+        competencia: dto.competencia,
+        descricao: 'Desconto da mensalidade',
+        valor: 100,
+      },
+      null as never,
+    );
 
-    await faturas.gerarFaturasCompetencia({
+    const resumos = await Promise.all([
+      faturas.gerarFaturasCompetencia(dto),
+      faturas.gerarFaturasCompetencia(dto),
+    ]);
+    expect(resumos.map((r) => r.totalGeradas).sort()).toEqual([0, 2]);
+    expect(resumos.every((r) => r.totalFalhas === 0)).toBe(true);
+
+    const emitidas = await faturasDoCliente(clienteId);
+    const regular = emitidas.find((f) => f.tipo === 'REGULAR')!;
+    const extra = emitidas.find((f) => f.tipo === 'DECIMO_TERCEIRO')!;
+    expect(regular.numero).not.toBe(extra.numero);
+    expect(regular.valorLiquido).toBe('400.00');
+    expect(extra).toMatchObject({
+      valorLiquido: '500.00',
+      valorDescontos: '0.00',
+      dataVencimento: '2031-12-10',
+    });
+    const detalhe = await faturas.getById(extra.id, clienteId);
+    expect(detalhe.lancamentos.map((l) => l.tipoCodigo)).toEqual([
+      'ENCERRAMENTO_EXERCICIO',
+    ]);
+
+    const baixas = new FinanceiroBaixasService(database, testLogger as never);
+    await baixas.registrarBaixa(
+      extra.id,
+      {
+        valorRecebido: 500,
+        dataPagamento: getBahiaDate(),
+        formaPagamento: 'PIX',
+      },
+      null as never,
+    );
+    expect(await faturas.getById(extra.id)).toMatchObject({
+      status: 'PAGA',
+      saldoAberto: '0.00',
+    });
+    expect(await faturas.getById(regular.id)).toMatchObject({
+      status: 'PENDENTE',
+      saldoAberto: '400.00',
+    });
+  });
+
+  it('regera só a fatura cancelada e reaproveita a outra cobrança ativa', async () => {
+    const clienteId = await novoClienteComContrato();
+    const dto = { competencia: '12/2031', clienteIds: [clienteId] };
+    await faturas.gerarFaturasCompetencia(dto);
+    const originais = await faturasDoCliente(clienteId);
+    const regular = originais.find((f) => f.tipo === 'REGULAR')!;
+    const extra = originais.find((f) => f.tipo === 'DECIMO_TERCEIRO')!;
+
+    for (const [cancelada, preservada] of [
+      [extra, regular],
+      [regular, extra],
+    ]) {
+      const ativa = (await faturasDoCliente(clienteId)).find(
+        (f) => f.tipo === preservada.tipo && f.status !== 'CANCELADA',
+      );
+      const antes = await faturas.contarClientesSemFatura(dto.competencia);
+      await faturas.cancelar(
+        cancelada.id,
+        { motivo: 'Teste de cancelamento' },
+        null as never,
+      );
+      expect(await faturas.contarClientesSemFatura(dto.competencia)).toBe(
+        antes + 1,
+      );
+      const refeita = await faturas.gerarFaturasCompetencia(dto);
+      expect(refeita.totalGeradas).toBe(1);
+      const ativas = (await faturasDoCliente(clienteId)).filter(
+        (f) => f.status !== 'CANCELADA',
+      );
+      expect(ativas.map((f) => f.id)).toContain(ativa?.id);
+      expect(ativas.find((f) => f.id === refeita.faturasIds[0])?.tipo).toBe(
+        cancelada.tipo,
+      );
+    }
+  });
+
+  it('reconhece o 13º das faturas consolidadas emitidas anteriormente', async () => {
+    const clienteId = await novoClienteComContrato();
+    const dto = { competencia: '12/2032', clienteIds: [clienteId] };
+    const [legada] = await database.db
+      .insert(financeiroFaturas)
+      .values({
+        clienteId,
+        competencia: dto.competencia,
+        numero: 'FAT-203212-0001',
+        dataEmissao: '2032-12-25',
+        dataVencimento: '2033-01-10',
+        valorBruto: '1000.00',
+        valorLiquido: '1000.00',
+      })
+      .returning();
+    for (const [codigo, descricao] of [
+      ['MENSALIDADE', 'Honorários mensais'],
+      ['ENCERRAMENTO_EXERCICIO', 'Encerramento de exercício (13º)'],
+    ]) {
+      await database.db.insert(financeiroLancamentos).values({
+        clienteId,
+        competencia: dto.competencia,
+        faturaId: legada.id,
+        tipoLancamentoId: await tipoId(codigo),
+        descricao,
+        valor: '500.00',
+        dataLancamento: legada.dataEmissao,
+        status: 'FATURADO',
+      });
+    }
+
+    const resumo = await faturas.gerarFaturasCompetencia(dto);
+    expect(resumo).toMatchObject({
+      totalGeradas: 0,
+      totalPuladas: 1,
+      totalFalhas: 0,
+    });
+    expect(await faturasDoCliente(clienteId)).toEqual([legada]);
+  });
+
+  it('emite as duas faturas pelo fechamento automático do contrato', async () => {
+    const clienteId = await novoClienteComContrato(12, 29);
+    const resumo = await faturas.gerarFaturasFechamentoDoDia('2031-12-29');
+    const emitidas = await faturasDoCliente(clienteId);
+    expect(emitidas).toHaveLength(2);
+    expect(emitidas.map((f) => f.tipo).sort()).toEqual([
+      'DECIMO_TERCEIRO',
+      'REGULAR',
+    ]);
+    for (const fatura of emitidas) {
+      expect(resumo.faturasIds).toContain(fatura.id);
+      expect(fatura.dataVencimento).toBe('2032-01-10');
+    }
+  });
+
+  it('emite apenas a fatura regular se o contrato desabilitar o 13º', async () => {
+    const clienteId = await novoClienteComContrato();
+    await database.db
+      .update(financeiroContratos)
+      .set({ gera13o: false })
+      .where(eq(financeiroContratos.clienteId, clienteId));
+
+    const resumo = await faturas.gerarFaturasCompetencia({
       competencia: '12/2031',
       clienteIds: [clienteId],
     });
-
-    const [fatura] = await faturasDoCliente(clienteId);
-    expect(fatura.valorLiquido).toBe('1000.00');
-    expect(fatura.dataVencimento).toBe('2032-01-10');
+    expect(resumo.totalGeradas).toBe(1);
+    expect(await faturasDoCliente(clienteId)).toEqual([
+      expect.objectContaining({ tipo: 'REGULAR', valorLiquido: '500.00' }),
+    ]);
   });
 
   it('cancelar libera os lançamentos e permite refaturar sem duplicar a mensalidade', async () => {
