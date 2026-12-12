@@ -3,6 +3,7 @@ import { DatabaseService } from '../../database/database.service';
 import { getBahiaDate } from '../../common/document-status';
 import {
   financeiroContratos,
+  financeiroContratosItens,
   financeiroFaturas,
   financeiroLancamentos,
   financeiroTiposLancamento,
@@ -167,10 +168,37 @@ describeDb('FinanceiroFaturasService (banco)', () => {
   it('fatura o 13º separadamente no mês do contrato, mesmo com lotes concorrentes', async () => {
     const clienteId = await novoClienteComContrato(11);
     const dto = { competencia: '11/2031', clienteIds: [clienteId] };
+    const [contrato] = await database.db
+      .select()
+      .from(financeiroContratos)
+      .where(eq(financeiroContratos.clienteId, clienteId));
+    const descontoId = await tipoId('DESCONTO_ABATIMENTO');
+    await database.db.insert(financeiroContratosItens).values([
+      {
+        contratoId: contrato.id,
+        tipoLancamentoId: descontoId,
+        descricao: 'Desconto fixo',
+        valor: '150.00',
+        competenciaInicio: '11/2031',
+      },
+      {
+        contratoId: contrato.id,
+        tipoLancamentoId: await tipoId('EMISSAO_CERTIDOES'),
+        descricao: 'Adicional fixo',
+        valor: '40.00',
+      },
+      {
+        contratoId: contrato.id,
+        tipoLancamentoId: descontoId,
+        descricao: 'Desconto encerrado',
+        valor: '20.00',
+        competenciaFim: '10/2031',
+      },
+    ]);
     await lancamentos.create(
       {
         clienteId,
-        tipoLancamentoId: await tipoId('DESCONTO_ABATIMENTO'),
+        tipoLancamentoId: descontoId,
         competencia: dto.competencia,
         descricao: 'Desconto da mensalidade',
         valor: 100,
@@ -189,22 +217,27 @@ describeDb('FinanceiroFaturasService (banco)', () => {
     const regular = emitidas.find((f) => f.tipo === 'REGULAR')!;
     const extra = emitidas.find((f) => f.tipo === 'DECIMO_TERCEIRO')!;
     expect(regular.numero).not.toBe(extra.numero);
-    expect(regular.valorLiquido).toBe('400.00');
+    expect(regular).toMatchObject({
+      valorLiquido: '290.00',
+      valorDescontos: '250.00',
+    });
     expect(extra).toMatchObject({
-      valorLiquido: '500.00',
-      valorDescontos: '0.00',
+      valorLiquido: '390.00',
+      valorDescontos: '150.00',
       dataVencimento: '2031-12-10',
     });
     const detalhe = await faturas.getById(extra.id, clienteId);
-    expect(detalhe.lancamentos.map((l) => l.tipoCodigo)).toEqual([
-      'ENCERRAMENTO_EXERCICIO',
+    expect(detalhe.lancamentos.map((l) => l.descricao).sort()).toEqual([
+      'Adicional fixo',
+      'Desconto fixo',
+      'Encerramento de exercício (13º) - 11/2031',
     ]);
 
     const baixas = new FinanceiroBaixasService(database, testLogger as never);
     await baixas.registrarBaixa(
       extra.id,
       {
-        valorRecebido: 500,
+        valorRecebido: 390,
         dataPagamento: getBahiaDate(),
         formaPagamento: 'PIX',
       },
@@ -216,7 +249,7 @@ describeDb('FinanceiroFaturasService (banco)', () => {
     });
     expect(await faturas.getById(regular.id)).toMatchObject({
       status: 'PENDENTE',
-      saldoAberto: '400.00',
+      saldoAberto: '290.00',
     });
   });
 

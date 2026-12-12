@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -11,6 +11,7 @@ import {
   IsString,
   IsUUID,
   Matches,
+  MaxLength,
   MinLength,
   ValidateNested,
 } from 'class-validator';
@@ -129,5 +130,20 @@ export class CancelarFaturaDto {
   @ApiProperty({ minLength: 5 })
   @IsString()
   @MinLength(5)
+  motivo!: string;
+}
+
+export class ExcluirMovimentacaoDto {
+  @ApiProperty({ example: '12/2026' })
+  @Matches(COMPETENCIA_REGEX, { message: COMPETENCIA_MESSAGE })
+  competencia!: string;
+
+  @ApiProperty({ minLength: 5, maxLength: 500 })
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MinLength(5)
+  @MaxLength(500)
   motivo!: string;
 }

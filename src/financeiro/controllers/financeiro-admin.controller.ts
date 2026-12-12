@@ -2,6 +2,7 @@ import { MotivoAuditoriaDto } from '../../common/motivo-auditoria.dto';
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -53,6 +54,7 @@ import {
 } from '../dto/lancamento.dto';
 import {
   CancelarFaturaDto,
+  ExcluirMovimentacaoDto,
   FiltroFaturasDto,
   GerarFaturaAvulsaDto,
   GerarFaturasLoteDto,
@@ -255,13 +257,29 @@ export class FinanceiroAdminController {
   @ApiOperation({
     summary: 'Gerar faturas em lote para uma competência',
     description:
-      'Idempotente: clientes que já possuem fatura ativa na competência são pulados.',
+      'Idempotente: emite as cobranças da competência que ainda não têm fatura ativa.',
   })
   gerarLote(
     @Body() dto: GerarFaturasLoteDto,
     @CurrentUser() user: CurrentUserType,
   ) {
     return this.faturas.gerarFaturasCompetencia(
+      dto,
+      user.id,
+      this.logger.generateRequestId(),
+    );
+  }
+
+  @Delete('faturas/movimentacao')
+  @ApiOperation({
+    summary: 'Excluir faturas sem histórico de baixa de uma competência',
+    description: 'Preserva faturas com pagamento total, parcial ou estornado.',
+  })
+  excluirMovimentacao(
+    @Body() dto: ExcluirMovimentacaoDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return this.faturas.excluirMovimentacao(
       dto,
       user.id,
       this.logger.generateRequestId(),

@@ -265,14 +265,22 @@ mantêm seus valores próprios.
 
 A geração por competência e o fechamento automático emitem a 13ª mensalidade
 em fatura própria no mês configurado no contrato vigente. A competência e a
-regra de vencimento são as mesmas da cobrança mensal. Os lançamentos fixos,
-avulsos e descontos da mensalidade entram na fatura regular.
+regra de vencimento são as mesmas da cobrança mensal. As duas faturas recebem
+os lançamentos fixos vigentes do contrato, incluindo descontos. Os lançamentos
+avulsos da mensalidade entram na fatura regular.
 
 Aplique `pnpm db:migrate` na API antes de publicar a versão correspondente.
 A migration `0027_financeiro_fatura_decimo_terceiro.sql` adiciona o campo `tipo`
 às faturas, retornado como `REGULAR` ou `DECIMO_TERCEIRO` na listagem e nos
 detalhes. Faturas antigas com o 13º consolidado continuam válidas e o 13º já
 faturado é reconhecido se a competência for processada novamente.
+
+`DELETE /admin/financeiro/faturas/movimentacao` recebe a `competencia` (`MM/AAAA`)
+e o `motivo` da exclusão. Remove as faturas pendentes ou vencidas que nunca
+tiveram baixa, inclusive as avulsas. A operação preserva os recebimentos
+registrados, devolve os lançamentos avulsos ao status pendente e registra a
+exclusão na auditoria. Após a exclusão, o lote pode ser gerado novamente com
+nova numeração.
 
 ### Regime de apuração do Simples Nacional
 

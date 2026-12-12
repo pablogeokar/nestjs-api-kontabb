@@ -19,6 +19,7 @@ import {
   sql,
   type SQL,
   isNull,
+  isNotNull,
 } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
@@ -51,6 +52,7 @@ import {
 } from '../financeiro.utils';
 import type {
   CancelarFaturaDto,
+  ExcluirMovimentacaoDto,
   FiltroFaturasDto,
   GerarFaturaAvulsaDto,
   GerarFaturasLoteDto,
@@ -63,6 +65,13 @@ type LancamentoNovo = typeof financeiroLancamentos.$inferInsert;
 
 export const TIPO_MENSALIDADE = 'MENSALIDADE';
 export const TIPO_ENCERRAMENTO = 'ENCERRAMENTO_EXERCICIO';
+const ACAO_MOVIMENTACAO_EXCLUIDA = 'FINANCEIRO_MOVIMENTACAO_EXCLUIDA';
+const ENTIDADE_COMPETENCIA = 'FINANCEIRO_COMPETENCIA';
+
+const descricaoMensalidade = (competencia: string) =>
+  `Honorários contábeis - ${competencia}`;
+const descricaoDecimoTerceiro = (competencia: string) =>
+  `Encerramento de exercício (13º) - ${competencia}`;
 
 export interface ResumoGeracaoFaturas {
   totalProcessados: number;
@@ -519,12 +528,13 @@ export class FinanceiroFaturasService {
         automaticos.push({
           ...base,
           tipoLancamentoId: mensalidade.id,
-          descricao: `Honorários contábeis - ${competencia}`,
+          descricao: descricaoMensalidade(competencia),
         });
       }
     }
 
-    if (gerarRegular && contrato) {
+    const fixosVigentes: LancamentoNovo[] = [];
+    if (contrato) {
       const fixos = estado
         ? estado.itens
             .filter((item) => item.ativo)
@@ -556,12 +566,11 @@ export class FinanceiroFaturasService {
             competencia,
             item.competenciaInicio,
             item.competenciaFim,
-          ) ||
-          pendentes.some((l) => l.contratoItemId === item.id)
+          )
         ) {
           continue;
         }
-        automaticos.push({
+        fixosVigentes.push({
           clienteId,
           competencia,
           tipoLancamentoId: item.tipoLancamentoId,
@@ -592,7 +601,13 @@ export class FinanceiroFaturasService {
         tx,
         { ...dadosFatura, tipo: 'REGULAR' },
         pendentes.filter((l) => !ehDecimoTerceiro(l)),
-        automaticos,
+        [
+          ...automaticos,
+          ...fixosVigentes.filter(
+            (fixo) =>
+              !pendentes.some((l) => l.contratoItemId === fixo.contratoItemId),
+          ),
+        ],
       );
       if (id) ids.push(id);
     }
@@ -603,19 +618,19 @@ export class FinanceiroFaturasService {
         );
       }
       const pendentesDecimoTerceiro = pendentes.filter(ehDecimoTerceiro);
+      const itensDecimoTerceiro = [...fixosVigentes];
+      if (!pendentesDecimoTerceiro.length) {
+        itensDecimoTerceiro.unshift({
+          ...base,
+          tipoLancamentoId: encerramento.id,
+          descricao: descricaoDecimoTerceiro(competencia),
+        });
+      }
       const id = await this.persistirFatura(
         tx,
         { ...dadosFatura, tipo: 'DECIMO_TERCEIRO' },
         pendentesDecimoTerceiro,
-        pendentesDecimoTerceiro.length
-          ? []
-          : [
-              {
-                ...base,
-                tipoLancamentoId: encerramento.id,
-                descricao: `Encerramento de exercício (13º) - ${competencia}`,
-              },
-            ],
+        itensDecimoTerceiro,
       );
       if (id) ids.push(id);
     }
@@ -744,11 +759,7 @@ export class FinanceiroFaturasService {
 
   /** Número sequencial por competência: FAT-AAAAMM-0001 (serializado por lock). */
   private async proximoNumero(tx: Tx, competencia: string): Promise<string> {
-    const [mes, ano] = competencia.split('/');
-    const prefixo = `FAT-${ano}${mes}`;
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`financeiro_fatura_numero:${prefixo}`}))`,
-    );
+    const prefixo = await this.travarNumeracao(tx, competencia);
     const [row] = await tx
       .select({
         maximo: sql<
@@ -757,8 +768,31 @@ export class FinanceiroFaturasService {
       })
       .from(financeiroFaturas)
       .where(like(financeiroFaturas.numero, `${prefixo}-%`));
-    const sequencia = (row?.maximo ?? 0) + 1;
+    const [excluidas] = await tx
+      .select({
+        maximo: sql<
+          number | null
+        >`max((${eventosAuditoria.dados}->>'ultimaSequencia')::int)`,
+      })
+      .from(eventosAuditoria)
+      .where(
+        and(
+          eq(eventosAuditoria.entidadeTipo, ENTIDADE_COMPETENCIA),
+          eq(eventosAuditoria.entidadeId, competencia),
+          eq(eventosAuditoria.acao, ACAO_MOVIMENTACAO_EXCLUIDA),
+        ),
+      );
+    const sequencia = Math.max(row?.maximo ?? 0, excluidas?.maximo ?? 0) + 1;
     return `${prefixo}-${String(sequencia).padStart(4, '0')}`;
+  }
+
+  private async travarNumeracao(tx: Tx, competencia: string): Promise<string> {
+    const [mes, ano] = competencia.split('/');
+    const prefixo = `FAT-${ano}${mes}`;
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`financeiro_fatura_numero:${prefixo}`}))`,
+    );
+    return prefixo;
   }
 
   // ───────────────────────────── Fatura avulsa ─────────────────────────────
@@ -1137,7 +1171,140 @@ export class FinanceiroFaturasService {
     return { data, total: count };
   }
 
-  // ───────────────────────────── Cancelamento ─────────────────────────────
+  // ─────────────────────── Exclusão e cancelamento ─────────────────────────
+
+  async excluirMovimentacao(
+    { competencia, motivo }: ExcluirMovimentacaoDto,
+    userId: string,
+    requestId?: string,
+  ) {
+    const resultado = await this.db.transaction(async (tx) => {
+      const prefixo = await this.travarNumeracao(tx, competencia);
+      // As baixas usam o mesmo bloqueio por fatura antes de registrar pagamentos.
+      const ativas = await tx
+        .select({
+          id: financeiroFaturas.id,
+          numero: financeiroFaturas.numero,
+          clienteId: financeiroFaturas.clienteId,
+          tipo: financeiroFaturas.tipo,
+          status: financeiroFaturas.status,
+          valorLiquido: financeiroFaturas.valorLiquido,
+          valorPago: financeiroFaturas.valorPago,
+        })
+        .from(financeiroFaturas)
+        .where(
+          and(
+            eq(financeiroFaturas.competencia, competencia),
+            ne(financeiroFaturas.status, 'CANCELADA'),
+          ),
+        )
+        .orderBy(asc(financeiroFaturas.id))
+        .for('update');
+
+      const emAberto = ativas.filter(
+        (f) =>
+          (f.status === 'PENDENTE' || f.status === 'VENCIDA') &&
+          toCents(f.valorPago) === 0,
+      );
+      const baixas = emAberto.length
+        ? await tx
+            .selectDistinct({ faturaId: financeiroBaixas.faturaId })
+            .from(financeiroBaixas)
+            .where(
+              inArray(
+                financeiroBaixas.faturaId,
+                emAberto.map((f) => f.id),
+              ),
+            )
+        : [];
+      const comHistoricoDeBaixa = new Set(
+        baixas.map((baixa) => baixa.faturaId),
+      );
+      const excluidas = emAberto.filter((f) => !comHistoricoDeBaixa.has(f.id));
+      const resumo = {
+        competencia,
+        totalExcluidas: excluidas.length,
+        totalPreservadas: ativas.length - excluidas.length,
+      };
+      if (!excluidas.length) return resumo;
+
+      const ids = excluidas.map((f) => f.id);
+      const automaticos = await this.obterTiposPorCodigo(tx, [
+        TIPO_MENSALIDADE,
+        TIPO_ENCERRAMENTO,
+      ]);
+      const mensalidade = automaticos.get(TIPO_MENSALIDADE);
+      const encerramento = automaticos.get(TIPO_ENCERRAMENTO);
+      const lancamentosDasFaturas = inArray(
+        financeiroLancamentos.faturaId,
+        ids,
+      );
+      // Os lançamentos base legados são identificados pelo tipo e pela descrição da geração.
+      await tx
+        .delete(financeiroLancamentos)
+        .where(
+          and(
+            lancamentosDasFaturas,
+            or(
+              isNotNull(financeiroLancamentos.contratoItemId),
+              mensalidade
+                ? and(
+                    eq(financeiroLancamentos.tipoLancamentoId, mensalidade.id),
+                    eq(
+                      financeiroLancamentos.descricao,
+                      descricaoMensalidade(competencia),
+                    ),
+                  )
+                : undefined,
+              encerramento
+                ? and(
+                    eq(financeiroLancamentos.tipoLancamentoId, encerramento.id),
+                    eq(
+                      financeiroLancamentos.descricao,
+                      descricaoDecimoTerceiro(competencia),
+                    ),
+                  )
+                : undefined,
+            ),
+          ),
+        );
+      await tx
+        .update(financeiroLancamentos)
+        .set({ status: 'PENDENTE', faturaId: null, atualizadoEm: sql`NOW()` })
+        .where(
+          and(
+            lancamentosDasFaturas,
+            eq(financeiroLancamentos.status, 'FATURADO'),
+          ),
+        );
+      await tx
+        .delete(financeiroFaturas)
+        .where(inArray(financeiroFaturas.id, ids));
+
+      let ultimaSequencia = 0;
+      for (const { numero } of excluidas) {
+        const sufixo = numero.slice(prefixo.length + 1);
+        if (numero.startsWith(`${prefixo}-`) && /^\d+$/.test(sufixo)) {
+          ultimaSequencia = Math.max(ultimaSequencia, Number(sufixo));
+        }
+      }
+      await tx.insert(eventosAuditoria).values({
+        atorUserId: userId,
+        acao: ACAO_MOVIMENTACAO_EXCLUIDA,
+        entidadeTipo: ENTIDADE_COMPETENCIA,
+        entidadeId: competencia,
+        dados: { ...resumo, motivo, ultimaSequencia, faturas: excluidas },
+      });
+      return resumo;
+    });
+    this.logger.info('financeiro_movimentacao_excluida', {
+      requestId,
+      userId,
+      operation: 'excluir_movimentacao_financeira',
+      ...resultado,
+    });
+    return resultado;
+  }
 
   async cancelar(id: string, dto: CancelarFaturaDto, userId: string) {
     await this.db.transaction(async (tx) => {
