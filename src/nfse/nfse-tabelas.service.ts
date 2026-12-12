@@ -239,6 +239,26 @@ export class NfseTabelasService {
     };
   }
 
+  /**
+   * Códigos ligados ao serviço pela correlação oficial, por tabela. `null`
+   * significa que a correlação não cobre aquela tabela para o serviço: a
+   * escolha fica livre dentro da tabela vigente.
+   */
+  relacionados(codigoTributacaoNacional: string): {
+    nbs: string[] | null;
+    cindop: string[] | null;
+    cclasstrib: string[] | null;
+  } {
+    const r = this.sugestoes(codigoTributacaoNacional);
+    const ou = (itens: { codigo: string }[]) =>
+      itens.length ? itens.map((i) => i.codigo) : null;
+    return {
+      nbs: ou(r.nbs),
+      cindop: ou(r.cIndOp),
+      cclasstrib: ou(r.cClassTrib),
+    };
+  }
+
   /** Confere os códigos do catálogo contra as tabelas oficiais. */
   validarServico(dto: {
     codigo_tributacao_nacional?: string;
@@ -289,6 +309,34 @@ export class NfseTabelasService {
         erros.push({
           campo: 'ibscbs_class_trib',
           mensagem: `cClassTrib ${cct.codigo} pertence ao CST ${cct.cst}.`,
+        });
+      }
+    }
+    // Códigos precisam estar ligados ao serviço quando a correlação cobre
+    // aquela tabela (mesmo grupo do item da LC 116).
+    if (
+      dto.codigo_tributacao_nacional &&
+      !erros.some((e) => e.campo === 'codigo_tributacao_nacional')
+    ) {
+      const rel = this.relacionados(dto.codigo_tributacao_nacional);
+      const fora = (lista: string[] | null, valor?: string | null) =>
+        !!valor && !!lista && !lista.includes(valor);
+      if (fora(rel.nbs, dto.codigo_nbs)) {
+        erros.push({
+          campo: 'codigo_nbs',
+          mensagem: 'Esta NBS não corresponde ao serviço escolhido.',
+        });
+      }
+      if (fora(rel.cclasstrib, dto.ibscbs_class_trib)) {
+        erros.push({
+          campo: 'ibscbs_class_trib',
+          mensagem: 'Este cClassTrib não se aplica ao serviço escolhido.',
+        });
+      }
+      if (fora(rel.cindop, dto.ibscbs_ind_op)) {
+        erros.push({
+          campo: 'ibscbs_ind_op',
+          mensagem: 'Este cIndOp não se aplica ao serviço escolhido.',
         });
       }
     }

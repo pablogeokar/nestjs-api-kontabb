@@ -17,6 +17,11 @@ import type {
   UpsertNfseConfiguracaoDto,
 } from './nfse-admin.dto';
 
+/** Origem gravada quando o formulário não informa uma (o ator já vai para a auditoria). */
+function origemPadrao(atorUserId: string) {
+  return `Painel administrativo (usuário ${atorUserId})`;
+}
+
 @Injectable()
 export class NfseConfigService {
   constructor(private readonly database: DatabaseService) {}
@@ -61,7 +66,7 @@ export class NfseConfigService {
       orientacaoCancelamento: dto.orientacao_cancelamento?.trim() || null,
       serie: dto.serie,
       numeroInicial: dto.numero_inicial ?? 1,
-      fonte: dto.fonte.trim(),
+      fonte: dto.fonte?.trim() || origemPadrao(atorUserId),
       evidenciaHomologacao: dto.evidencia_homologacao?.trim() || null,
     };
     return this.database.db.transaction(async (tx) => {
@@ -194,7 +199,7 @@ export class NfseConfigService {
           ibscbsClassTrib: dto.ibscbs_class_trib ?? null,
           ibscbsIndOp: dto.ibscbs_ind_op ?? null,
           vigenciaInicio: dto.vigencia_inicio,
-          fonte: dto.fonte.trim(),
+          fonte: dto.fonte?.trim() || origemPadrao(atorUserId),
           criadoPor: atorUserId,
         })
         .returning({ id: nfseServicos.id });

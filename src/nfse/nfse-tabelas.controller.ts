@@ -4,6 +4,8 @@ import { AuthGuard } from '../auth/auth.guard';
 import { StaffOnly } from '../auth/roles.decorator';
 import { NfseTabelasService } from './nfse-tabelas.service';
 
+const RELACIONAVEIS = { nbs: true, cindop: true, cclasstrib: true } as const;
+
 /** Consulta às tabelas oficiais da NFS-e (somente leitura, equipe). */
 @ApiTags('Clientes NFS-e (Admin)')
 @ApiBearerAuth('session-token')
@@ -30,14 +32,27 @@ export class NfseTabelasController {
   }
 
   @Get(':tabela')
-  @ApiOperation({ summary: 'Buscar códigos em uma tabela oficial' })
+  @ApiOperation({
+    summary: 'Buscar códigos em uma tabela oficial',
+    description:
+      'Com `servico` (código nacional), NBS, cIndOp e cClassTrib ficam restritos aos ligados ao serviço.',
+  })
   buscar(
     @Param('tabela') tabela: string,
     @Query('busca') busca?: string,
     @Query('cst') cst?: string,
+    @Query('servico') servico?: string,
   ) {
+    // Com `servico`, só os códigos ligados a ele (quando a correlação cobre).
+    const codigos =
+      servico && /^\d{6}$/.test(servico) && tabela in RELACIONAVEIS
+        ? (this.tabelas.relacionados(servico)[
+            tabela as keyof typeof RELACIONAVEIS
+          ] ?? undefined)
+        : undefined;
     return this.tabelas.buscar(tabela, busca, {
       cst: /^\d{3}$/.test(cst ?? '') ? cst : undefined,
+      codigos,
     });
   }
 }

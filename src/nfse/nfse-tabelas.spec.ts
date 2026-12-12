@@ -106,4 +106,29 @@ describe('tabelas oficiais da NFS-e', () => {
       ]);
     }
   });
+
+  it('restringe NBS, cIndOp e cClassTrib aos códigos ligados ao serviço', () => {
+    const rel = s.relacionados('010101');
+    expect(rel.nbs).toContain('115021000');
+    // NBS de construção civil não pertence a "análise de sistemas".
+    expect(rel.nbs).not.toContain('101011100');
+    const nbs = s.buscar('nbs', '', { codigos: rel.nbs ?? undefined });
+    expect(nbs.data.every((n) => rel.nbs?.includes(n.codigo))).toBe(true);
+    try {
+      s.validarServico({
+        codigo_tributacao_nacional: '010101',
+        codigo_nbs: '101011100',
+        ibscbs_class_trib: '200046',
+        ibscbs_cst: '200',
+      });
+      throw new Error('esperava erro');
+    } catch (e) {
+      const campos = (
+        (e as UnprocessableEntityException).getResponse() as {
+          errors: { campo: string }[];
+        }
+      ).errors.map((x) => x.campo);
+      expect(campos).toEqual(['codigo_nbs', 'ibscbs_class_trib']);
+    }
+  });
 });

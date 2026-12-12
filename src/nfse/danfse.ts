@@ -1,268 +1,388 @@
+import { join } from 'node:path';
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
-import { XMLParser } from 'fast-xml-parser';
+import {
+  ASSETS_DANFSE,
+  dadosDanfse,
+  type BlocoDanfse,
+  type LinhaDanfse,
+  type OpcoesDanfse,
+} from './danfse-dados';
 
 type Pdf = PDFKit.PDFDocument;
-type Registro = Record<string, unknown>;
 
-const LEFT = 36;
-const WIDTH = 595.28 - LEFT * 2;
-const INK = '#172334';
-const MUTED = '#536477';
-const BORDER = '#cbd7e2';
-
-/**
- * URL de consulta pública da NFS-e Nacional usada no QR Code.
- * Conferir com a revisão vigente da NT 008 durante a homologação.
- */
+export type { OpcoesDanfse } from './danfse-dados';
+export const REVISAO_DANFSE = 'v2-1';
 export const URL_CONSULTA_PUBLICA =
   'https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave=';
 
-const parser = new XMLParser({
-  ignoreAttributes: false,
-  removeNSPrefix: true,
-  parseTagValue: false,
-  processEntities: true,
-  htmlEntities: false,
-});
+const A4_LARGURA = 595.28;
+const A4_ALTURA = 841.89;
+const BORDA = 5;
+const ESQUERDA = 9;
+const LARGURA = A4_LARGURA - ESQUERDA * 2;
+const COLUNA = LARGURA / 4;
+const RECUO = 3;
+const CINZA = '#f2f2f2';
+const FONTE = 'Helvetica';
+const NEGRITO = 'Helvetica-Bold';
 
-function reg(v: unknown): Registro | null {
-  return v && typeof v === 'object' && !Array.isArray(v)
-    ? (v as Registro)
-    : null;
+const TOPO_IDENTIFICACAO = 43;
+const ALTURA_LINHA_ID = 20.5;
+const TOPO_CORPO = TOPO_IDENTIFICACAO + 4 * ALTURA_LINHA_ID;
+const ALTURA_CANHOTO = 21;
+const MARGEM_CANHOTO = 25;
+const LARGURA_TEXTO = LARGURA - 2 * RECUO;
+const LOGO = join(ASSETS_DANFSE, 'logo-nfse.png');
+
+function textoCurto(valor: string, limite: number): string {
+  if (valor.length <= limite) return valor;
+  return `${valor.slice(0, limite - 3).trimEnd()}...`;
 }
-function txt(v: unknown): string {
-  return typeof v === 'string' || typeof v === 'number' ? String(v) : '';
+
+function textoCorrente(valor: string): string {
+  return valor.replace(/\s+/g, ' ').trim();
 }
-function moeda(v: string): string {
-  if (!/^\d+(\.\d+)?$/.test(v)) return '—';
-  const [i, f = ''] = v.split('.');
-  return `R$ ${i.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${f.padEnd(2, '0').slice(0, 2)}`;
+
+function escrever(
+  doc: Pdf,
+  valor: string,
+  x: number,
+  y: number,
+  largura: number,
+  opcoes: PDFKit.Mixins.TextOptions = {},
+) {
+  if (valor) doc.text(valor, x, y, { width: largura, lineGap: 0, ...opcoes });
 }
-function documento(p: Registro | null): string {
-  const cnpj = txt(p?.CNPJ);
-  if (/^[0-9A-Z]{14}$/.test(cnpj)) {
-    return cnpj.replace(/^(.{2})(.{3})(.{3})(.{4})(.{2})$/, '$1.$2.$3/$4-$5');
+
+function textoMedido(doc: Pdf, valor: string, largura: number): number {
+  return valor ? doc.heightOfString(valor, { width: largura, lineGap: 0 }) : 0;
+}
+
+function medirLinha(doc: Pdf, linha: LinhaDanfse): number {
+  let altura = 0;
+  for (const campo of linha) {
+    if (!campo) continue;
+    const largura = COLUNA * (campo.colunas ?? 1) - RECUO * 2;
+    const titulo = doc
+      .font(NEGRITO)
+      .fontSize(campo.valor === undefined ? 7 : 6);
+    const alturaRotulo = textoMedido(titulo, campo.rotulo, largura);
+    const conteudo = doc.font(FONTE).fontSize(7);
+    const alturaValor = campo.valor === undefined
+      ? 0
+      : textoMedido(conteudo, campo.valor || '-', largura);
+    altura = Math.max(altura, alturaRotulo + alturaValor);
   }
-  const cpf = txt(p?.CPF);
-  return /^\d{11}$/.test(cpf)
-    ? cpf.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4')
-    : '—';
-}
-function data(v: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/.exec(v);
-  if (!m) return '—';
-  return m[4]
-    ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}`
-    : `${m[3]}/${m[2]}/${m[1]}`;
+  return Math.max(altura + 3, 11);
 }
 
-export interface OpcoesDanfse {
-  /** Situação oficial atual (evento de cancelamento aceito => CANCELADA). */
-  cancelada: boolean;
-  /** Ambiente da implantação que gerou o documento. */
-  simulacao: boolean;
+function desenharLinha(
+  doc: Pdf,
+  linha: LinhaDanfse,
+  y: number,
+  altura: number,
+  identificacao = false,
+) {
+  let x = ESQUERDA;
+  for (const campo of linha) {
+    const largura = COLUNA * (campo?.colunas ?? 1);
+    if (campo) {
+      if (campo.destaque) doc.rect(x, y, largura, altura).fill(CINZA);
+      const larguraTexto = largura - RECUO * 2;
+      doc
+        .fillColor('black')
+        .font(NEGRITO)
+        .fontSize(identificacao || campo.valor === undefined ? 7 : 6);
+      const alturaRotulo = textoMedido(doc, campo.rotulo, larguraTexto);
+      escrever(doc, campo.rotulo, x + RECUO, y + 1.2, larguraTexto);
+      if (campo.valor !== undefined) {
+        doc.font(FONTE).fontSize(7);
+        escrever(
+          doc,
+          campo.valor || '-',
+          x + RECUO,
+          y + 1.2 + alturaRotulo,
+          larguraTexto,
+        );
+      }
+    }
+    x += largura;
+  }
 }
 
-/**
- * DANFSe gerado a partir do XML autorizado (fonte única). Marca
- * "NFS-e SEM VALIDADE JURÍDICA" quando tpAmb = 2, "SIMULAÇÃO" na simulação e
- * "CANCELADA" com evento oficial aceito. Leiaute de referência: NT 008,
- * a conferir quadro a quadro na homologação.
- */
+function divisoria(doc: Pdf, y: number) {
+  doc
+    .moveTo(ESQUERDA, y)
+    .lineTo(ESQUERDA + LARGURA, y)
+    .lineWidth(0.5)
+    .stroke('black');
+}
+
+function prepararBlocos(doc: Pdf, blocos: BlocoDanfse[]) {
+  return blocos.map((bloco) => {
+    if (typeof bloco === 'string') return { aviso: bloco, altura: 10 };
+    const linhas = bloco.map((linha) => ({
+      linha,
+      altura: medirLinha(doc, linha),
+    }));
+    return {
+      linhas,
+      altura: linhas.reduce((total, linha) => total + linha.altura, 0),
+    };
+  });
+}
+
+function desenharBlocos(
+  doc: Pdf,
+  blocos: ReturnType<typeof prepararBlocos>,
+  y: number,
+  divisoriaFinal = true,
+) {
+  for (const [index, bloco] of blocos.entries()) {
+    if (bloco.linhas) {
+      for (const { linha, altura } of bloco.linhas) {
+        desenharLinha(doc, linha, y, altura);
+        y += altura;
+      }
+    } else {
+      doc.fillColor('black').font(FONTE).fontSize(7);
+      escrever(doc, bloco.aviso, ESQUERDA, y + 1, LARGURA, { align: 'center' });
+      y += bloco.altura;
+    }
+    if (divisoriaFinal || index < blocos.length - 1) divisoria(doc, y);
+  }
+  return y;
+}
+
+function desenharQr(doc: Pdf, url: string) {
+  const { modules } = QRCode.create(url, { errorCorrectionLevel: 'M' });
+  const x = (17.48 * 72) / 2.54;
+  const y = (1.67 * 72) / 2.54;
+  const largura = (1.52 * 72) / 2.54;
+  const modulo = largura / modules.size;
+  const margem = modulo * 4;
+  doc
+    .rect(x - margem, y - margem, largura + margem * 2, largura + margem * 2)
+    .fill('white');
+  for (let linha = 0; linha < modules.size; linha++) {
+    for (let coluna = 0; coluna < modules.size; coluna++) {
+      if (modules.get(linha, coluna)) {
+        doc.rect(x + coluna * modulo, y + linha * modulo, modulo, modulo);
+      }
+    }
+  }
+  doc.fill('black');
+  doc.link(
+    x - margem,
+    y - margem,
+    largura + margem * 2,
+    largura + margem * 2,
+    url,
+  );
+  doc.font(FONTE).fontSize(6);
+  escrever(
+    doc,
+    'A autenticidade desta NFS-e pode ser verificada pela leitura deste código QR ou pela consulta da chave de acesso no portal nacional da NFS-e',
+    ESQUERDA + COLUNA * 3 + RECUO,
+    y + largura + margem + 1,
+    COLUNA - RECUO * 2,
+    { link: url },
+  );
+}
+
+function cabecalho(doc: Pdf, dados: ReturnType<typeof dadosDanfse>) {
+  doc.rect(ESQUERDA, 8.5, LARGURA, 31.5).fill(CINZA);
+  doc.image(LOGO, ESQUERDA + RECUO, 11, { width: 114 });
+  doc.fillColor('black').font(NEGRITO).fontSize(9);
+  const tituloX = ESQUERDA + COLUNA;
+  const larguraTitulo = COLUNA * 2;
+  const homologacao = dados.ambiente === '2';
+  escrever(
+    doc,
+    'DANFSe v2.1\nDocumento Auxiliar da NFS-e',
+    tituloX,
+    homologacao ? 9 : 13,
+    larguraTitulo,
+    { align: 'center' },
+  );
+  if (homologacao) {
+    doc.fillColor([0, 100, 100, 0]);
+    escrever(doc, 'NFS-e SEM VALIDADE JURÍDICA', tituloX, 30, larguraTitulo, {
+      align: 'center',
+    });
+  }
+  doc.fillColor('black').font(FONTE).fontSize(8);
+  const x = ESQUERDA + COLUNA * 3 + RECUO;
+  const largura = COLUNA - RECUO * 2;
+  const municipio = dados.municipio ? `Município: ${dados.municipio}` : '';
+  escrever(doc, municipio, x, 10.5, largura);
+  const alturaMunicipio = textoMedido(doc, municipio, largura);
+  doc.fontSize(6);
+  escrever(
+    doc,
+    `Ambiente Gerador: ${dados.ambienteGerador || '-'}\nTipo de Ambiente: ${dados.ambiente || '-'}`,
+    x,
+    10.5 + alturaMunicipio,
+    largura,
+  );
+  divisoria(doc, 40);
+  dados.identificacao.forEach((linha, i) =>
+    desenharLinha(
+      doc,
+      linha,
+      TOPO_IDENTIFICACAO + i * ALTURA_LINHA_ID,
+      ALTURA_LINHA_ID,
+      true,
+    ),
+  );
+  desenharQr(doc, `${URL_CONSULTA_PUBLICA}${dados.chave}`);
+  divisoria(doc, TOPO_CORPO);
+}
+
+function marcaDagua(doc: Pdf, marca: string, y: number) {
+  const centro = A4_LARGURA / 2;
+  doc.save().rotate(-30, { origin: [centro, y] });
+  doc.fillColor('#a6a6a6').font(FONTE).fontSize(58);
+  escrever(doc, marca, ESQUERDA, y - 29, LARGURA, { align: 'center' });
+  doc.restore();
+}
+
+function canhoto(doc: Pdf, dados: ReturnType<typeof dadosDanfse>, y: number) {
+  doc.rect(ESQUERDA, y, LARGURA, ALTURA_CANHOTO).lineWidth(1).stroke('black');
+  for (const x of [ESQUERDA + COLUNA, ESQUERDA + 2 * COLUNA]) {
+    doc
+      .moveTo(x, y)
+      .lineTo(x, y + ALTURA_CANHOTO)
+      .stroke('black');
+  }
+  desenharLinha(
+    doc,
+    [
+      { rotulo: 'DATA CIENTIFICAÇÃO' },
+      { rotulo: 'IDENTIFICAÇÃO E ASSINATURA' },
+      {
+        rotulo: 'Nº NFS-e / CHAVE NFS-e',
+        valor: `${dados.numero || '-'} / ${dados.chave}`,
+        colunas: 2,
+      },
+    ],
+    y,
+    ALTURA_CANHOTO,
+  );
+}
+
+/** DANFSe Padrão do XML autorizado, conforme o Anexo I da NT 008 v1.03. */
 export async function gerarDanfse(
   xml: Buffer,
   opcoes: OpcoesDanfse,
 ): Promise<Buffer> {
-  const texto = xml.toString('utf8');
-  if (/<!DOCTYPE|<!ENTITY/i.test(texto)) throw new Error('XML inválido.');
-  const raiz = reg(reg(parser.parse(texto))?.NFSe);
-  const inf = reg(raiz?.infNFSe);
-  const dps = reg(reg(inf?.DPS)?.infDPS);
-  if (!inf || !dps) throw new Error('XML não é uma NFS-e Nacional.');
-  const chave = txt(inf['@_Id']).replace(/^NFS/, '');
-  const homologacao = txt(dps.tpAmb) === '2';
-  const prest = reg(inf.emit) ?? reg(dps.prest);
-  const toma = reg(dps.toma);
-  const serv = reg(dps.serv);
-  const cServ = reg(serv?.cServ);
-  const valoresDps = reg(dps.valores);
-  const vServ = txt(reg(valoresDps?.vServPrest)?.vServ);
-  const tribMun = reg(reg(valoresDps?.trib)?.tribMun);
-  const valoresNfse = reg(inf.valores);
-
-  const qr = await QRCode.toBuffer(`${URL_CONSULTA_PUBLICA}${chave}`, {
+  const dados = dadosDanfse(xml, opcoes);
+  const timestamp = Date.parse(dados.geradaEm);
+  const doc = new PDFDocument({
+    autoFirstPage: false,
     margin: 0,
-    width: 160,
-    errorCorrectionLevel: 'M',
+    info: {
+      Title: `DANFSe ${dados.numero}`,
+      Creator: 'Kontabb',
+      CreationDate: new Date(Number.isFinite(timestamp) ? timestamp : 0),
+    },
   });
 
-  const doc: Pdf = new PDFDocument({
-    size: 'A4',
-    margins: { top: LEFT, right: LEFT, bottom: 24, left: LEFT },
-    info: { Title: `DANFSe ${txt(inf.nNFSe)}`, Creator: 'Kontabb' },
-  });
+  const anteriores = prepararBlocos(doc, [...dados.partes, dados.servico]);
+  const totais = prepararBlocos(doc, dados.totais);
+  const divisoes = [...anteriores, ...totais].reduce(
+    (altura, bloco) => altura + bloco.altura,
+    0,
+  );
+  doc.font(FONTE).fontSize(7);
+
+  const blocoComplementos = dados.complementos.map(textoCorrente).join(' | ');
+  const espacoDescricao = 15;
+  const espacoComplementos = 16;
+  const fixo =
+    TOPO_CORPO +
+    divisoes +
+    espacoDescricao +
+    espacoComplementos +
+    MARGEM_CANHOTO +
+    ALTURA_CANHOTO;
+  let descricao = textoCurto(dados.descricaoServico || '-', 1300);
+  if (
+    fixo +
+      textoMedido(doc, descricao, LARGURA_TEXTO) +
+      textoMedido(doc, blocoComplementos, LARGURA_TEXTO) >
+    A4_ALTURA
+  ) {
+    descricao = textoCorrente(descricao);
+  }
+
+  const descricaoAltura = textoMedido(doc, descricao, LARGURA_TEXTO);
+  const alturaMinima =
+    fixo + descricaoAltura + textoMedido(doc, blocoComplementos, LARGURA_TEXTO);
+  const alturaPagina = Math.max(A4_ALTURA, alturaMinima);
+  let infoContribuinte = textoCurto(
+    textoCorrente(dados.informacaoContribuinte),
+    Math.max(3, 2000 - blocoComplementos.length - 3),
+  );
+  let complementos = [infoContribuinte, blocoComplementos]
+    .filter(Boolean)
+    .join(' | ');
+  while (
+    textoMedido(doc, complementos, LARGURA_TEXTO) >
+    alturaPagina - fixo - descricaoAltura
+  ) {
+    infoContribuinte =
+      infoContribuinte.length > 83
+        ? textoCurto(infoContribuinte, infoContribuinte.length - 80)
+        : '';
+    complementos = [infoContribuinte, blocoComplementos]
+      .filter(Boolean)
+      .join(' | ');
+    if (!infoContribuinte) break;
+  }
+
   const partes: Buffer[] = [];
   doc.on('data', (p: Buffer) => partes.push(p));
-  const fim = new Promise<Buffer>((ok, erro) => {
-    doc.once('end', () => ok(Buffer.concat(partes)));
-    doc.once('error', erro);
+  const fim = new Promise<Buffer>((resolve, reject) => {
+    doc.once('end', () => resolve(Buffer.concat(partes)));
+    doc.once('error', reject);
   });
-
-  let y = LEFT;
-  const titulo = (t: string) => {
-    doc.rect(LEFT, y, WIDTH, 16).fillAndStroke('#eef3f7', BORDER);
-    doc
-      .fillColor(INK)
-      .font('Helvetica-Bold')
-      .fontSize(8)
-      .text(t, LEFT + 6, y + 4);
-    y += 20;
-  };
-  const campos = (pares: [string, string][], colunas = 2) => {
-    const largura = WIDTH / colunas;
-    pares.forEach(([rotulo, valor], i) => {
-      const x = LEFT + (i % colunas) * largura;
-      if (i % colunas === 0 && i > 0) y += 24;
-      doc
-        .fillColor(MUTED)
-        .font('Helvetica')
-        .fontSize(7)
-        .text(rotulo, x + 4, y, { width: largura - 8 });
-      doc
-        .fillColor(INK)
-        .font('Helvetica')
-        .fontSize(9)
-        .text(valor || '—', x + 4, y + 9, {
-          width: largura - 8,
-          ellipsis: true,
-          height: 12,
-        });
-    });
-    y += 30;
-  };
-
+  doc.addPage({ size: [A4_LARGURA, alturaPagina], margin: 0 });
   doc
-    .fillColor(INK)
-    .font('Helvetica-Bold')
-    .fontSize(14)
-    .text('DANFSe', LEFT, y);
-  doc
-    .font('Helvetica')
-    .fontSize(8)
-    .fillColor(MUTED)
-    .text('Documento Auxiliar da NFS-e', LEFT, y + 17);
-  doc.image(qr, LEFT + WIDTH - 70, y, { width: 70 });
-  y += 30;
-  campos(
-    [
-      ['Número da NFS-e', txt(inf.nNFSe)],
-      ['Data/hora de processamento', data(txt(inf.dhProc))],
-      ['Competência', data(txt(dps.dCompet))],
-      ['Série / número da DPS', `${txt(dps.serie)} / ${txt(dps.nDPS)}`],
-    ],
-    4,
-  );
-  doc
-    .fillColor(MUTED)
-    .font('Helvetica')
-    .fontSize(7)
-    .text('Chave de acesso', LEFT + 4, y);
-  doc
-    .fillColor(INK)
-    .font('Courier')
-    .fontSize(9)
-    .text(chave, LEFT + 4, y + 9);
-  y += 28;
-
-  titulo('PRESTADOR DO SERVIÇO');
-  campos([
-    ['Nome / razão social', txt(prest?.xNome)],
-    ['CNPJ / CPF', documento(prest)],
-    ['Inscrição municipal', txt(prest?.IM) || txt(reg(dps.prest)?.IM)],
-    ['Município de emissão', txt(inf.xLocEmi)],
-  ]);
-  titulo('TOMADOR DO SERVIÇO');
-  campos([
-    ['Nome / razão social', txt(toma?.xNome)],
-    ['CNPJ / CPF', documento(toma)],
-    ['E-mail', txt(toma?.email)],
-    [
-      'Local da prestação',
-      txt(inf.xLocPrestacao) || txt(reg(serv?.locPrest)?.cLocPrestacao),
-    ],
-  ]);
-  titulo('SERVIÇO');
-  campos([
-    ['Código de tributação nacional', txt(cServ?.cTribNac)],
-    ['Código NBS', txt(cServ?.cNBS)],
-  ]);
-  doc
-    .fillColor(MUTED)
-    .font('Helvetica')
-    .fontSize(7)
-    .text('Discriminação', LEFT + 4, y);
-  doc
-    .fillColor(INK)
-    .font('Helvetica')
-    .fontSize(9)
-    .text(txt(cServ?.xDescServ), LEFT + 4, y + 9, { width: WIDTH - 8 });
-  y = doc.y + 12;
-  titulo('VALORES E TRIBUTAÇÃO');
-  campos(
-    [
-      ['Valor do serviço', moeda(vServ)],
-      [
-        'Alíquota do ISSQN',
-        txt(tribMun?.pAliq) ? `${txt(tribMun?.pAliq)}%` : '—',
-      ],
-      [
-        'Retenção do ISSQN',
-        txt(tribMun?.tpRetISSQN) === '1' ? 'Não retido' : 'Retido',
-      ],
-      ['Valor do ISSQN', moeda(txt(valoresNfse?.vISSQN))],
-      ['Valor líquido', moeda(txt(valoresNfse?.vLiq) || vServ)],
-      ['Município de incidência', txt(inf.xLocIncid)],
-    ],
-    3,
-  );
-  if (txt(inf.xOutInf)) {
-    titulo('INFORMAÇÕES COMPLEMENTARES');
-    doc
-      .fillColor(INK)
-      .font('Helvetica')
-      .fontSize(8)
-      .text(txt(inf.xOutInf), LEFT + 4, y, { width: WIDTH - 8 });
-    y = doc.y + 12;
-  }
-  doc
-    .fillColor(MUTED)
-    .font('Helvetica')
-    .fontSize(7)
-    .text(
-      `Consulte a autenticidade em ${URL_CONSULTA_PUBLICA.replace(/\?.*/, '')} com a chave de acesso.`,
-      LEFT,
-      780,
-      { width: WIDTH, align: 'center' },
+    .rect(BORDA, BORDA, A4_LARGURA - BORDA * 2, alturaPagina - BORDA * 2)
+    .lineWidth(1)
+    .stroke('black');
+  if (opcoes.cancelada) marcaDagua(doc, 'CANCELADA', alturaPagina / 2);
+  if (opcoes.simulacao) {
+    marcaDagua(
+      doc,
+      'SIMULAÇÃO',
+      alturaPagina / 2 + (opcoes.cancelada ? 80 : 0),
     );
+  }
 
-  const marcas = [
-    opcoes.cancelada ? 'CANCELADA' : null,
-    opcoes.simulacao ? 'SIMULAÇÃO' : null,
-    homologacao ? 'NFS-e SEM VALIDADE JURÍDICA' : null,
-  ].filter((m): m is string => !!m);
-  marcas.forEach((marca, i) => {
-    doc.save();
-    doc.rotate(-30, { origin: [297, 420] });
-    doc
-      .fillColor(marca === 'CANCELADA' ? '#b42318' : '#9a6700')
-      .opacity(0.18)
-      .font('Helvetica-Bold')
-      .fontSize(marca.length > 12 ? 34 : 60)
-      .text(marca, 0, 360 + i * 70, { width: 595, align: 'center' });
-    doc.restore();
-    doc.opacity(1);
-  });
+  cabecalho(doc, dados);
+  let y = desenharBlocos(doc, anteriores, TOPO_CORPO, false);
+  doc.fillColor('black').font(NEGRITO).fontSize(6);
+  escrever(doc, 'Descrição do Serviço', ESQUERDA + RECUO, y + 1, LARGURA_TEXTO);
+  doc.font(FONTE).fontSize(7);
+  escrever(doc, descricao, ESQUERDA + RECUO, y + 9, LARGURA_TEXTO);
+  y += descricaoAltura + espacoDescricao;
+  divisoria(doc, y);
+  y = desenharBlocos(doc, totais, y);
+  doc.font(NEGRITO).fontSize(7);
+  escrever(
+    doc,
+    'INFORMAÇÕES COMPLEMENTARES',
+    ESQUERDA + RECUO,
+    y + 1,
+    LARGURA_TEXTO,
+  );
+  doc.font(FONTE).fontSize(7);
+  escrever(doc, complementos, ESQUERDA + RECUO, y + 14, LARGURA_TEXTO);
+  canhoto(doc, dados, alturaPagina - MARGEM_CANHOTO - ALTURA_CANHOTO);
+
   doc.end();
   return fim;
 }

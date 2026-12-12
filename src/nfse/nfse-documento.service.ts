@@ -28,7 +28,7 @@ import {
 } from '../database/schema';
 import { StorageService } from '../storage/storage.service';
 import { ambienteDaImplantacao } from './nfse.constants';
-import { gerarDanfse } from './danfse';
+import { gerarDanfse, REVISAO_DANFSE } from './danfse';
 import {
   chaveObjetoNfse,
   gravarImutavel,
@@ -218,7 +218,7 @@ export class NfseDocumentoService {
     };
   }
 
-  /** DANFSe gerado do XML autorizado; cache imutável por XML e situação. */
+  /** DANFSe gerado do XML autorizado; cache por revisão, XML e situação. */
   async danfse(clienteId: string, id: string) {
     const doc = await this.carregar(clienteId, id);
     if (
@@ -229,7 +229,7 @@ export class NfseDocumentoService {
       throw new NotFoundException('DANFSe ainda não disponível.');
     }
     const cancelada = doc.estado === 'CANCELADA';
-    const nome = `danfse-${cancelada ? 'c' : 'a'}-${doc.nfseXmlHash.slice(0, 16)}.pdf`;
+    const nome = `danfse-${REVISAO_DANFSE}-${cancelada ? 'c' : 'a'}-${doc.nfseXmlHash.slice(0, 16)}.pdf`;
     const chave = chaveObjetoNfse(doc.ambiente, doc.clienteId, doc.id, nome);
     if (doc.danfseKey === chave) {
       return {
@@ -251,7 +251,9 @@ export class NfseDocumentoService {
       await this.database.db
         .update(nfseEmissoes)
         .set({ danfseKey: chave })
-        .where(eq(nfseEmissoes.id, doc.id));
+        .where(
+          and(eq(nfseEmissoes.id, doc.id), eq(nfseEmissoes.estado, doc.estado)),
+        );
     } catch {
       // A falta do PDF armazenado é pendência de apresentação, não fiscal.
     }

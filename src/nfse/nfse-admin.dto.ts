@@ -84,11 +84,12 @@ export class UpsertNfseConfiguracaoDto {
   @Matches(DATA_ISO)
   vigencia_inicio!: string;
 
-  @ApiProperty({ description: 'Fonte/base legal e responsável pela revisão' })
+  /** Opcional: sem valor, a API registra o administrador que salvou. */
+  @ApiPropertyOptional({ description: 'Observação de origem (opcional)' })
+  @IsOptional()
   @IsString()
-  @MinLength(3)
   @MaxLength(500)
-  fonte!: string;
+  fonte?: string;
 
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
@@ -151,11 +152,12 @@ export class CreateNfseServicoDto {
   @Matches(DATA_ISO)
   vigencia_inicio!: string;
 
-  @ApiProperty()
+  /** Opcional: sem valor, a API registra o administrador que cadastrou. */
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  @MinLength(3)
   @MaxLength(500)
-  fonte!: string;
+  fonte?: string;
 }
 
 export class UpdateNfseServicoDto {

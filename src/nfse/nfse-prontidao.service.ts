@@ -198,12 +198,6 @@ export class NfseProntidaoService {
           `XSD e endpoint oficiais da versão ${config.versaoLeiaute} ainda não foram fixados para este ambiente.`,
         );
       }
-      if (ambiente !== 'SIMULACAO' && !config.evidenciaHomologacao) {
-        pend(
-          'HOMOLOGACAO_SEM_EVIDENCIA',
-          'Falta registrar a prova de homologação.',
-        );
-      }
     }
     if (servicos.length === 0) {
       pend(
