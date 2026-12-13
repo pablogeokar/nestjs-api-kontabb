@@ -701,15 +701,14 @@ Auditoria (`eventos_auditoria`, ator nulo): `CONVITE_SEGURANCA_EMITIDO` e `RECUP
 ## 5. Pendências
 
 ### Etapa 2 (web e extensão)
-
-- Estado pendente (`AUTENTICACAO_PENDENTE`, `SOLICITACAO_PENDENTE`) no `web/lib/auth-client.ts` e telas de TOTP, ativação com QR, solicitação e código de verificação.
-- Perfil → Segurança: navegadores, revogação, reautenticação com TOTP, aprovação de solicitações por ADMIN.
-- Pareamento da extensão: API pronta (`POST /auth/extension/pareamento/autorizar` e `/resgatar`, tabela `pareamentos_extensao`, `STAFF_EXTENSION_IDS`). Falta o lado web e extensão (`externally_connectable`, página de autorização, `onMessageExternal`).
-- Conferir o `Origin` dos chamadores de `web/lib/api.ts` (chamadas de servidor não enviam `Origin` nem `Sec-Fetch-Site`).
-- Renomear o cookie de sessão para `__Host-` (exige mudança coordenada em `web/`).
-- Testes Playwright dos fluxos novos e teste com Chrome com a extensão realmente instalada.
-- Aplicar `@TrustedOriginOnly` em qualquer endpoint novo de pareamento.
-
+Concluída em `cadastro-dispositivos-etapa2.md` (validação com o Chrome real da equipe ainda pendente, ver `.agents/tasks/cadastro-dispositivos-etapa2/relatorio.md`):
+- Concluído: estado pendente (`AUTENTICACAO_PENDENTE`, `SOLICITACAO_PENDENTE`) em `web/lib/auth-client.ts`, com telas de TOTP, ativação com QR, solicitação e código de verificação.
+- Concluído: Perfil → Segurança (navegadores, revogação, reautenticação com TOTP, aprovação de solicitações por ADMIN).
+- Concluído: pareamento da extensão (API, página `/admin/autorizar-extensao`, `externally_connectable`, `onMessageExternal`), com `@TrustedOriginOnly` no endpoint de autorização.
+- Concluído: testes Playwright dos fluxos novos (API simulada e pilha real).
+- Pendente: teste com o Chrome com a extensão realmente instalada.
+- Pendente: conferir o `Origin` dos chamadores de `web/lib/api.ts` (chamadas de servidor não enviam `Origin` nem `Sec-Fetch-Site`).
+- Pendente (movido para a Etapa 3): renomear o cookie de sessão para `__Host-` (exige mudança coordenada em `web/`).
 ### Etapa 3 (ativação geral)
 
 - Medir consultas da política e latência p50/p95 de `authorizeRequest`.
