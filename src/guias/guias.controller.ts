@@ -26,6 +26,7 @@ import {
 } from '@nestjs/swagger';
 import { GuiasService } from './guias.service';
 import { AuthGuard } from '../auth/auth.guard';
+import { ExtensionAccess } from '../auth/extension-access.decorator';
 import { StaffOnly } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AppLogger } from '../common/logger.service';
@@ -136,6 +137,7 @@ export class GuiasController {
   }
 
   @Patch(':id/pagar')
+  @ExtensionAccess()
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(FileInterceptor('receipt'))
   @ApiOperation({
@@ -272,6 +274,7 @@ export class GuiasController {
   }
 
   @Patch(':id/comprovante')
+  @ExtensionAccess()
   @HttpCode(HttpStatus.OK)
   @StaffOnly()
   @UseInterceptors(FileInterceptor('receipt'))

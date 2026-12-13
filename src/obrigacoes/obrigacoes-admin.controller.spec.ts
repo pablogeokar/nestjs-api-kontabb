@@ -31,14 +31,23 @@ describe('endpoints administrativos de obrigações', () => {
         {
           provide: SessionTokenService,
           useValue: {
-            extract: (req: { headers: Record<string, string> }) =>
-              req.headers.authorization,
+            extractCredential: (req: { headers: Record<string, string> }) =>
+              req.headers.authorization
+                ? { token: req.headers.authorization, transport: 'bearer' }
+                : null,
           },
         },
         {
           provide: AuthService,
           useValue: {
-            validateSession: (role: string) => ({ id: 'sessao', role }),
+            authorizeRequest: (credential: { token: string } | null) =>
+              credential
+                ? {
+                    ok: true,
+                    user: { id: 'sessao', role: credential.token },
+                    session: { id: 's', tipo: 'LEGADA' },
+                  }
+                : { ok: false, status: 401, code: 'SESSAO_INVALIDA' },
           },
         },
         { provide: ObrigacoesService, useValue: service },

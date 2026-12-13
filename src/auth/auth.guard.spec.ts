@@ -32,47 +32,89 @@ function currentUser(role: UserRole): CurrentUser {
   };
 }
 
+const credential = {
+  token: 'raw-token',
+  transport: 'cookie',
+  ambiguous: false,
+};
+function allowed(
+  role: UserRole,
+  session: Partial<{
+    tipo: string;
+    mfaConfirmadoEm: Date | null;
+  }> = {},
+) {
+  return {
+    ok: true,
+    user: currentUser(role),
+    session: {
+      id: 'session-id',
+      tipo: 'LEGADA',
+      transport: 'cookie',
+      navegadorId: null,
+      mfaConfirmadoEm: null,
+      ...session,
+    },
+  };
+}
+function denied(status: 401 | 403, code: string) {
+  return { ok: false, status, code, message: 'negado' };
+}
+async function failure(promise: Promise<unknown>) {
+  try {
+    await promise;
+  } catch (error) {
+    return error as {
+      getStatus: () => number;
+      getResponse: () => { code: string };
+    };
+  }
+  throw new Error('esperava falha');
+}
 describe('AuthGuard', () => {
-  const validateSession = jest.fn();
+  let metadata: Record<string, unknown> = {};
+  const authorizeRequest = jest.fn();
   const getClientPreviewUser = jest.fn();
-  const extract = jest.fn();
+  const extractCredential = jest.fn();
   const getAllAndOverride = jest.fn();
   const info = jest.fn();
   const guard = new AuthGuard(
-    { validateSession, getClientPreviewUser } as unknown as AuthService,
+    { authorizeRequest, getClientPreviewUser } as unknown as AuthService,
     { getAllAndOverride } as unknown as Reflector,
-    { extract } as unknown as SessionTokenService,
+    { extractCredential } as unknown as SessionTokenService,
     { info } as unknown as AppLogger,
   );
 
   beforeEach(() => {
     jest.clearAllMocks();
-    getAllAndOverride.mockReturnValue(undefined);
+    metadata = {};
+    getAllAndOverride.mockImplementation((key: string) => metadata[key]);
+    extractCredential.mockReturnValue(credential);
   });
 
   it('returns 401 when the request has no valid credential', async () => {
-    extract.mockReturnValue(null);
-
+    extractCredential.mockReturnValue(null);
+    authorizeRequest.mockResolvedValue(denied(401, 'SESSAO_INVALIDA'));
     await expect(
       guard.canActivate(executionContext({} as Request)),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(authorizeRequest).toHaveBeenCalledWith(null, expect.anything());
   });
 
   it('returns 401 for a missing or expired database session', async () => {
-    extract.mockReturnValue('raw-token');
-    validateSession.mockResolvedValue(null);
-
-    await expect(
+    authorizeRequest.mockResolvedValue(denied(401, 'SESSAO_INVALIDA'));
+    const error = await failure(
       guard.canActivate(executionContext({} as Request)),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    );
+    expect(error).toBeInstanceOf(UnauthorizedException);
+    expect(error.getResponse().code).toBe('SESSAO_INVALIDA');
   });
 
   it.each<UserRole>(['ADMIN', 'COLABORADOR', 'CLIENTE'])(
     'accepts authenticated role %s when the route has no role restriction',
     async (role) => {
       const request = {} as Request & { user?: CurrentUser };
-      extract.mockReturnValue('raw-token');
-      validateSession.mockResolvedValue(currentUser(role));
+      authorizeRequest.mockResolvedValue(allowed(role));
 
       await expect(guard.canActivate(executionContext(request))).resolves.toBe(
         true,
@@ -82,13 +124,13 @@ describe('AuthGuard', () => {
   );
 
   it('returns 403 when a valid session lacks the required role', async () => {
-    extract.mockReturnValue('raw-token');
-    validateSession.mockResolvedValue(currentUser('CLIENTE'));
-    getAllAndOverride.mockReturnValue(['ADMIN', 'COLABORADOR']);
-
-    await expect(
+    authorizeRequest.mockResolvedValue(allowed('CLIENTE'));
+    metadata = { roles: ['ADMIN', 'COLABORADOR'] };
+    const error = await failure(
       guard.canActivate(executionContext({} as Request)),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    );
+    expect(error).toBeInstanceOf(ForbiddenException);
+    expect(error.getResponse().code).toBe('SEM_PERMISSAO');
   });
 
   const previewId = 'b79d52a5-cc3f-40bb-aae2-40a266c20967';
@@ -99,8 +141,7 @@ describe('AuthGuard', () => {
       path: '/api/fiscal/documentos',
       method: 'GET',
     } as unknown as Request & { user?: CurrentUser };
-    extract.mockReturnValue('raw-token');
-    validateSession.mockResolvedValue(currentUser('ADMIN'));
+    authorizeRequest.mockResolvedValue(allowed('ADMIN'));
     getClientPreviewUser.mockResolvedValue({
       ...currentUser('CLIENTE'),
       id: 'client-user-id',
@@ -118,18 +159,17 @@ describe('AuthGuard', () => {
   });
 
   it('rejects preview headers from clients and on administrative routes', async () => {
-    extract.mockReturnValue('raw-token');
     const request = {
       headers: { 'x-client-preview-id': previewId },
       path: '/api/fiscal/documentos',
       method: 'GET',
     } as unknown as Request;
-    validateSession.mockResolvedValue(currentUser('CLIENTE'));
+    authorizeRequest.mockResolvedValue(allowed('CLIENTE'));
     await expect(
       guard.canActivate(executionContext(request)),
     ).rejects.toBeInstanceOf(ForbiddenException);
 
-    validateSession.mockResolvedValue(currentUser('ADMIN'));
+    authorizeRequest.mockResolvedValue(allowed('ADMIN'));
     const adminRequest = {
       ...request,
       path: '/api/admin/clientes',
@@ -146,10 +186,8 @@ describe('AuthGuard', () => {
       path: '/api/guias/123/pagar',
       method: 'PATCH',
     } as unknown as Request;
-    extract.mockReturnValue('raw-token');
-    validateSession.mockResolvedValue(currentUser('COLABORADOR'));
+    authorizeRequest.mockResolvedValue(allowed('COLABORADOR'));
     getClientPreviewUser.mockResolvedValue(currentUser('CLIENTE'));
-
     await guard.canActivate(executionContext(request));
     expect(info).toHaveBeenCalledWith(
       'client_preview_action',
@@ -159,5 +197,74 @@ describe('AuthGuard', () => {
         operation: 'PATCH /api/guias/123/pagar',
       }),
     );
+  });
+
+  describe('sessão EXTENSAO', () => {
+    const extensao = () => allowed('COLABORADOR', { tipo: 'EXTENSAO' });
+    it('recusa rota sem @ExtensionAccess() com 403 estável', async () => {
+      authorizeRequest.mockResolvedValue(extensao());
+      const error = await failure(
+        guard.canActivate(executionContext({} as Request)),
+      );
+      expect(error).toBeInstanceOf(ForbiddenException);
+      expect(error.getResponse().code).toBe('EXTENSAO_ROTA_NAO_PERMITIDA');
+    });
+    it('aceita rota marcada com @ExtensionAccess()', async () => {
+      authorizeRequest.mockResolvedValue(extensao());
+      metadata = { extensionAccess: true };
+      await expect(
+        guard.canActivate(executionContext({} as Request)),
+      ).resolves.toBe(true);
+    });
+    it('nunca assume prévia de cliente', async () => {
+      authorizeRequest.mockResolvedValue(extensao());
+      metadata = { extensionAccess: true };
+      const request = {
+        headers: { 'x-client-preview-id': previewId },
+        path: '/api/guias/123/pagar',
+        method: 'PATCH',
+      } as unknown as Request;
+      await expect(
+        guard.canActivate(executionContext(request)),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(getClientPreviewUser).not.toHaveBeenCalled();
+    });
+  });
+  describe('@RequireRecentMfa()', () => {
+    beforeEach(() => {
+      metadata = { recentMfa: true };
+    });
+    it.each([null, new Date(Date.now() - 6 * 60 * 1000)])(
+      'responde 403 MFA_RECENTE_NECESSARIO sem MFA recente (%s)',
+      async (mfaConfirmadoEm) => {
+        authorizeRequest.mockResolvedValue(
+          allowed('ADMIN', { tipo: 'WEB_STAFF', mfaConfirmadoEm }),
+        );
+        const error = await failure(
+          guard.canActivate(executionContext({} as Request)),
+        );
+        expect(error).toBeInstanceOf(ForbiddenException);
+        expect(error.getResponse().code).toBe('MFA_RECENTE_NECESSARIO');
+      },
+    );
+    it('aceita MFA confirmado nos últimos 5 minutos', async () => {
+      authorizeRequest.mockResolvedValue(
+        allowed('ADMIN', {
+          tipo: 'WEB_STAFF',
+          mfaConfirmadoEm: new Date(Date.now() - 60 * 1000),
+        }),
+      );
+      await expect(
+        guard.canActivate(executionContext({} as Request)),
+      ).resolves.toBe(true);
+    });
+  });
+  it('repassa o veredito 403 da política (origem não autorizada)', async () => {
+    authorizeRequest.mockResolvedValue(denied(403, 'ORIGEM_NAO_AUTORIZADA'));
+    const error = await failure(
+      guard.canActivate(executionContext({} as Request)),
+    );
+    expect(error).toBeInstanceOf(ForbiddenException);
+    expect(error.getResponse().code).toBe('ORIGEM_NAO_AUTORIZADA');
   });
 });

@@ -52,6 +52,13 @@ const CAMPOS_EVENTO = [
   'importados',
   'ja_existentes',
   'falhas',
+  'navegadorId',
+  'solicitacaoId',
+  'finalidade',
+  'via',
+  'criadoVia',
+  'operador',
+  'conviteId',
 ] as const;
 
 const CAMPOS_REGRA = [

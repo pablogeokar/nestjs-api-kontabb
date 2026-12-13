@@ -48,19 +48,29 @@ describe('FinanceiroAdminController (HTTP e autorização)', () => {
         {
           provide: AuthService,
           useValue: {
-            validateSession: (token: string) =>
+            authorizeRequest: (credential: { token: string } | null) =>
               Promise.resolve(
-                ['ADMIN', 'COLABORADOR', 'CLIENTE'].includes(token)
-                  ? { id: 'actor-test', role: token }
-                  : null,
+                credential &&
+                  ['ADMIN', 'COLABORADOR', 'CLIENTE'].includes(credential.token)
+                  ? {
+                      ok: true,
+                      user: { id: 'actor-test', role: credential.token },
+                      session: { id: 's', tipo: 'LEGADA' },
+                    }
+                  : { ok: false, status: 401, code: 'SESSAO_INVALIDA' },
               ),
           },
         },
         {
           provide: SessionTokenService,
           useValue: {
-            extract: (request: Request) =>
-              request.headers.authorization?.replace(/^Bearer /, ''),
+            extractCredential: (request: Request) => {
+              const token = request.headers.authorization?.replace(
+                /^Bearer /,
+                '',
+              );
+              return token ? { token, transport: 'bearer' } : null;
+            },
           },
         },
         {

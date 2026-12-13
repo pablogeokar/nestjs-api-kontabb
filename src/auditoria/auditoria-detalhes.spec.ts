@@ -30,6 +30,26 @@ describe('detalhesAuditoria', () => {
     });
   });
 
+  it('exibe só os campos não sensíveis dos eventos de navegador e MFA', () => {
+    expect(
+      detalhesAuditoria({
+        navegadorId: 'nav-1',
+        solicitacaoId: 'sol-1',
+        finalidade: 'CADASTRO_NAVEGADOR',
+        via: 'CONVITE',
+        criadoVia: 'APROVACAO',
+        segredoHash: 'hash',
+        codigo: '123456',
+        convite: 'kvc_x',
+      }).campos,
+    ).toEqual({
+      navegadorId: 'nav-1',
+      solicitacaoId: 'sol-1',
+      finalidade: 'CADASTRO_NAVEGADOR',
+      via: 'CONVITE',
+      criadoVia: 'APROVACAO',
+    });
+  });
   it('aceita eventos históricos sem um objeto de metadados', () => {
     expect(detalhesAuditoria(null)).toEqual({
       campos: {},

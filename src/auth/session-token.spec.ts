@@ -90,4 +90,48 @@ describe('SessionTokenService', () => {
   it('returns null when no supported credential exists', () => {
     expect(service.extract(request({}))).toBeNull();
   });
+
+  describe('extractCredential', () => {
+    it('informa o transporte cookie', () => {
+      expect(
+        service.extractCredential(
+          request({ cookies: { 'better-auth.session_token': signedCookie() } }),
+        ),
+      ).toEqual({ token: TOKEN, transport: 'cookie', ambiguous: false });
+    });
+    it('informa o transporte bearer', () => {
+      expect(
+        service.extractCredential(
+          request({ authorization: `Bearer ${TOKEN}` }),
+        ),
+      ).toEqual({ token: TOKEN, transport: 'bearer', ambiguous: false });
+    });
+    it('sinaliza cookie válido e Bearer juntos, com a precedência legada', () => {
+      expect(
+        service.extractCredential(
+          request({
+            authorization: 'Bearer outro-token',
+            cookies: { 'better-auth.session_token': signedCookie() },
+          }),
+        ),
+      ).toEqual({
+        token: 'outro-token',
+        transport: 'bearer',
+        ambiguous: true,
+      });
+    });
+    it('não considera ambíguo um cookie inválido com Bearer', () => {
+      expect(
+        service.extractCredential(
+          request({
+            authorization: `Bearer ${TOKEN}`,
+            cookies: { 'better-auth.session_token': 'invalido' },
+          }),
+        )?.ambiguous,
+      ).toBe(false);
+    });
+    it('devolve null sem credencial', () => {
+      expect(service.extractCredential(request({}))).toBeNull();
+    });
+  });
 });

@@ -33,6 +33,9 @@
     "db:seed:required:restore": "node --env-file=.env -r ts-node/register -r tsconfig-paths/register src/database/seeds/required.seed.ts --restore",
     "db:seed:simples": "node --env-file=.env -r ts-node/register -r tsconfig-paths/register src/database/seeds/simples-nacional.seed.ts",
     "db:seed:beneficios": "node --env-file=.env -r ts-node/register -r tsconfig-paths/register src/database/seeds/simples-beneficios.seed.ts",
+    "medir:auth": "node -r ts-node/register -r tsconfig-paths/register scripts/medir-desempenho-auth.ts",
+    "medir:latencia": "node scripts/medir-latencia-http.mjs",
+    "seguranca:staff": "node --env-file=.env -r ts-node/register -r tsconfig-paths/register scripts/seguranca-staff.ts",
     "db:simples:prever": "node --env-file=.env -r ts-node/register -r tsconfig-paths/register scripts/reaplicar-simples-nacional.ts",
     "db:simples:reaplicar": "node --env-file=.env -r ts-node/register -r tsconfig-paths/register scripts/reaplicar-simples-nacional.ts --execute",
     "db:studio": "drizzle-kit studio"
@@ -63,6 +66,7 @@
     "helmet": "^8.3.0",
     "multer": "^2.4.0",
     "node-forge": "^1.4.0",
+    "otpauth": "9.6.0",
     "pdfkit": "0.15.2",
     "postgres": "^3.4.9",
     "qrcode": "1.5.4",

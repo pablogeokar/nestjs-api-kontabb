@@ -2,10 +2,13 @@ import { plainToInstance } from 'class-transformer';
 import {
   IsEnum,
   IsIn,
+  IsInt,
   IsNotIn,
   IsOptional,
   IsString,
   Matches,
+  Max,
+  Min,
   MinLength,
   validateSync,
 } from 'class-validator';
@@ -21,6 +24,12 @@ export enum SefazAmbiente {
   Producao = 'PRODUCAO',
 }
 
+// Lista vazia é válida; cada item é um ID simples, sem espaços.
+const PILOT_IDS_PATTERN =
+  /^\s*(?:[A-Za-z0-9_-]+(?:\s*,\s*[A-Za-z0-9_-]+)*)?\s*$/;
+
+// Lista vazia é válida; cada item é um ID de extensão do Chrome (32 letras a-p).
+const EXTENSION_IDS_PATTERN = /^\s*(?:[a-p]{32}(?:\s*,\s*[a-p]{32})*)?\s*$/;
 export class EnvironmentVariables {
   @IsEnum(Environment)
   NODE_ENV: Environment = Environment.Development;
@@ -89,6 +98,48 @@ export class EnvironmentVariables {
   })
   SPED_BLOCO_G_LEIAUTE_HOMOLOGADO?: string;
 
+  // Piloto de navegadores confiáveis para staff: CSV de IDs de `user.id`.
+  // Vazio/ausente = comportamento atual para todas as contas.
+  @IsString()
+  @IsOptional()
+  @Matches(PILOT_IDS_PATTERN, {
+    message:
+      'STAFF_DEVICE_PILOT_USER_IDS deve ser uma lista separada por vírgula de IDs (letras, números, "_" e "-")',
+  })
+  STAFF_DEVICE_PILOT_USER_IDS?: string;
+  // Amplia a exigência de navegador confiável a todo ADMIN/COLABORADOR.
+  // Ausente = desligada. Só ligar após validação manual e medição em homologação.
+  @IsString()
+  @IsOptional()
+  @IsIn(['true', 'false'], {
+    message: "STAFF_DEVICE_ENFORCE_ALL deve ser 'true' ou 'false'",
+  })
+  STAFF_DEVICE_ENFORCE_ALL?: string;
+  // Pareamento da extensão: CSV de IDs de extensão do Chrome aceitos neste
+  // ambiente. Vazio/ausente = pareamento desligado.
+  @IsString()
+  @IsOptional()
+  @Matches(EXTENSION_IDS_PATTERN, {
+    message:
+      'STAFF_EXTENSION_IDS deve ser uma lista separada por vírgula de IDs de extensão (32 letras de a a p)',
+  })
+  STAFF_EXTENSION_IDS?: string;
+
+  // Chave dedicada à cifra dos segredos TOTP do staff (distinta dos demais
+  // segredos). Obrigatória quando houver ID no piloto.
+  @IsString()
+  @IsOptional()
+  @MinLength(32, {
+    message: 'STAFF_TOTP_ENCRYPTION_KEY deve ter no mínimo 32 caracteres',
+  })
+  STAFF_TOTP_ENCRYPTION_KEY?: string;
+
+  // Limite global do ThrottlerGuard por minuto. Ausente = 100.
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  THROTTLE_LIMIT_PER_MINUTE?: number;
   @IsString()
   @IsOptional()
   MAILTRAP_API_URL?: string;
@@ -133,9 +184,36 @@ export function validate(config: Record<string, unknown>) {
     }
   }
 
+  const pilotIds = config.STAFF_DEVICE_PILOT_USER_IDS;
+  if (
+    (typeof pilotIds === 'string' && pilotIds.trim() !== '') ||
+    config.STAFF_DEVICE_ENFORCE_ALL === 'true'
+  ) {
+    const totpKey = config.STAFF_TOTP_ENCRYPTION_KEY;
+    if (typeof totpKey !== 'string' || totpKey.length < 32) {
+      throw new Error(
+        "STAFF_TOTP_ENCRYPTION_KEY é obrigatória (mínimo 32 caracteres) quando STAFF_DEVICE_PILOT_USER_IDS não está vazia ou STAFF_DEVICE_ENFORCE_ALL é 'true'.",
+      );
+    }
+    if (
+      totpKey === currentSecret ||
+      totpKey === legacySecret ||
+      totpKey === config.CERTIFICATE_ENCRYPTION_KEY
+    ) {
+      throw new Error(
+        'STAFF_TOTP_ENCRYPTION_KEY deve ser diferente de BETTER_AUTH_SECRET e CERTIFICATE_ENCRYPTION_KEY.',
+      );
+    }
+  }
+
   const normalizedConfig: Record<string, unknown> = {
     ...config,
     BETTER_AUTH_SECRET: currentSecret ?? legacySecret,
+    // `STAFF_TOTP_ENCRYPTION_KEY=` vazia (como em .env.example) equivale a ausente.
+    STAFF_TOTP_ENCRYPTION_KEY:
+      config.STAFF_TOTP_ENCRYPTION_KEY === ''
+        ? undefined
+        : config.STAFF_TOTP_ENCRYPTION_KEY,
   };
   delete normalizedConfig.JWT_SECRET;
 
