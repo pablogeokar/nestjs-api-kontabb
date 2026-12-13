@@ -14,6 +14,7 @@ import {
   eventosAuditoria,
   navegadoresAutorizados,
   navegadoresPrimeiroCadastro,
+  reiniciosSegurancaCliente,
   session,
   solicitacoesNavegador,
   user,
@@ -228,6 +229,9 @@ suite(
           await db
             .delete(appRateLimits)
             .where(or(...ids.map((id) => like(appRateLimits.key, `%:${id}`))));
+          await db
+            .delete(reiniciosSegurancaCliente)
+            .where(inArray(reiniciosSegurancaCliente.clienteUserId, ids));
           await db.delete(session).where(inArray(session.userId, ids));
           await db.delete(user).where(inArray(user.id, ids));
         }
@@ -838,6 +842,192 @@ suite(
       expect(empresa.obrigatoria).toBe(false);
     });
 
+    // ───────────── reset por ADMIN ─────────────
+    function requisicaoWeb(r: Awaited<ReturnType<typeof ativar>>['r']) {
+      let valor = '';
+      cookies.definirSessao(
+        { cookie: (_n: string, v: string) => (valor = v) } as never,
+        r.sessao.token,
+        r.sessao.expiraEm,
+      );
+      return {
+        headers: {},
+        cookies: {
+          'better-auth.session_token': valor,
+          'kontabb-device': r.navegador.segredo,
+        },
+        path: '/api/cliente/perfil',
+        method: 'GET',
+      };
+    }
+    it('reset por ADMIN derruba autenticador, navegadores, códigos e sessões; em empresa obrigatória o login volta à ativação', async () => {
+      const c = await criarClienteLegado(true);
+      const admin = await criarUsuario('ADMIN');
+      const { r } = await ativar(c.id);
+      const requisicao = requisicaoWeb(r);
+      expect(await guard.canActivate(contexto({ ...requisicao }))).toBe(true);
+      const justificativa = 'Titular confirmado por telefone em 12/05.';
+      await servico.definirObrigatoria(admin.id, c.empresaId, true);
+      // Justificativa curta e identidade não confirmada são recusadas.
+      const curta = await erroDe(
+        servico.resetarSeguranca(admin.id, c.empresaId, {
+          justificativa: 'curta',
+          confirmoIdentidadePorTelefone: true,
+        }),
+      );
+      expect(codigoDe(curta)).toBe('JUSTIFICATIVA_INVALIDA');
+      const semTelefone = await erroDe(
+        servico.resetarSeguranca(admin.id, c.empresaId, {
+          justificativa,
+          confirmoIdentidadePorTelefone: false,
+        }),
+      );
+      expect(codigoDe(semTelefone)).toBe('IDENTIDADE_NAO_CONFIRMADA');
+      expect(await guard.canActivate(contexto({ ...requisicao }))).toBe(true);
+      const { reinicioId } = await servico.resetarSeguranca(
+        admin.id,
+        c.empresaId,
+        { justificativa, confirmoIdentidadePorTelefone: true },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // A mesma sessão WEB_CLIENTE recebe 401 na requisição seguinte.
+      const derrubada = await erroDe(
+        guard.canActivate(contexto({ ...requisicao, authDecision: undefined })),
+      );
+      expect(derrubada.getStatus()).toBe(401);
+      expect(
+        await database.db
+          .select({ id: session.id })
+          .from(session)
+          .where(eq(session.userId, c.id)),
+      ).toHaveLength(0);
+      const [seg] = await database.db
+        .select({
+          totp: usuariosSeguranca.totpSegredoCifrado,
+          ativadoEm: usuariosSeguranca.totpAtivadoEm,
+          contador: usuariosSeguranca.totpUltimoContador,
+        })
+        .from(usuariosSeguranca)
+        .where(eq(usuariosSeguranca.userId, c.id));
+      expect(seg).toEqual({ totp: null, ativadoEm: null, contador: null });
+      const navs = await database.db
+        .select({
+          revogadoEm: navegadoresAutorizados.revogadoEm,
+          motivo: navegadoresAutorizados.motivoRevogacao,
+        })
+        .from(navegadoresAutorizados)
+        .where(eq(navegadoresAutorizados.userId, c.id));
+      expect(navs).toHaveLength(1);
+      expect(navs[0].revogadoEm).not.toBeNull();
+      expect(navs[0].motivo).toBe('RESET_POR_ADMIN');
+      expect(
+        await database.db
+          .select({ id: codigosRecuperacao.id })
+          .from(codigosRecuperacao)
+          .where(eq(codigosRecuperacao.userId, c.id)),
+      ).toHaveLength(0);
+      // Registro com a justificativa; a auditoria só referencia o id.
+      const [reinicio] = await database.db
+        .select()
+        .from(reiniciosSegurancaCliente)
+        .where(eq(reiniciosSegurancaCliente.id, reinicioId));
+      expect(reinicio).toMatchObject({
+        clienteUserId: c.id,
+        adminUserId: admin.id,
+        justificativa,
+      });
+      const eventos = await database.db
+        .select({ dados: eventosAuditoria.dados })
+        .from(eventosAuditoria)
+        .where(
+          and(
+            eq(eventosAuditoria.acao, 'SEGURANCA_CLIENTE_REINICIADA'),
+            eq(eventosAuditoria.entidadeId, c.empresaId),
+          ),
+        );
+      expect(eventos).toHaveLength(1);
+      expect(JSON.stringify(eventos)).not.toContain(justificativa);
+      expect(eventos[0].dados).toMatchObject({ reinicioId });
+      expect(
+        avisos.some((a) => a.includes('Segurança da conta redefinida')),
+      ).toBe(true);
+      // Empresa obrigatória: o próximo login volta à ativação.
+      expect(await login.etapaDeLogin(c.id, 'CLIENTE')).toBe(
+        'ATIVACAO_CLIENTE',
+      );
+    });
+    it('reset: COLABORADOR 403, sem TOTP recente 403, empresa inexistente 404 e vale com a flag desligada', async () => {
+      const colab = await criarUsuario('COLABORADOR');
+      const admin = await criarUsuario('ADMIN');
+      const contextoReset = (request: Record<string, unknown>) =>
+        ({
+          switchToHttp: () => ({ getRequest: () => request }),
+          getHandler: () =>
+            Reflect.get(
+              AuthAdminClienteSegurancaController.prototype,
+              'resetar',
+            ) as unknown,
+          getClass: () => AuthAdminClienteSegurancaController,
+        }) as never;
+      const sessaoDe = async (userId: string) => {
+        const token = generateToken();
+        segredos.push(token);
+        await authService.createSession({
+          id: randomUUID().replace(/-/g, ''),
+          token,
+          userId,
+          expiresAt: new Date(Date.now() + 3_600_000),
+          ipAddress: null,
+          userAgent: null,
+        });
+        return token;
+      };
+      const rota = '/api/admin/clientes/x/seguranca/resetar';
+      const comoColab = await erroDe(
+        guard.canActivate(
+          contextoReset({
+            ...bearer(await sessaoDe(colab.id), rota),
+            method: 'POST',
+          }),
+        ),
+      );
+      expect(comoColab).toBeInstanceOf(ForbiddenException);
+      expect(codigoDe(comoColab)).toBe('SEM_PERMISSAO');
+      // ADMIN com sessão legada (sem MFA recente) cai na regra de MFA recente.
+      const semMfa = await erroDe(
+        guard.canActivate(
+          contextoReset({
+            ...bearer(await sessaoDe(admin.id), rota),
+            method: 'POST',
+          }),
+        ),
+      );
+      expect(semMfa.getStatus()).toBe(403);
+      const inexistente = await erroDe(
+        servico.resetarSeguranca(admin.id, randomUUID(), {
+          justificativa: 'Titular confirmado por telefone.',
+          confirmoIdentidadePorTelefone: true,
+        }),
+      );
+      expect(codigoDe(inexistente)).toBe('CLIENTE_NAO_ENCONTRADO');
+      const c = await criarClienteLegado(false);
+      const resultado = await servicoDesligado.resetarSeguranca(
+        admin.id,
+        c.empresaId,
+        {
+          justificativa: 'Titular confirmado por telefone.',
+          confirmoIdentidadePorTelefone: true,
+        },
+      );
+      expect(resultado.reinicioId).toBeDefined();
+      // Sessão LEGADA também cai.
+      const legada = await erroDe(
+        guard.canActivate(
+          contexto(bearer(c.tokenLegado, '/api/cliente/perfil')),
+        ),
+      );
+      expect(legada.getStatus()).toBe(401);
+    });
     it('nenhum código, TOTP, token ou código de recuperação aparece em log, auditoria ou e-mail de aviso', async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(segredos.length).toBeGreaterThan(10);

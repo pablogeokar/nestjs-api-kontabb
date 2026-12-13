@@ -1,5 +1,6 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  Equals,
   IsBoolean,
   IsIn,
   IsInt,
@@ -184,4 +185,32 @@ export class DefinirProtecaoObrigatoriaDto {
   @ApiProperty({ description: 'Proteção obrigatória para a empresa' })
   @IsBoolean()
   obrigatoria: boolean;
+}
+
+export class ResetarSegurancaClienteDto {
+  @ApiProperty({
+    description: 'Justificativa do reset (10 a 300 caracteres)',
+    minLength: 10,
+    maxLength: 300,
+  })
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MinLength(10)
+  @MaxLength(300)
+  justificativa: string;
+
+  @ApiProperty({
+    description: 'Confirma que a identidade foi conferida por telefone',
+  })
+  @Equals(true)
+  confirmoIdentidadePorTelefone: boolean;
+}
+
+export class NaoFuiEuDto {
+  @ApiProperty({ description: 'Token do link "não fui eu"' })
+  @IsString()
+  @MaxLength(200)
+  token: string;
 }

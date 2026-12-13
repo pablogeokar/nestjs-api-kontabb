@@ -1,8 +1,9 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { and, eq, ilike, or, sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
-import { user } from '../database/schema';
+import { user, usuariosSeguranca } from '../database/schema';
 import { AuthService } from '../auth/auth.service';
+import { StaffDevicePolicyConfig } from '../auth/staff-device-policy.config';
 import { StaffSecurityService } from '../auth/staff-security.service';
 import { AppLogger } from '../common/logger.service';
 import { resultRows } from '../common/db-result';
@@ -20,6 +21,7 @@ export class UsuariosService {
     private readonly authService: AuthService,
     private readonly staffSecurity: StaffSecurityService,
     private readonly logger: AppLogger,
+    private readonly devicePolicy: StaffDevicePolicyConfig,
   ) {}
 
   async listSystemUsers(input: {
@@ -51,8 +53,11 @@ export class UsuariosService {
           email: user.email,
           role: user.role,
           createdAt: user.createdAt,
+          totpAtivadoEm: usuariosSeguranca.totpAtivadoEm,
+          protecaoExigidaEm: usuariosSeguranca.protecaoExigidaEm,
         })
         .from(user)
+        .leftJoin(usuariosSeguranca, eq(usuariosSeguranca.userId, user.id))
         .where(where)
         .orderBy(user.name)
         .limit(input.pagination.limit)
@@ -60,7 +65,13 @@ export class UsuariosService {
     ]);
 
     return {
-      data: data.map((u) => ({ ...u, createdAt: u.createdAt.toISOString() })),
+      data: data.map(({ totpAtivadoEm, protecaoExigidaEm, ...u }) => ({
+        ...u,
+        createdAt: u.createdAt.toISOString(),
+        segurancaAtiva: totpAtivadoEm !== null,
+        exigida:
+          protecaoExigidaEm !== null || this.devicePolicy.isEnforced(u.id),
+      })),
       total: Number(countResult[0]?.count ?? 0),
     };
   }

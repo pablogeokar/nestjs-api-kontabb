@@ -11,8 +11,11 @@ import {
   Patch,
   Post,
   Query,
+  Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -29,6 +32,14 @@ import {
   UpdateUsuarioDto,
 } from './usuarios.dto';
 import { AuthGuard } from '../auth/auth.guard';
+import type { AuthorizedRequest } from '../auth/auth.service';
+import { RequireRecentMfa } from '../auth/recent-mfa.decorator';
+import { StaffSecurityAdminService } from '../auth/staff-security-admin.service';
+import { erroHttp } from '../auth/staff-errors';
+import {
+  TrustedOriginGuard,
+  TrustedOriginOnly,
+} from '../auth/trusted-origin.guard';
 import { AdminOnly } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AppLogger } from '../common/logger.service';
@@ -41,12 +52,13 @@ import type { CurrentUser as CurrentUserType } from '../common/types';
 @ApiTags('Usuários')
 @ApiBearerAuth('session-token')
 @Controller('admin/usuarios')
-@UseGuards(AuthGuard)
+@UseGuards(TrustedOriginGuard, AuthGuard)
 @AdminOnly()
 export class UsuariosController {
   constructor(
     private readonly usuariosService: UsuariosService,
     private readonly logger: AppLogger,
+    private readonly staffSecurityAdmin: StaffSecurityAdminService,
   ) {}
 
   @Get()
@@ -227,5 +239,32 @@ export class UsuariosController {
     });
     if (!updated) throw new NotFoundException('Usuário não encontrado.');
     return { success: true, message: 'Senha atualizada com sucesso.' };
+  }
+
+  @Post(':id/habilitar-seguranca')
+  @RequireRecentMfa()
+  @TrustedOriginOnly()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Habilitar a segurança da conta (presencial)',
+    description:
+      'Marca a conta como sob a exigência de autenticador e navegador e devolve, uma única vez, um convite curto de 15 minutos para a pessoa ativar na própria máquina. Exige sessão web de ADMIN com MFA recente.',
+  })
+  @ApiParam({ name: 'id', type: String, description: 'ID do usuário' })
+  @ApiResponse({ status: 200, description: 'Convite emitido.' })
+  @ApiResponse({ status: 409, description: 'A conta já tem autenticador.' })
+  async habilitarSeguranca(
+    @Param('id') id: string,
+    @Req() req: AuthorizedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const decision = req.authDecision;
+    if (!(decision?.ok && decision.session.tipo === 'WEB_STAFF')) {
+      throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const { convite, expiraEm } =
+      await this.staffSecurityAdmin.habilitarPresencial(req.user!.id, id);
+    return { convite, expiraEm: expiraEm.toISOString() };
   }
 }

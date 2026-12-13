@@ -6,7 +6,8 @@ import { AppLogger } from '../common/logger.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { MailService } from '../mail/mail.service';
 
-export type TipoAvisoTitular = 'NAVEGADOR_REVOGADO' | 'TOTP_ATIVADO';
+export type TipoAvisoTitular =
+  'NAVEGADOR_REVOGADO' | 'TOTP_ATIVADO' | 'SEGURANCA_REINICIADA' | 'NAO_FUI_EU';
 
 const AVISOS_TITULAR: Record<
   TipoAvisoTitular,
@@ -19,6 +20,16 @@ const AVISOS_TITULAR: Record<
   TOTP_ATIVADO: {
     assunto: 'Autenticador ativado',
     texto: 'O aplicativo autenticador foi ativado na sua conta no Kontabb.',
+  },
+  NAO_FUI_EU: {
+    assunto: 'Navegador revogado a seu pedido',
+    texto:
+      'Você informou que não reconhece o cadastro de um navegador. Ele foi revogado e suas sessões nele foram encerradas. Se quiser, altere sua senha.',
+  },
+  SEGURANCA_REINICIADA: {
+    assunto: 'Segurança da conta redefinida',
+    texto:
+      'Um administrador do escritório redefiniu a proteção da sua conta no Kontabb: o autenticador, os navegadores autorizados e os códigos de recuperação foram removidos e você precisará entrar novamente.',
   },
 };
 
@@ -89,6 +100,22 @@ export class StaffAvisosService {
         ip: dados.ip,
         userAgent: dados.userAgent,
         token: dados.token,
+      });
+    });
+  }
+
+  /** "Não fui eu" confirmado: avisa todos os ADMIN (texto fixo, sem dados da conta). */
+  avisarAdminsNaoFuiEu(userId: string): void {
+    void this.executar('aviso_nao_fui_eu_admins', userId, async () => {
+      const admins = await this.database.db
+        .select({ email: user.email })
+        .from(user)
+        .where(eq(user.role, 'ADMIN'));
+      await this.mail.sendSecurityNoticeEmail({
+        to: admins.map((admin) => admin.email),
+        assunto: 'Cadastro de navegador contestado',
+        texto:
+          'Um titular informou que não reconhece o cadastro de um navegador. O navegador foi revogado; confira os navegadores e os eventos de segurança no painel do Kontabb.',
       });
     });
   }

@@ -4,6 +4,8 @@ import { AuthAdminClienteSegurancaController } from './auth-admin-cliente-segura
 import { AuthClienteProtecaoController } from './auth-cliente-protecao.controller';
 import { ClienteProtecaoService } from './cliente-protecao.service';
 import { AuthExtensaoController } from './auth-extensao.controller';
+import { AuthNaoFuiEuController } from './auth-nao-fui-eu.controller';
+import { NaoFuiEuService } from './nao-fui-eu.service';
 import { AuthMfaController } from './auth-mfa.controller';
 import { AuthNavegadoresController } from './auth-navegadores.controller';
 import { ConvitesSegurancaService } from './convites-seguranca.service';
@@ -21,6 +23,7 @@ import { AuthGuard } from './auth.guard';
 import { AuthService } from './auth.service';
 import { SessionTokenService } from './session-token.service';
 import { StaffDevicePolicyConfig } from './staff-device-policy.config';
+import { StaffSecurityAdminService } from './staff-security-admin.service';
 import { StaffSecurityService } from './staff-security.service';
 import { TrustedOriginGuard } from './trusted-origin.guard';
 import { RequirePasswordChangedGuard } from './require-password-changed.guard';
@@ -35,6 +38,7 @@ import { ClientesModule } from '../clientes/clientes.module';
     AuthNavegadoresController,
     AuthClienteProtecaoController,
     AuthAdminClienteSegurancaController,
+    AuthNaoFuiEuController,
     AuthExtensaoController,
   ],
   providers: [
@@ -44,6 +48,7 @@ import { ClientesModule } from '../clientes/clientes.module';
     StaffDevicePolicyConfig,
     StaffExtensionConfig,
     StaffSecurityService,
+    StaffSecurityAdminService,
     TrustedOriginGuard,
     RequirePasswordChangedGuard,
     ConvitesSegurancaService,
@@ -56,6 +61,7 @@ import { ClientesModule } from '../clientes/clientes.module';
     StaffLoginService,
     ProtecaoContaService,
     ClienteProtecaoService,
+    NaoFuiEuService,
     StaffTotpService,
   ],
   exports: [
@@ -64,6 +70,7 @@ import { ClientesModule } from '../clientes/clientes.module';
     SessionTokenService,
     StaffDevicePolicyConfig,
     StaffSecurityService,
+    StaffSecurityAdminService,
     TrustedOriginGuard,
     RequirePasswordChangedGuard,
     StaffLoginService,

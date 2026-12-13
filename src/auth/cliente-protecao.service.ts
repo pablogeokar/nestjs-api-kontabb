@@ -1,10 +1,20 @@
 import { HttpException, Injectable } from '@nestjs/common';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import QRCode from 'qrcode';
 import { AppLogger } from '../common/logger.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { DatabaseService } from '../database/database.service';
-import { clientes, session, user, usuariosSeguranca } from '../database/schema';
+import {
+  clientes,
+  codigosRecuperacao,
+  desafiosAutenticacao,
+  navegadoresAutorizados,
+  reiniciosSegurancaCliente,
+  session,
+  solicitacoesNavegador,
+  user,
+  usuariosSeguranca,
+} from '../database/schema';
 import { MailService } from '../mail/mail.service';
 import { AuthService } from './auth.service';
 import {
@@ -419,6 +429,132 @@ export class ClienteProtecaoService {
       void this.enviarInstrucoes(alvo.userId);
     }
     return { obrigatoria };
+  }
+
+  /**
+   * Reset por ADMIN (D14), depois de conferir a identidade por telefone: apaga
+   * autenticador, sessões (inclusive LEGADA), navegadores, solicitações,
+   * desafios e códigos de recuperação em uma transação. A justificativa fica
+   * só em `reinicios_seguranca_cliente`; a auditoria referencia o id. Não
+   * depende da flag: serve também para desfazer proteção já ativada.
+   */
+  async resetarSeguranca(
+    adminId: string,
+    clienteId: string,
+    pedido: { justificativa: string; confirmoIdentidadePorTelefone: boolean },
+  ): Promise<{ reinicioId: string }> {
+    const justificativa = pedido.justificativa.trim();
+    if (justificativa.length < 10 || justificativa.length > 300) {
+      throw erroHttp(
+        400,
+        'JUSTIFICATIVA_INVALIDA',
+        'A justificativa deve ter de 10 a 300 caracteres.',
+      );
+    }
+    if (pedido.confirmoIdentidadePorTelefone !== true) {
+      throw erroHttp(
+        400,
+        'IDENTIDADE_NAO_CONFIRMADA',
+        'Confirme a identidade do titular por telefone.',
+      );
+    }
+    const resultado = await this.database.db.transaction(async (tx) => {
+      const [empresa] = await tx
+        .select({ id: clientes.id, userId: clientes.userId })
+        .from(clientes)
+        .where(eq(clientes.id, clienteId))
+        .limit(1);
+      if (!empresa) {
+        throw erroHttp(
+          404,
+          'CLIENTE_NAO_ENCONTRADO',
+          'Cliente não encontrado.',
+        );
+      }
+      if (!empresa.userId) {
+        throw erroHttp(
+          409,
+          'CLIENTE_SEM_USUARIO',
+          'A empresa não tem usuário de acesso.',
+        );
+      }
+      const userId = empresa.userId;
+      const [titular] = await tx
+        .select({ role: user.role })
+        .from(user)
+        .where(eq(user.id, userId))
+        .limit(1);
+      if (titular?.role !== 'CLIENTE') {
+        throw erroHttp(
+          409,
+          'CLIENTE_SEM_USUARIO',
+          'A empresa não tem usuário de acesso.',
+        );
+      }
+      await this.security.travar(tx, userId);
+      const agora = new Date();
+      await tx
+        .update(usuariosSeguranca)
+        .set({
+          totpSegredoCifrado: null,
+          totpAtivadoEm: null,
+          totpUltimoContador: null,
+          versaoSeguranca: sql`${usuariosSeguranca.versaoSeguranca} + 1`,
+        })
+        .where(eq(usuariosSeguranca.userId, userId));
+      await tx.delete(session).where(eq(session.userId, userId));
+      await tx
+        .update(navegadoresAutorizados)
+        .set({
+          revogadoEm: agora,
+          revogadoPor: adminId,
+          motivoRevogacao: 'RESET_POR_ADMIN',
+        })
+        .where(
+          and(
+            eq(navegadoresAutorizados.userId, userId),
+            isNull(navegadoresAutorizados.revogadoEm),
+          ),
+        );
+      await tx
+        .update(solicitacoesNavegador)
+        .set({ estado: 'CANCELADA', decididaEm: agora })
+        .where(
+          and(
+            eq(solicitacoesNavegador.userId, userId),
+            inArray(solicitacoesNavegador.estado, ['PENDENTE', 'APROVADA']),
+          ),
+        );
+      await tx
+        .delete(desafiosAutenticacao)
+        .where(
+          and(
+            eq(desafiosAutenticacao.userId, userId),
+            isNull(desafiosAutenticacao.consumidoEm),
+          ),
+        );
+      await tx
+        .delete(codigosRecuperacao)
+        .where(eq(codigosRecuperacao.userId, userId));
+      const [reinicio] = await tx
+        .insert(reiniciosSegurancaCliente)
+        .values({ clienteUserId: userId, adminUserId: adminId, justificativa })
+        .returning({ id: reiniciosSegurancaCliente.id });
+      await auditarSeguranca(tx, {
+        atorUserId: adminId,
+        acao: 'SEGURANCA_CLIENTE_REINICIADA',
+        entidadeTipo: 'cliente',
+        entidadeId: clienteId,
+        dados: { reinicioId: reinicio.id, usuarioId: userId },
+      });
+      return { reinicioId: reinicio.id, userId };
+    });
+    this.avisos.avisarTitular(resultado.userId, 'SEGURANCA_REINICIADA');
+    this.logger.info('cliente_seguranca_reiniciada', {
+      userId: resultado.userId,
+      reinicioId: resultado.reinicioId,
+    });
+    return { reinicioId: resultado.reinicioId };
   }
 
   /** Estado de segurança da empresa para o painel (ADMIN). */
