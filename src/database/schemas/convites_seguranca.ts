@@ -5,6 +5,7 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { user } from './user';
@@ -26,6 +27,7 @@ export const convitesSeguranca = pgTable(
     criadoEm: timestamp('criado_em').notNull().defaultNow(),
   },
   (table) => [
+    unique('uq_convites_seguranca_id_user').on(table.id, table.userId),
     index('idx_convites_seguranca_user_finalidade').on(
       table.userId,
       table.finalidade,

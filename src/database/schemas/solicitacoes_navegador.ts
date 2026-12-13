@@ -40,9 +40,12 @@ export const solicitacoesNavegador = pgTable(
   (table) => [
     foreignKey({
       name: 'fk_solicitacoes_navegador_navegador',
-      columns: [table.navegadorId],
-      foreignColumns: [navegadoresAutorizados.id],
-    }).onDelete('set null'),
+      columns: [table.navegadorId, table.userId],
+      foreignColumns: [
+        navegadoresAutorizados.id,
+        navegadoresAutorizados.userId,
+      ],
+    }),
     uniqueIndex('uidx_solicitacoes_navegador_pendente_usuario')
       .on(table.userId)
       .where(sql`${table.estado} = 'PENDENTE'`),

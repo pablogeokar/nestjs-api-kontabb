@@ -153,6 +153,10 @@ suite('comando operacional de convites e recuperação no PostgreSQL', () => {
       });
       expect(JSON.stringify(eventos)).not.toContain(r.convite!);
       expect(logs.join('')).not.toContain(r.convite!);
+      // Texto livre fica só em convites_seguranca, fora da auditoria.
+      expect(eventos[0].dados).not.toHaveProperty('justificativa');
+      expect(JSON.stringify(eventos)).not.toContain('teste automatizado');
+      expect(linha.justificativa).toBe('teste automatizado');
     });
 
     it('nova emissão da mesma finalidade invalida a anterior', async () => {
@@ -288,6 +292,11 @@ suite('comando operacional de convites e recuperação no PostgreSQL', () => {
 
       expect(r.finalidade).toBe('ATIVACAO_TOTP');
       expect(r.sessoesApagadas).toBe(2);
+      const eventosRecuperacao = (await auditoriaDe(adm.id)).filter(
+        (e) => e.acao === 'RECUPERACAO_OPERACIONAL',
+      );
+      expect(eventosRecuperacao).toHaveLength(1);
+      expect(eventosRecuperacao[0].dados).not.toHaveProperty('justificativa');
       const [seg] = await database.db
         .select()
         .from(usuariosSeguranca)

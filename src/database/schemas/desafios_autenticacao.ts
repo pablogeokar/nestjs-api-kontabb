@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   check,
+  foreignKey,
   index,
   integer,
   pgTable,
@@ -22,15 +23,18 @@ export const desafiosAutenticacao = pgTable(
     segredoHash: text('segredo_hash').notNull().unique(),
     versaoSeguranca: integer('versao_seguranca').notNull(),
     segredoTotpPendenteCifrado: text('segredo_totp_pendente_cifrado'),
-    conviteId: uuid('convite_id').references(() => convitesSeguranca.id, {
-      onDelete: 'set null',
-    }),
+    conviteId: uuid('convite_id'),
     tentativas: integer('tentativas').notNull().default(0),
     expiraEm: timestamp('expira_em').notNull(),
     consumidoEm: timestamp('consumido_em'),
     criadoEm: timestamp('criado_em').notNull().defaultNow(),
   },
   (table) => [
+    foreignKey({
+      name: 'fk_desafios_autenticacao_convite_titular',
+      columns: [table.conviteId, table.userId],
+      foreignColumns: [convitesSeguranca.id, convitesSeguranca.userId],
+    }),
     index('idx_desafios_autenticacao_user').on(table.userId),
     check(
       'chk_desafios_autenticacao_finalidade',

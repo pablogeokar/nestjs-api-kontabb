@@ -209,7 +209,6 @@ export class StaffSecurityAdminService {
           operador,
           finalidade: pedido.finalidade,
           conviteId,
-          justificativa,
         },
       });
       return {
@@ -328,7 +327,6 @@ export class StaffSecurityAdminService {
             operador,
             finalidade: 'ATIVACAO_TOTP',
             conviteId,
-            justificativa,
           },
         });
         return {

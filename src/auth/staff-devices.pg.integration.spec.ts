@@ -8,6 +8,7 @@ import { DatabaseService } from '../database/database.service';
 import {
   appRateLimits,
   convitesSeguranca,
+  desafiosAutenticacao,
   eventosAuditoria,
   navegadoresAutorizados,
   navegadoresPrimeiroCadastro,
@@ -726,6 +727,12 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
         1,
       );
       expect(await contarSessoes(colab)).toBe(1);
+      // Aprovação não valida TOTP no fluxo de conclusão: sem MFA recente.
+      const [sessaoAprovada] = await database.db
+        .select({ mfa: session.mfaConfirmadoEm })
+        .from(session)
+        .where(eq(session.userId, colab));
+      expect(sessaoAprovada.mfa).toBeNull();
       // Navegador de não ADMIN expira em 30 dias.
       const [nav] = await database.db
         .select({ expiraEm: navegadoresAutorizados.expiraEm })
@@ -841,6 +848,11 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
       );
       segredos.push(r.sessao.token);
       expect(r.status).toBe('AUTENTICADO');
+      const [sessaoConvite] = await database.db
+        .select({ mfa: session.mfaConfirmadoEm })
+        .from(session)
+        .where(eq(session.userId, admin));
+      expect(sessaoConvite.mfa).toBeNull();
       const [nav] = await database.db
         .select({
           criadoVia: navegadoresAutorizados.criadoVia,
@@ -963,6 +975,62 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
       ).toBe('NAVEGADOR_JA_REVOGADO');
     });
 
+    it('FK composta rejeita solicitação com navegador de outro titular e desafio com convite de outro titular', async () => {
+      const a = await criarUsuario();
+      const b = await criarUsuario();
+      const navB = await semearNavegador(b);
+      await expect(
+        database.db.insert(solicitacoesNavegador).values({
+          userId: a,
+          segredoHash: sha256Hex(generateToken()),
+          codigoHash: 'x',
+          nome: 'n',
+          expiraEm: new Date(Date.now() + 60_000),
+          navegadorId: navB.id,
+        }),
+      ).rejects.toThrow();
+      const conviteB = await criarConvite(b, 'CADASTRO_NAVEGADOR');
+      const [convite] = await database.db
+        .select({ id: convitesSeguranca.id })
+        .from(convitesSeguranca)
+        .where(eq(convitesSeguranca.segredoHash, sha256Hex(conviteB)));
+      await expect(
+        database.db.insert(desafiosAutenticacao).values({
+          userId: a,
+          segredoHash: sha256Hex(generateToken()),
+          versaoSeguranca: 1,
+          expiraEm: new Date(Date.now() + 60_000),
+          conviteId: convite.id,
+        }),
+      ).rejects.toThrow();
+    });
+    it('rebaixamento concorrente do aprovador termina antes da leitura do papel', async () => {
+      const admin = await criarUsuario();
+      const colab = await criarUsuario('COLABORADOR');
+      const s = await ativarTotp(colab);
+      const p = await criarPendente(colab, s);
+      let liberar!: () => void;
+      const segura = new Promise<void>((r) => (liberar = r));
+      let travou!: () => void;
+      const emCurso = new Promise<void>((r) => (travou = r));
+      const rebaixa = database.db.transaction(async (tx) => {
+        await tx
+          .update(user)
+          .set({ role: 'COLABORADOR' })
+          .where(eq(user.id, admin));
+        travou();
+        await segura;
+      });
+      await emCurso;
+      const aprovacao = erro(
+        solicitacoes.aprovar(admin, p.id, p.codigoVerificacao),
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      liberar();
+      await rebaixa;
+      expect(await aprovacao).toBe('SEM_PERMISSAO');
+      expect(await contarNavegadores([colab])).toBe(0);
+    });
     it('a FK composta rejeita sessão com navegador de outro titular', async () => {
       const a = await criarUsuario();
       const b = await criarUsuario();
