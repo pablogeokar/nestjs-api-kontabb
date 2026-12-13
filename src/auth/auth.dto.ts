@@ -80,6 +80,14 @@ export class VerificarMfaDto {
   @IsOptional()
   @IsBoolean()
   confirmarNavegador?: boolean;
+  @ApiPropertyOptional({
+    description:
+      'Código de recuperação do CLIENTE (XXXX-XXXX-XXXX), só em navegador novo',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9\s-]{12,20}$/)
+  codigoRecuperacao?: string;
 }
 export class ConcluirSolicitacaoDto {
   @ApiPropertyOptional({
@@ -146,4 +154,34 @@ export class ResgatarPareamentoDto {
   @IsString()
   @Matches(/^[A-Za-z0-9_-]{43}$/)
   verificador: string;
+}
+
+export class AbrirProtecaoClienteDto {
+  @ApiProperty({ description: 'Senha atual do cliente' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  senha: string;
+}
+export class CodigoEmailClienteDto {
+  @ApiProperty({ description: 'Código recebido por e-mail (XXXX-XXXX)' })
+  @IsString()
+  @Matches(/^[A-Za-z0-9\s-]{8,12}$/)
+  codigoEmail: string;
+}
+export class ConfirmarProtecaoClienteDto {
+  @ApiProperty({ description: 'Código de 6 dígitos do autenticador' })
+  @IsString()
+  @Matches(/^\d{6}$/)
+  codigo: string;
+  @ApiPropertyOptional({ description: 'Nome do navegador (até 80 caracteres)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  nomeNavegador?: string;
+}
+export class DefinirProtecaoObrigatoriaDto {
+  @ApiProperty({ description: 'Proteção obrigatória para a empresa' })
+  @IsBoolean()
+  obrigatoria: boolean;
 }

@@ -303,17 +303,46 @@ export class SolicitacoesNavegadorService {
     });
   }
 
+  /** Solicitações pendentes do próprio titular (CLIENTE aprova ou recusa as suas). */
+  async listarDoTitular(userId: string): Promise<SolicitacaoPendenteListada[]> {
+    return this.database.db
+      .select({
+        id: solicitacoesNavegador.id,
+        userId: solicitacoesNavegador.userId,
+        usuarioNome: user.name,
+        usuarioEmail: user.email,
+        nome: solicitacoesNavegador.nome,
+        ip: solicitacoesNavegador.ip,
+        userAgent: solicitacoesNavegador.userAgent,
+        criadaEm: solicitacoesNavegador.criadaEm,
+        expiraEm: solicitacoesNavegador.expiraEm,
+      })
+      .from(solicitacoesNavegador)
+      .innerJoin(user, eq(user.id, solicitacoesNavegador.userId))
+      .where(
+        and(
+          eq(solicitacoesNavegador.userId, userId),
+          eq(solicitacoesNavegador.estado, 'PENDENTE'),
+          gt(solicitacoesNavegador.expiraEm, new Date()),
+        ),
+      )
+      .orderBy(asc(solicitacoesNavegador.criadaEm));
+  }
+
   async recusar(
     aprovadorId: string,
     solicitacaoId: string,
+    /** `titular`: o próprio CLIENTE recusa a sua solicitação. */
+    opcoes: { titular?: boolean } = {},
   ): Promise<{ userId: string }> {
+    const titularModo = opcoes.titular === true;
     return this.database.db.transaction(async (tx) => {
       const [aprovador] = await tx
         .select({ role: user.role })
         .from(user)
         .where(eq(user.id, aprovadorId))
         .limit(1);
-      if (aprovador?.role !== 'ADMIN') {
+      if (aprovador?.role !== (titularModo ? 'CLIENTE' : 'ADMIN')) {
         throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
       }
       const agora = new Date();
@@ -329,6 +358,9 @@ export class SolicitacoesNavegadorService {
             eq(solicitacoesNavegador.id, solicitacaoId),
             eq(solicitacoesNavegador.estado, 'PENDENTE'),
             gt(solicitacoesNavegador.expiraEm, agora),
+            ...(titularModo
+              ? [eq(solicitacoesNavegador.userId, aprovadorId)]
+              : []),
           ),
         )
         .returning({ userId: solicitacoesNavegador.userId });

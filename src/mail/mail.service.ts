@@ -350,6 +350,81 @@ export class MailService {
   }
 
   /**
+   * Código de verificação da ativação da proteção de CLIENTE. O código vai só
+   * no corpo do e-mail e nunca é registrado em log. Melhor esforço.
+   */
+  async sendCodigoVerificacaoEmail(params: {
+    to: string;
+    codigo: string;
+    validadeMinutos: number;
+  }): Promise<boolean> {
+    const to = params.to.trim();
+    if (!to) return false;
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'codigo_verificacao',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const aviso = `Use o código abaixo para confirmar a proteção da sua conta no Kontabb. Ele vale por ${params.validadeMinutos} minutos e só pode ser usado uma vez.`;
+    const bodyContent = `
+      <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Código de verificação</p>
+      <p style="color:#5F6B7A;line-height:1.6;">${esc(aviso)}</p>
+      <p style="font-size:28px;font-weight:700;letter-spacing:4px;color:#0B1F3A;">${esc(params.codigo)}</p>
+      <p style="color:#8896A6;font-size:13px;">Se você não pediu este código, ignore este e-mail e avise o escritório.</p>
+    `;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: [{ email: to }],
+      subject: 'Código de verificação — Kontabb',
+      text: `${aviso}\n\nCódigo: ${params.codigo}\n\nSe você não pediu este código, ignore este e-mail e avise o escritório.\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.layout.wrap(bodyContent),
+    };
+    return this.sendEmail(payload, 'codigo_verificacao');
+  }
+
+  /**
+   * Instruções para o usuário da empresa que passou a exigir a proteção da
+   * conta. Texto fixo e link para o login, sem código nem token. Melhor esforço.
+   */
+  async sendInstrucoesProtecaoEmail(params: { to: string }): Promise<boolean> {
+    const to = params.to.trim();
+    if (!to) return false;
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'instrucoes_protecao',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const esc = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const link = `${this.portalUrl.replace(/\/+$/, '')}/login`;
+    const aviso =
+      'O escritório passou a exigir a proteção extra da sua conta no Kontabb. No próximo acesso, o sistema vai pedir a confirmação por código enviado a este e-mail e a configuração de um aplicativo autenticador. Guarde os códigos de recuperação que serão exibidos ao final.';
+    const bodyContent = `
+      <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Proteção extra da sua conta</p>
+      <p style="color:#5F6B7A;line-height:1.6;">${esc(aviso)}</p>
+      <p style="color:#5F6B7A;line-height:1.6;"><a href="${esc(link)}">Acessar o Kontabb</a></p>
+    `;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: [{ email: to }],
+      subject: 'Proteção extra da sua conta — Kontabb',
+      text: `${aviso}\n\nAcesse: ${link}\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.layout.wrap(bodyContent),
+    };
+    return this.sendEmail(payload, 'instrucoes_protecao');
+  }
+
+  /**
    * Send notification when a payroll document (folha de pagamento) is uploaded via the RH module.
    */
   async sendFolhaPagamentoNotificationEmail(params: {

@@ -21,6 +21,10 @@ import {
   ProtecaoContaService,
   type EtapaLogin,
 } from './protecao-conta.service';
+import {
+  consumirCodigoRecuperacao,
+  normalizarCodigoRecuperacao,
+} from './codigos-recuperacao';
 import { generateToken, sha256Hex } from './security-tokens';
 import { isRequestOriginAllowed, isStaffRole } from './session-policy';
 import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
@@ -42,6 +46,7 @@ export const SESSAO_STAFF_TTL_MS = 8 * 60 * 60 * 1000;
 export const SESSAO_CLIENTE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MFA_LIMITE = 10;
 const MFA_JANELA_MS = 15 * 60 * 1000;
+const RECUPERACAO_LIMITE = 5;
 
 export interface ContextoCliente {
   ip: string | null;
@@ -95,6 +100,8 @@ export interface OpcoesNavegador {
   conviteNavegador?: string;
   /** Convite de ativação já consumido neste mesmo passo. */
   conviteAtivacaoConsumido?: boolean;
+  /** Código de recuperação do CLIENTE (só em navegador desconhecido). */
+  codigoRecuperacao?: string;
 }
 
 const DESAFIO_INVALIDO = () =>
@@ -307,6 +314,14 @@ export class StaffLoginService {
   ): Promise<ResultadoLogin> {
     const desafio = await this.carregarDesafio(preauth);
     await this.limitar(desafio.userId, 'mfa-conta');
+    if (dados.codigoRecuperacao) {
+      // Persistente por conta: sobrevive à abertura de novos desafios.
+      await this.rateLimit.consume({
+        key: `cliente-recuperacao:${desafio.userId}`,
+        limit: RECUPERACAO_LIMITE,
+        windowMs: MFA_JANELA_MS,
+      });
+    }
     await this.contarTentativa(desafio.id);
     const efeitos: Efeitos = { titular: [], navegadores: [], admins: false };
     const resultado = await this.database.db.transaction(async (tx) => {
@@ -328,6 +343,27 @@ export class StaffLoginService {
       );
       if (!(await this.desafios.consumir(tx, desafio.id))) {
         throw DESAFIO_INVALIDO();
+      }
+      if (dados.codigoRecuperacao && usuario.role === 'CLIENTE') {
+        const conhecido = ctx.navegadorSecreto
+          ? await this.navegadores.buscarConhecido(
+              tx,
+              usuario.id,
+              usuario.role,
+              ctx.navegadorSecreto,
+            )
+          : null;
+        // Navegador já confiável: o código de recuperação não é gasto.
+        if (!conhecido) {
+          return this.concluirComRecuperacao(
+            tx,
+            usuario,
+            seg.versaoSeguranca,
+            dados,
+            ctx,
+            efeitos,
+          );
+        }
       }
       return this.concluirAutenticacao(
         tx,
@@ -593,7 +629,7 @@ export class StaffLoginService {
    * `UPDATE ... WHERE ultimo IS NULL OR ultimo < contador`: o mesmo intervalo
    * não vale duas vezes, mesmo em confirmações paralelas.
    */
-  private async verificarEConsumirTotp(
+  async verificarEConsumirTotp(
     tx: DbTransaction,
     userId: string,
     segredoCifrado: string,
@@ -754,7 +790,68 @@ export class StaffLoginService {
     };
   }
 
-  private async emitirSessao(
+  /**
+   * Código de recuperação em navegador desconhecido (D5): consome o código por
+   * UPDATE condicional (uso único, também em paralelo), cria o navegador
+   * `RECUPERACAO` e emite a sessão. O TOTP já foi consumido na mesma transação.
+   */
+  private async concluirComRecuperacao(
+    tx: DbTransaction,
+    usuario: UsuarioStaff,
+    versao: number,
+    dados: OpcoesNavegador,
+    ctx: ContextoCliente,
+    efeitos: Efeitos,
+  ): Promise<ResultadoLogin> {
+    if (
+      !(await consumirCodigoRecuperacao(
+        tx,
+        usuario.id,
+        normalizarCodigoRecuperacao(dados.codigoRecuperacao ?? ''),
+      ))
+    ) {
+      throw erroHttp(
+        401,
+        'CODIGO_RECUPERACAO_INVALIDO',
+        'Código de recuperação inválido.',
+      );
+    }
+    const nome = this.nomeDoNavegador(dados.nomeNavegador);
+    const segredo = generateToken();
+    const navegador = await this.navegadores.criar(tx, {
+      userId: usuario.id,
+      role: usuario.role,
+      nome,
+      segredoHash: sha256Hex(segredo),
+      criadoVia: 'RECUPERACAO',
+      atorUserId: usuario.id,
+    });
+    efeitos.navegadores.push({
+      nomeNavegador: nome,
+      quando: new Date(),
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+      token: navegador.naoFuiEuToken,
+    });
+    await auditarSeguranca(tx, {
+      atorUserId: usuario.id,
+      acao: 'CODIGO_RECUPERACAO_USADO',
+      entidadeTipo: 'usuario',
+      entidadeId: usuario.id,
+      dados: { navegadorId: navegador.id },
+    });
+    return this.emitirSessao(
+      tx,
+      usuario,
+      versao,
+      { id: navegador.id, segredo, expiraEm: navegador.expiraEm },
+      ctx,
+      new Date(),
+    );
+  }
+
+  /** Emite a sessão web (WEB_STAFF ou WEB_CLIENTE) dentro da transação do fato. */
+  async emitirSessao(
     tx: DbTransaction,
     usuario: UsuarioStaff,
     versao: number,

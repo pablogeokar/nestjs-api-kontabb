@@ -50,7 +50,7 @@ export class StaffAvisosService {
    * `clientes.emails[0]` (`user.email` é <cnpj>@kontabb.local). Cliente
    * suspenso ou sem e-mail não recebe.
    */
-  private async emailDoTitular(userId: string): Promise<string | null> {
+  async emailDoTitular(userId: string): Promise<string | null> {
     const [titular] = await this.database.db
       .select({ email: user.email, role: user.role })
       .from(user)

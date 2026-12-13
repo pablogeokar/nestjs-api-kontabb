@@ -1,5 +1,8 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { AuthController } from './auth.controller';
+import { AuthAdminClienteSegurancaController } from './auth-admin-cliente-seguranca.controller';
+import { AuthClienteProtecaoController } from './auth-cliente-protecao.controller';
+import { ClienteProtecaoService } from './cliente-protecao.service';
 import { AuthExtensaoController } from './auth-extensao.controller';
 import { AuthMfaController } from './auth-mfa.controller';
 import { AuthNavegadoresController } from './auth-navegadores.controller';
@@ -30,6 +33,8 @@ import { ClientesModule } from '../clientes/clientes.module';
     AuthController,
     AuthMfaController,
     AuthNavegadoresController,
+    AuthClienteProtecaoController,
+    AuthAdminClienteSegurancaController,
     AuthExtensaoController,
   ],
   providers: [
@@ -50,6 +55,7 @@ import { ClientesModule } from '../clientes/clientes.module';
     StaffCookies,
     StaffLoginService,
     ProtecaoContaService,
+    ClienteProtecaoService,
     StaffTotpService,
   ],
   exports: [
