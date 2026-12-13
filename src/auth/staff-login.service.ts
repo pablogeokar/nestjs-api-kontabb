@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Request } from 'express';
 import QRCode from 'qrcode';
@@ -38,6 +38,8 @@ import {
 import { StaffTotpService } from './staff-totp.service';
 
 export const SESSAO_STAFF_TTL_MS = 8 * 60 * 60 * 1000;
+/** Mesma validade da sessão atual do CLIENTE (7 dias). */
+export const SESSAO_CLIENTE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MFA_LIMITE = 10;
 const MFA_JANELA_MS = 15 * 60 * 1000;
 
@@ -72,8 +74,17 @@ export interface ResultadoSolicitacaoPendente {
 export type ResultadoLogin =
   ResultadoAutenticado | ResultadoSolicitacaoPendente;
 
+interface NovoNavegadorAviso {
+  nomeNavegador: string;
+  quando: Date;
+  ip: string | null;
+  userAgent: string | null;
+  token: string;
+}
 interface Efeitos {
   titular: TipoAvisoTitular[];
+  /** Navegadores criados no fluxo: e-mail com o link "não fui eu". */
+  navegadores: NovoNavegadorAviso[];
   admins: boolean;
 }
 
@@ -218,7 +229,7 @@ export class StaffLoginService {
     const desafio = await this.carregarDesafio(preauth);
     await this.limitar(desafio.userId, 'mfa-conta');
     await this.contarTentativa(desafio.id);
-    const efeitos: Efeitos = { titular: [], admins: false };
+    const efeitos: Efeitos = { titular: [], navegadores: [], admins: false };
     const resultado = await this.database.db.transaction(async (tx) => {
       const seg = await this.security.travar(tx, desafio.userId);
       const usuario = await this.carregarUsuarioPiloto(tx, desafio.userId);
@@ -297,7 +308,7 @@ export class StaffLoginService {
     const desafio = await this.carregarDesafio(preauth);
     await this.limitar(desafio.userId, 'mfa-conta');
     await this.contarTentativa(desafio.id);
-    const efeitos: Efeitos = { titular: [], admins: false };
+    const efeitos: Efeitos = { titular: [], navegadores: [], admins: false };
     const resultado = await this.database.db.transaction(async (tx) => {
       const seg = await this.security.travar(tx, desafio.userId);
       const usuario = await this.carregarUsuarioPiloto(tx, desafio.userId);
@@ -349,7 +360,7 @@ export class StaffLoginService {
           and(
             eq(session.id, ator.sessionId),
             eq(session.userId, ator.userId),
-            eq(session.tipo, 'WEB_STAFF'),
+            inArray(session.tipo, ['WEB_STAFF', 'WEB_CLIENTE']),
             eq(session.versaoSeguranca, seg.versaoSeguranca),
             gt(session.expiresAt, new Date()),
           ),
@@ -394,7 +405,7 @@ export class StaffLoginService {
     if (!segredo) throw SOLICITACAO_INVALIDA();
     const base = await this.solicitacoes.buscarPorSegredo(segredo);
     if (!base) throw SOLICITACAO_INVALIDA();
-    const efeitos: Efeitos = { titular: [], admins: false };
+    const efeitos: Efeitos = { titular: [], navegadores: [], admins: false };
     const resultado = await this.database.db.transaction(async (tx) => {
       // Ordem de travas: linha de segurança do titular, depois a solicitação.
       const seg = await this.security.travar(tx, base.userId);
@@ -494,6 +505,13 @@ export class StaffLoginService {
         atorUserId: usuario.id,
         solicitacaoId: sol.id,
       });
+      efeitos.navegadores.push({
+        nomeNavegador: sol.nome,
+        quando: agora,
+        ip: ctx.ip,
+        userAgent: ctx.userAgent,
+        token: navegador.naoFuiEuToken,
+      });
       await tx
         .update(solicitacoesNavegador)
         .set({ navegadorId: navegador.id })
@@ -510,7 +528,6 @@ export class StaffLoginService {
           status: 'APROVADA',
         },
       });
-      efeitos.titular.push('NAVEGADOR_CADASTRADO');
       return this.emitirSessao(
         tx,
         usuario,
@@ -667,7 +684,8 @@ export class StaffLoginService {
     }
     const nome = this.nomeDoNavegador(dados.nomeNavegador);
     const temConvite =
-      dados.conviteAtivacaoConsumido === true || !!dados.conviteNavegador;
+      isStaffRole(usuario.role) &&
+      (dados.conviteAtivacaoConsumido === true || !!dados.conviteNavegador);
     if (temConvite && dados.confirmarNavegador === true) {
       let conviteId: string | null = null;
       if (!dados.conviteAtivacaoConsumido && dados.conviteNavegador) {
@@ -703,7 +721,13 @@ export class StaffLoginService {
           criadoVia: 'PRIMEIRO',
           atorUserId: usuario.id,
         });
-        efeitos.titular.push('NAVEGADOR_CADASTRADO');
+        efeitos.navegadores.push({
+          nomeNavegador: nome,
+          quando: new Date(),
+          ip: ctx.ip,
+          userAgent: ctx.userAgent,
+          token: navegador.naoFuiEuToken,
+        });
         return this.emitirSessao(
           tx,
           usuario,
@@ -720,7 +744,8 @@ export class StaffLoginService {
       ip: ctx.ip,
       userAgent: ctx.userAgent,
     });
-    efeitos.admins = true;
+    // CLIENTE aprova o próprio navegador: ADMIN não é avisado.
+    efeitos.admins = isStaffRole(usuario.role);
     return {
       status: 'SOLICITACAO_PENDENTE',
       expiraEm: solicitacao.expiraEm,
@@ -740,10 +765,13 @@ export class StaffLoginService {
   ): Promise<ResultadoAutenticado> {
     const token = generateToken();
     const agora = new Date();
-    const expiraEm = new Date(agora.getTime() + SESSAO_STAFF_TTL_MS);
+    const cliente = usuario.role === 'CLIENTE';
+    const expiraEm = new Date(
+      agora.getTime() + (cliente ? SESSAO_CLIENTE_TTL_MS : SESSAO_STAFF_TTL_MS),
+    );
     await tx.insert(session).values({
       id: randomBytes(16).toString('hex'),
-      tipo: 'WEB_STAFF',
+      tipo: cliente ? 'WEB_CLIENTE' : 'WEB_STAFF',
       tokenHash: sha256Hex(token),
       userId: usuario.id,
       expiresAt: expiraEm,
@@ -781,6 +809,9 @@ export class StaffLoginService {
       });
     }
     for (const tipo of efeitos.titular) this.avisos.avisarTitular(userId, tipo);
+    for (const aviso of efeitos.navegadores) {
+      this.avisos.avisarNavegadorCadastrado({ userId, ...aviso });
+    }
     if (efeitos.admins) this.avisos.avisarAdminsSolicitacao(userId);
   }
 }

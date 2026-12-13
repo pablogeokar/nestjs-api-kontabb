@@ -1,22 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
-import { user } from '../database/schema';
+import { clientes, user } from '../database/schema';
 import { AppLogger } from '../common/logger.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { MailService } from '../mail/mail.service';
 
-export type TipoAvisoTitular =
-  'NAVEGADOR_CADASTRADO' | 'NAVEGADOR_REVOGADO' | 'TOTP_ATIVADO';
+export type TipoAvisoTitular = 'NAVEGADOR_REVOGADO' | 'TOTP_ATIVADO';
 
 const AVISOS_TITULAR: Record<
   TipoAvisoTitular,
   { assunto: string; texto: string }
 > = {
-  NAVEGADOR_CADASTRADO: {
-    assunto: 'Novo navegador autorizado',
-    texto: 'Um novo navegador foi autorizado para a sua conta no Kontabb.',
-  },
   NAVEGADOR_REVOGADO: {
     assunto: 'Navegador revogado',
     texto: 'Um navegador autorizado da sua conta no Kontabb foi revogado.',
@@ -43,14 +38,58 @@ export class StaffAvisosService {
   /** Dispara sem esperar: nunca atrasa nem derruba a resposta. */
   avisarTitular(userId: string, tipo: TipoAvisoTitular): void {
     void this.executar('aviso_titular', userId, async () => {
-      const [titular] = await this.database.db
-        .select({ email: user.email })
-        .from(user)
-        .where(eq(user.id, userId))
-        .limit(1);
-      if (!titular) return;
+      const email = await this.emailDoTitular(userId);
+      if (!email) return;
       const aviso = AVISOS_TITULAR[tipo];
-      await this.mail.sendSecurityNoticeEmail({ to: titular.email, ...aviso });
+      await this.mail.sendSecurityNoticeEmail({ to: email, ...aviso });
+    });
+  }
+
+  /**
+   * E-mail do titular: staff usa `user.email`; CLIENTE usa o e-mail real em
+   * `clientes.emails[0]` (`user.email` é <cnpj>@kontabb.local). Cliente
+   * suspenso ou sem e-mail não recebe.
+   */
+  private async emailDoTitular(userId: string): Promise<string | null> {
+    const [titular] = await this.database.db
+      .select({ email: user.email, role: user.role })
+      .from(user)
+      .where(eq(user.id, userId))
+      .limit(1);
+    if (!titular) return null;
+    if (titular.role !== 'CLIENTE') return titular.email;
+    const [empresa] = await this.database.db
+      .select({ emails: clientes.emails, suspenso: clientes.suspenso })
+      .from(clientes)
+      .where(eq(clientes.userId, userId))
+      .limit(1);
+    if (!empresa || empresa.suspenso) return null;
+    return empresa.emails[0]?.trim() || null;
+  }
+
+  /**
+   * Navegador cadastrado: e-mail com os dados e o link "não fui eu". Em
+   * melhor esforço, depois do commit; o token nunca vai a log nem auditoria.
+   */
+  avisarNavegadorCadastrado(dados: {
+    userId: string;
+    nomeNavegador: string;
+    quando: Date;
+    ip: string | null;
+    userAgent: string | null;
+    token: string;
+  }): void {
+    void this.executar('aviso_navegador_cadastrado', dados.userId, async () => {
+      const email = await this.emailDoTitular(dados.userId);
+      if (!email) return;
+      await this.mail.sendNovoNavegadorEmail({
+        to: email,
+        nomeNavegador: dados.nomeNavegador,
+        quando: dados.quando,
+        ip: dados.ip,
+        userAgent: dados.userAgent,
+        token: dados.token,
+      });
     });
   }
 

@@ -1,9 +1,14 @@
+import { Type } from 'class-transformer';
 import {
   IsBoolean,
+  IsIn,
+  IsInt,
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
+  Min,
   MinLength,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -96,6 +101,26 @@ export class AprovarSolicitacaoDto {
   @IsString()
   @MaxLength(20)
   codigoVerificacao: string;
+}
+export class ListarNavegadoresDto {
+  @ApiPropertyOptional({ enum: ['STAFF', 'CLIENTE'], default: 'STAFF' })
+  @IsOptional()
+  @IsIn(['STAFF', 'CLIENTE'])
+  papel?: 'STAFF' | 'CLIENTE';
+
+  @ApiPropertyOptional({ description: 'Busca por nome ou e-mail' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  busca?: string;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: 500, default: 200 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  limite?: number;
 }
 export class AutorizarPareamentoDto {
   @ApiProperty({ description: 'ID da extensão do Chrome (32 letras a-p)' })

@@ -11,7 +11,14 @@ export type AcaoSegurancaStaff =
   | 'MFA_REAUTENTICADO'
   | 'EXTENSAO_PAREADA'
   | 'CONVITE_SEGURANCA_EMITIDO'
-  | 'RECUPERACAO_OPERACIONAL';
+  | 'RECUPERACAO_OPERACIONAL'
+  | 'PROTECAO_CLIENTE_ATIVADA'
+  | 'CODIGOS_RECUPERACAO_GERADOS'
+  | 'CODIGO_RECUPERACAO_USADO'
+  | 'PROTECAO_OBRIGATORIA_ALTERADA'
+  | 'SEGURANCA_CLIENTE_REINICIADA'
+  | 'HABILITACAO_STAFF_EMITIDA'
+  | 'NAO_FUI_EU_CONFIRMADO';
 
 /**
  * Auditoria na mesma transação do fato. `dados` só recebe identificadores e
@@ -25,7 +32,8 @@ export async function auditarSeguranca(
   evento: {
     atorUserId: string | null;
     acao: AcaoSegurancaStaff;
-    entidadeTipo: 'usuario' | 'navegador' | 'solicitacao_navegador' | 'sessao';
+    entidadeTipo:
+      'usuario' | 'cliente' | 'navegador' | 'solicitacao_navegador' | 'sessao';
     entidadeId: string;
     dados?: Record<string, string | number | boolean | null>;
   },

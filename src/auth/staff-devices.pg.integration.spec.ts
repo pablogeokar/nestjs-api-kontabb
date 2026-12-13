@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HttpException } from '@nestjs/common';
-import { and, eq, inArray, like, or } from 'drizzle-orm';
+import { and, eq, inArray, like, ne, or } from 'drizzle-orm';
 import { Secret, TOTP } from 'otpauth';
 import { AppLogger } from '../common/logger.service';
 import { RateLimitService } from '../common/rate-limit.service';
@@ -14,6 +14,7 @@ import {
   navegadoresPrimeiroCadastro,
   session,
   solicitacoesNavegador,
+  tokensNaoFuiEu,
   user,
   usuariosSeguranca,
 } from '../database/schema';
@@ -49,6 +50,8 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
   const segredos: string[] = [];
   const logs: string[] = [];
   const emails: string[] = [];
+  /** Tokens "não fui eu" entregues ao e-mail (só ali o valor cru pode aparecer). */
+  const novosNavegadoresEmail: string[] = [];
 
   const config = {
     get: (key: string) =>
@@ -94,6 +97,10 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
     const mail = {
       sendSecurityNoticeEmail: jest.fn((params: unknown) => {
         emails.push(JSON.stringify(params));
+        return Promise.resolve(true);
+      }),
+      sendNovoNavegadorEmail: jest.fn((params: { token: string }) => {
+        novosNavegadoresEmail.push(params.token);
         return Promise.resolve(true);
       }),
     };
@@ -1043,6 +1050,50 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
     });
   });
 
+  // ───────────── token "não fui eu" em todo caminho de criação ─────────────
+  it('todo navegador criado pelos fluxos tem exatamente um token "não fui eu", guardado só como hash', async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const criados = await database.db
+      .select({
+        id: navegadoresAutorizados.id,
+        criadoVia: navegadoresAutorizados.criadoVia,
+      })
+      .from(navegadoresAutorizados)
+      .where(
+        and(
+          inArray(navegadoresAutorizados.userId, ids),
+          ne(navegadoresAutorizados.nome, 'Navegador semeado'),
+        ),
+      );
+    expect(criados.length).toBeGreaterThan(3);
+    expect(new Set(criados.map((n) => n.criadoVia))).toEqual(
+      new Set(['PRIMEIRO', 'APROVACAO', 'CONVITE']),
+    );
+    const tokens = await database.db
+      .select({
+        navegadorId: tokensNaoFuiEu.navegadorId,
+        tokenHash: tokensNaoFuiEu.tokenHash,
+      })
+      .from(tokensNaoFuiEu)
+      .where(
+        inArray(
+          tokensNaoFuiEu.navegadorId,
+          criados.map((n) => n.id),
+        ),
+      );
+    for (const navegador of criados) {
+      expect(tokens.filter((t) => t.navegadorId === navegador.id)).toHaveLength(
+        1,
+      );
+    }
+    // Os fluxos de login disparam o e-mail com o token (a aprovação feita pelo
+    // controlador dispara o seu próprio, fora deste suite); o banco só guarda o hash.
+    expect(novosNavegadoresEmail.length).toBeGreaterThan(2);
+    for (const token of novosNavegadoresEmail) {
+      expect(tokens.some((t) => t.tokenHash === token)).toBe(false);
+    }
+    segredos.push(...novosNavegadoresEmail);
+  });
   // ───────────── segredos fora de logs, auditoria e e-mails ─────────────
 
   it('nenhum segredo, convite, código ou token aparece em logs, auditoria ou e-mails', async () => {

@@ -293,6 +293,63 @@ export class MailService {
   }
 
   /**
+   * Aviso ao titular de que um navegador foi cadastrado, com o link "não fui
+   * eu". O token vai só no fragmento do link (nunca chega a servidor, log ou
+   * Referer) e nunca é registrado em log. Melhor esforço.
+   */
+  async sendNovoNavegadorEmail(params: {
+    to: string;
+    nomeNavegador: string;
+    quando: Date;
+    ip: string | null;
+    userAgent: string | null;
+    token: string;
+  }): Promise<boolean> {
+    const to = params.to.trim();
+    if (!to) return false;
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'novo_navegador',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const esc = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const base = this.portalUrl.replace(/\/+$/, '');
+    const link = `${base}/nao-fui-eu#t=${encodeURIComponent(params.token)}`;
+    const quando = params.quando.toISOString().replace('T', ' ').slice(0, 19);
+    const detalhes = [
+      `Navegador: ${params.nomeNavegador}`,
+      `Data (UTC): ${quando}`,
+      `Endereço IP: ${params.ip ?? 'não informado'}`,
+      `Aparelho: ${params.userAgent?.slice(0, 200) ?? 'não informado'}`,
+    ];
+    const aviso =
+      'Um novo navegador foi cadastrado como confiável na sua conta no Kontabb.';
+    const bodyContent = `
+      <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Novo navegador cadastrado</p>
+      <p style="color:#5F6B7A;line-height:1.6;">${esc(aviso)}</p>
+      <ul style="color:#5F6B7A;line-height:1.6;">${detalhes
+        .map((linha) => `<li>${esc(linha)}</li>`)
+        .join('')}</ul>
+      <p style="color:#5F6B7A;line-height:1.6;">Se foi você, nada precisa ser feito. Se não foi você, <a href="${esc(link)}">clique aqui para a página "não fui eu"</a>.</p>
+    `;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: [{ email: to }],
+      subject: 'Novo navegador cadastrado — Kontabb',
+      text: `${aviso}\n\n${detalhes.join('\n')}\n\nSe foi você, nada precisa ser feito. Se não foi você, abra o link e confirme: ${link}\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.layout.wrap(bodyContent),
+    };
+    return this.sendEmail(payload, 'novo_navegador');
+  }
+
+  /**
    * Send notification when a payroll document (folha de pagamento) is uploaded via the RH module.
    */
   async sendFolhaPagamentoNotificationEmail(params: {
