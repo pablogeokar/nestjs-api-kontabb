@@ -189,12 +189,18 @@ export class SolicitacoesNavegadorService {
       throw erroHttp(400, 'CODIGO_INVALIDO', 'Código de verificação inválido.');
     }
     return this.database.db.transaction(async (tx) => {
-      await this.security.travar(tx, tentativa.userId);
+      // Mesma ordem de trava de uma mudança de papel (linha de user, depois
+      // usuarios_seguranca): um rebaixamento em curso termina antes de o papel
+      // ser lido, e o aprovador e o titular são travados em ordem fixa de id.
       const [aprovador] = await tx
         .select({ role: user.role })
         .from(user)
         .where(eq(user.id, aprovadorId))
-        .limit(1);
+        .limit(1)
+        .for('share');
+      for (const id of [...new Set([aprovadorId, tentativa.userId])].sort()) {
+        await this.security.travar(tx, id);
+      }
       if (aprovador?.role !== 'ADMIN') {
         throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
       }

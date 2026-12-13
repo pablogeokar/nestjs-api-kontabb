@@ -432,6 +432,7 @@ export class StaffLoginService {
           seg.versaoSeguranca,
           { id: navegador.id, segredo, expiraEm: navegador.expiraEm },
           ctx,
+          null,
         );
       }
       if (sol.estado !== 'PENDENTE') throw SOLICITACAO_INVALIDA();
@@ -508,6 +509,7 @@ export class StaffLoginService {
         seg.versaoSeguranca,
         { id: navegador.id, segredo, expiraEm: navegador.expiraEm },
         ctx,
+        null,
       );
     });
     this.dispararEfeitos(base.userId, efeitos, resultado);
@@ -648,6 +650,7 @@ export class StaffLoginService {
             expiraEm: conhecido.expiraEm,
           },
           ctx,
+          new Date(),
         );
       }
     }
@@ -696,6 +699,7 @@ export class StaffLoginService {
           versao,
           { id: navegador.id, segredo, expiraEm: navegador.expiraEm },
           ctx,
+          new Date(),
         );
       }
     }
@@ -720,6 +724,8 @@ export class StaffLoginService {
     versao: number,
     navegador: { id: string; segredo: string; expiraEm: Date | null },
     ctx: ContextoCliente,
+    /** Só há data quando um TOTP foi validado neste mesmo fluxo. */
+    mfaConfirmadoEm: Date | null,
   ): Promise<ResultadoAutenticado> {
     const token = generateToken();
     const agora = new Date();
@@ -733,7 +739,7 @@ export class StaffLoginService {
       ipAddress: ctx.ip,
       userAgent: ctx.userAgent,
       versaoSeguranca: versao,
-      mfaConfirmadoEm: agora,
+      mfaConfirmadoEm,
       navegadorId: navegador.id,
     });
     await this.navegadores.registrarLogin(tx, navegador.id);

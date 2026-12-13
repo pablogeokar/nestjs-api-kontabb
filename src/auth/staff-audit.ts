@@ -14,7 +14,10 @@ export type AcaoSegurancaStaff =
 
 /**
  * Auditoria na mesma transação do fato. `dados` só recebe identificadores e
- * rótulos: nunca segredo, código, convite, token ou nome livre.
+ * rótulos: nunca segredo, código, convite, token ou texto livre. A única
+ * identificação textual aceita é `operador` (executor + usuário do SO) nos
+ * eventos operacionais; a justificativa fica só em `convites_seguranca`,
+ * ligada ao evento por `conviteId`.
  */
 export async function auditarSeguranca(
   tx: DbTransaction,
