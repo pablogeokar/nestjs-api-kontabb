@@ -57,6 +57,8 @@ const CAMPOS_EVENTO = [
   'finalidade',
   'via',
   'criadoVia',
+  'operador',
+  'conviteId',
 ] as const;
 
 const CAMPOS_REGRA = [

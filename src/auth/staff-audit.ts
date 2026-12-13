@@ -8,7 +8,9 @@ export type AcaoSegurancaStaff =
   | 'NAVEGADOR_APROVADO'
   | 'NAVEGADOR_RECUSADO'
   | 'NAVEGADOR_REVOGADO'
-  | 'MFA_REAUTENTICADO';
+  | 'MFA_REAUTENTICADO'
+  | 'CONVITE_SEGURANCA_EMITIDO'
+  | 'RECUPERACAO_OPERACIONAL';
 
 /**
  * Auditoria na mesma transação do fato. `dados` só recebe identificadores e
