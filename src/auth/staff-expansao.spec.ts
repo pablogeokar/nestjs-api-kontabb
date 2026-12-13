@@ -34,6 +34,9 @@ function linha(parcial: Partial<SessionRow> = {}): SessionRow {
     mfaConfirmadoEm: null,
     sessaoOrigemId: null,
     versaoAtual: null,
+    totpAtivadoEm: null,
+    exigidaEm: null,
+    empresaObrigatoria: null,
     navId: null,
     navUserId: null,
     navSegredoHash: null,
@@ -69,6 +72,7 @@ function entrada(config: StaffDevicePolicyConfig, userId = 'user-1') {
     ambiguous: false,
     deviceSecret: SEGREDO,
     enforced: config.isEnforced(userId),
+    clienteProtecaoHabilitada: config.clienteProtecaoHabilitada,
   } satisfies PolicyInput;
 }
 

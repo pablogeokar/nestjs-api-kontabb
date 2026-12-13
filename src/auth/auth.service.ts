@@ -110,10 +110,12 @@ export class AuthService {
       ambiguous: credential.ambiguous,
       deviceSecret: typeof device === 'string' && device ? device : null,
       enforced: row ? this.devicePolicy.isEnforced(row.userId) : false,
+      clienteProtecaoHabilitada: this.devicePolicy.clienteProtecaoHabilitada,
     });
     if (
       decision.ok &&
-      decision.session.tipo === 'WEB_STAFF' &&
+      (decision.session.tipo === 'WEB_STAFF' ||
+        decision.session.tipo === 'WEB_CLIENTE') &&
       !(HTTP_METHODS_SEGUROS as readonly string[]).includes(request.method) &&
       !isRequestOriginAllowed(request, this.trustedOrigins)
     ) {
@@ -138,6 +140,9 @@ export class AuthService {
         mfaConfirmadoEm: session.mfaConfirmadoEm,
         sessaoOrigemId: session.sessaoOrigemId,
         versaoAtual: usuariosSeguranca.versaoSeguranca,
+        totpAtivadoEm: usuariosSeguranca.totpAtivadoEm,
+        exigidaEm: usuariosSeguranca.protecaoExigidaEm,
+        empresaObrigatoria: clientes.protecaoObrigatoria,
         navId: navegadoresAutorizados.id,
         navUserId: navegadoresAutorizados.userId,
         navSegredoHash: navegadoresAutorizados.segredoHash,
@@ -153,6 +158,7 @@ export class AuthService {
       .from(session)
       .innerJoin(user, eq(session.userId, user.id))
       .leftJoin(usuariosSeguranca, eq(usuariosSeguranca.userId, user.id))
+      .leftJoin(clientes, eq(clientes.userId, user.id))
       .leftJoin(
         navegadoresAutorizados,
         eq(navegadoresAutorizados.id, session.navegadorId),
