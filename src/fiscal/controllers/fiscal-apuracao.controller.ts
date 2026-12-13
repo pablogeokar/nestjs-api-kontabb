@@ -410,6 +410,25 @@ export class AdminFiscalApuracaoController {
     private readonly rolloutMetricasService: RolloutMetricasService,
   ) {}
 
+  @Get('fechamentos/status')
+  @ApiOperation({
+    summary:
+      'Situação do fechamento da competência e documentos recebidos depois dele',
+  })
+  async statusFechamento(
+    @Query('clienteId', ParseUUIDPipe) clienteId: string,
+    @Query('competencia') competencia: string,
+  ) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(competencia ?? ''))
+      throw new BadRequestException('Informe a competência no formato AAAA-MM.');
+    return {
+      data: await this.closingService.statusCompetencia({
+        clienteId,
+        competencia,
+      }),
+    };
+  }
+
   @Post('fechamentos/reabrir')
   @ApiOperation({
     summary: 'Reabre o fechamento fiscal de uma competência (equipe)',

@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
+  documentosFiscais,
   eventosAuditoria,
   fiscalFechamentos,
   fiscalSimplesApuracoes,
@@ -353,6 +354,80 @@ export class FiscalClosingService {
       },
       { isolationLevel: 'repeatable read' },
     );
+  }
+
+  /**
+   * Situação do fechamento de uma competência para a tela: se há fechamento
+   * fechado em alguma obrigação e quantos documentos entraram DEPOIS dele
+   * (importação manual, por chaves ou distribuição SEFAZ). Esses documentos já
+   * estão gravados, mas não compõem o fechamento: o usuário precisa reabrir e
+   * fechar de novo. O aviso some sozinho quando o novo fechamento é feito.
+   */
+  async statusCompetencia(input: {
+    clienteId: string;
+    competencia: string;
+  }): Promise<{
+    fechado: boolean;
+    obrigacoesFechadas: string[];
+    fechadoEm: Date | null;
+    documentosPosteriores: { total: number; sefaz: number; importacao: number };
+  }> {
+    const fechamentos: Array<{ obrigacao: string; fechadoEm: Date | null }> =
+      [];
+    for (const obrigacao of [...OBRIGACOES_VALIDAS].sort()) {
+      const [row] = await this.database.db
+        .select({ fechadoEm: fiscalFechamentos.fechadoEm })
+        .from(fiscalFechamentos)
+        .where(
+          and(
+            eq(fiscalFechamentos.clienteId, input.clienteId),
+            eq(
+              fiscalFechamentos.competencia,
+              this.resolverCompetenciaDate(input.competencia, obrigacao),
+            ),
+            eq(fiscalFechamentos.obrigacao, obrigacao),
+            eq(fiscalFechamentos.estado, 'FECHADO'),
+            eq(fiscalFechamentos.corrente, true),
+          ),
+        )
+        .limit(1);
+      if (row) fechamentos.push({ obrigacao, fechadoEm: row.fechadoEm });
+    }
+    const datas = fechamentos
+      .map((f) => f.fechadoEm)
+      .filter((d): d is Date => d instanceof Date);
+    const fechadoEm = datas.length
+      ? new Date(Math.min(...datas.map((d) => d.getTime())))
+      : null;
+    const vazio = { total: 0, sefaz: 0, importacao: 0 };
+    if (!fechadoEm)
+      return {
+        fechado: fechamentos.length > 0,
+        obrigacoesFechadas: fechamentos.map((f) => f.obrigacao),
+        fechadoEm,
+        documentosPosteriores: vazio,
+      };
+    const [contagem] = await this.database.db
+      .select({
+        sefaz: sql<number>`count(*) filter (where ${documentosFiscais.nsu} > 0)::int`,
+        importacao: sql<number>`count(*) filter (where ${documentosFiscais.nsu} <= 0)::int`,
+      })
+      .from(documentosFiscais)
+      .where(
+        and(
+          eq(documentosFiscais.clienteId, input.clienteId),
+          sql`${documentosFiscais.criadoEm} > ${fechadoEm}`,
+          sql`coalesce(to_char(${documentosFiscais.dataEmissaoFiscal}, 'YYYY-MM'), to_char(${documentosFiscais.dataEmissao}, 'YYYY-MM')) = ${input.competencia}`,
+        ),
+      );
+    const sefaz = contagem?.sefaz ?? 0;
+    const importacao = contagem?.importacao ?? 0;
+    return {
+      fechado: true,
+      obrigacoesFechadas: fechamentos.map((f) => f.obrigacao),
+      fechadoEm,
+      documentosPosteriores: { total: sefaz + importacao, sefaz, importacao },
+    };
   }
 
   /**
