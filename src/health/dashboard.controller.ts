@@ -1,7 +1,8 @@
-import { BadRequestException, Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
+  ApiQuery,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
@@ -13,6 +14,7 @@ import { StaffOnly } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { CurrentUser as CurrentUserType } from '../common/types';
 import { DashboardService } from './dashboard.service';
+import { ObrigacoesCompetenciaDto } from '../obrigacoes/obrigacoes.dto';
 import { deriveDocumentStatus, getBahiaDate } from '../common/document-status';
 
 @ApiTags('Dashboard')
@@ -32,19 +34,23 @@ export class DashboardController {
     description:
       'Indicadores, ações prioritárias, agenda, fechamento do mês e atividade recente. Valores financeiros só para ADMIN.',
   })
+  @ApiQuery({ name: 'competencia', required: false, example: '2026-11' })
+  @ApiResponse({
+    status: 200,
+    description: 'Resumo operacional e cobertura das obrigações.',
+  })
+  @ApiResponse({ status: 400, description: 'Competência inválida.' })
+  @ApiResponse({ status: 401, description: 'Sessão necessária.' })
+  @ApiResponse({ status: 403, description: 'Acesso restrito à equipe.' })
   async getResumo(
     @CurrentUser() currentUser: CurrentUserType,
-    @Query('competencia') competencia?: string,
+    @Query() query: ObrigacoesCompetenciaDto,
   ) {
-    if (competencia && !/^\d{4}-(0[1-9]|1[0-2])$/.test(competencia)) {
-      throw new BadRequestException('Competência deve estar no formato AAAA-MM.');
-    }
     return this.dashboardService.resumo({
-      competencia,
+      competencia: query.competencia,
       incluirFinanceiro: currentUser.role === 'ADMIN',
     });
   }
-
 
   @Get()
   @ApiOperation({
