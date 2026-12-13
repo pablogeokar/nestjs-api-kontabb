@@ -27,7 +27,7 @@ export const session = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
-    // LEGADA | WEB_STAFF | EXTENSAO
+    // LEGADA | WEB_STAFF | WEB_CLIENTE | EXTENSAO
     tipo: text('tipo').notNull().default('LEGADA'),
     tokenHash: text('token_hash').unique(),
     navegadorId: uuid('navegador_id'),
@@ -55,7 +55,7 @@ export const session = pgTable(
     index('idx_session_origem').on(table.sessaoOrigemId),
     check(
       'chk_session_tipo',
-      sql`${table.tipo} IN ('LEGADA', 'WEB_STAFF', 'EXTENSAO')`,
+      sql`${table.tipo} IN ('LEGADA', 'WEB_STAFF', 'WEB_CLIENTE', 'EXTENSAO')`,
     ),
     check(
       'chk_session_token_ou_hash',

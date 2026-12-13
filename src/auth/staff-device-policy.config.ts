@@ -11,9 +11,12 @@ import { ConfigService } from '@nestjs/config';
 export class StaffDevicePolicyConfig {
   private readonly pilotUserIds: ReadonlySet<string>;
   private readonly enforceAll: boolean;
+  private readonly clienteProtecao: boolean;
 
   constructor(config: ConfigService) {
     this.enforceAll = config.get<string>('STAFF_DEVICE_ENFORCE_ALL') === 'true';
+    this.clienteProtecao =
+      config.get<string>('CLIENTE_PROTECAO_HABILITADA') === 'true';
     const raw = config.get<string>('STAFF_DEVICE_PILOT_USER_IDS') ?? '';
     this.pilotUserIds = new Set(
       raw
@@ -23,6 +26,10 @@ export class StaffDevicePolicyConfig {
     );
   }
 
+  /** Flag de implantação da proteção de CLIENTE (CLIENTE_PROTECAO_HABILITADA). */
+  get clienteProtecaoHabilitada(): boolean {
+    return this.clienteProtecao;
+  }
   get userIds(): string[] {
     return [...this.pilotUserIds];
   }

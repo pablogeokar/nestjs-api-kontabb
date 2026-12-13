@@ -115,6 +115,14 @@ export class EnvironmentVariables {
     message: "STAFF_DEVICE_ENFORCE_ALL deve ser 'true' ou 'false'",
   })
   STAFF_DEVICE_ENFORCE_ALL?: string;
+  // Proteção de CLIENTE por navegador confiável (Etapa 4). Ausente = desligada.
+  // Ligada, exige STAFF_TOTP_ENCRYPTION_KEY.
+  @IsString()
+  @IsOptional()
+  @IsIn(['true', 'false'], {
+    message: "CLIENTE_PROTECAO_HABILITADA deve ser 'true' ou 'false'",
+  })
+  CLIENTE_PROTECAO_HABILITADA?: string;
   // Pareamento da extensão: CSV de IDs de extensão do Chrome aceitos neste
   // ambiente. Vazio/ausente = pareamento desligado.
   @IsString()
@@ -187,12 +195,13 @@ export function validate(config: Record<string, unknown>) {
   const pilotIds = config.STAFF_DEVICE_PILOT_USER_IDS;
   if (
     (typeof pilotIds === 'string' && pilotIds.trim() !== '') ||
-    config.STAFF_DEVICE_ENFORCE_ALL === 'true'
+    config.STAFF_DEVICE_ENFORCE_ALL === 'true' ||
+    config.CLIENTE_PROTECAO_HABILITADA === 'true'
   ) {
     const totpKey = config.STAFF_TOTP_ENCRYPTION_KEY;
     if (typeof totpKey !== 'string' || totpKey.length < 32) {
       throw new Error(
-        "STAFF_TOTP_ENCRYPTION_KEY é obrigatória (mínimo 32 caracteres) quando STAFF_DEVICE_PILOT_USER_IDS não está vazia ou STAFF_DEVICE_ENFORCE_ALL é 'true'.",
+        "STAFF_TOTP_ENCRYPTION_KEY é obrigatória (mínimo 32 caracteres) quando STAFF_DEVICE_PILOT_USER_IDS não está vazia, STAFF_DEVICE_ENFORCE_ALL é 'true' ou CLIENTE_PROTECAO_HABILITADA é 'true'.",
       );
     }
     if (
