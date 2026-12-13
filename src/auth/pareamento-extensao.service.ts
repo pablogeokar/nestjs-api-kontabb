@@ -20,6 +20,8 @@ export const PAREAMENTO_TTL_MS = 60 * 1000;
 export const SESSAO_EXTENSAO_TTL_MS = 60 * 60 * 1000;
 const PAREAMENTO_LIMITE = 10;
 const PAREAMENTO_JANELA_MS = 15 * 60 * 1000;
+const RESGATE_LIMITE = 30;
+const RESGATE_JANELA_MS = 60 * 1000;
 
 const PAREAMENTO_INVALIDO = () =>
   erroHttp(401, 'PAREAMENTO_INVALIDO', 'Pareamento inválido ou expirado.');
@@ -127,6 +129,12 @@ export class PareamentoExtensaoService {
     if (!this.extensoes.isAllowed(extensaoIdDaOrigem)) {
       throw PAREAMENTO_INVALIDO();
     }
+    // Limite por extensão permitida (nunca por IP, código ou verificador).
+    await this.rateLimit.consume({
+      key: `ext-resgate:${extensaoIdDaOrigem}`,
+      limit: RESGATE_LIMITE,
+      windowMs: RESGATE_JANELA_MS,
+    });
     const codigoHash = sha256Hex(codigo);
     const resultado = await this.database.db.transaction(async (tx) => {
       // Ordem única de travas: usuário de segurança antes do código.

@@ -305,4 +305,25 @@ describe('environment validation', () => {
       ).toThrow('CERTIFICATE_ENCRYPTION_KEY');
     });
   });
+
+  it.each([1, 100000, '250'])('accepts THROTTLE_LIMIT_PER_MINUTE=%p', (v) => {
+    const result = validate({
+      ...baseConfig,
+      BETTER_AUTH_SECRET: 'canonical-secret-with-at-least-32-chars',
+      THROTTLE_LIMIT_PER_MINUTE: v,
+    });
+    expect(result.THROTTLE_LIMIT_PER_MINUTE).toBe(Number(v));
+  });
+  it.each(['0', '-1', 'abc', '100001', '1.5'])(
+    'rejects THROTTLE_LIMIT_PER_MINUTE=%p',
+    (v) => {
+      expect(() =>
+        validate({
+          ...baseConfig,
+          BETTER_AUTH_SECRET: 'canonical-secret-with-at-least-32-chars',
+          THROTTLE_LIMIT_PER_MINUTE: v,
+        }),
+      ).toThrow('THROTTLE_LIMIT_PER_MINUTE');
+    },
+  );
 });

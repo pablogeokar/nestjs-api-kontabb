@@ -2,10 +2,13 @@ import { plainToInstance } from 'class-transformer';
 import {
   IsEnum,
   IsIn,
+  IsInt,
   IsNotIn,
   IsOptional,
   IsString,
   Matches,
+  Max,
+  Min,
   MinLength,
   validateSync,
 } from 'class-validator';
@@ -131,6 +134,12 @@ export class EnvironmentVariables {
   })
   STAFF_TOTP_ENCRYPTION_KEY?: string;
 
+  // Limite global do ThrottlerGuard por minuto. Ausente = 100.
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  THROTTLE_LIMIT_PER_MINUTE?: number;
   @IsString()
   @IsOptional()
   MAILTRAP_API_URL?: string;

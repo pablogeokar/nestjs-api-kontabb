@@ -105,10 +105,25 @@ suite('pareamento da extensão no PostgreSQL', () => {
     controller = new AuthExtensaoController(pareamento);
   });
 
+  async function limparLimitesResgate() {
+    await database.db
+      .delete(appRateLimits)
+      .where(
+        inArray(appRateLimits.key, [
+          `ext-resgate:${EXT}`,
+          `ext-resgate:${OUTRA_EXT}`,
+          `ext-resgate:${NAO_LISTADA}`,
+        ]),
+      );
+  }
+  beforeEach(async () => {
+    await limparLimitesResgate();
+  });
   afterAll(async () => {
     if (!database) return;
     const { db } = database;
     try {
+      await limparLimitesResgate();
       if (ids.length > 0) {
         await db
           .delete(eventosAuditoria)
@@ -557,6 +572,30 @@ suite('pareamento da extensão no PostgreSQL', () => {
     expect(await erro(autorizar(c))).toBe('RATE_LIMITED');
   });
 
+  it('o 31º resgate em 60 s com o mesmo Origin permitido recebe RATE_LIMITED sem criar sessão', async () => {
+    const c = await cenario();
+    const p = await autorizar(c);
+    const invalido = { codigo: generateToken(), verificador: p.verificador };
+    segredos.push(invalido.codigo);
+    for (let i = 0; i < 30; i += 1) {
+      expect(await erro(resgatar(invalido))).toBe('PAREAMENTO_INVALIDO');
+    }
+    expect(await erro(resgatar(p))).toBe('RATE_LIMITED');
+    expect(await sessoesExtensao(c.sessionId)).toHaveLength(0);
+  });
+  it('resgate válido dentro do limite funciona e ID não listado não cria linha de limite', async () => {
+    const c = await cenario();
+    const r = await resgatar(await autorizar(c));
+    expect(r.usuario.id).toBe(c.userId);
+    expect(await erro(resgatar(await autorizar(c), NAO_LISTADA))).toBe(
+      'PAREAMENTO_INVALIDO',
+    );
+    const linhas = await database.db
+      .select()
+      .from(appRateLimits)
+      .where(eq(appRateLimits.key, `ext-resgate:${NAO_LISTADA}`));
+    expect(linhas).toHaveLength(0);
+  });
   it('logout da extensão revoga só o próprio token', async () => {
     const c = await cenario();
     const a = await resgatar(await autorizar(c));
