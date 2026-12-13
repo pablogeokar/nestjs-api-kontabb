@@ -180,7 +180,7 @@ describe('MailService - novo navegador', () => {
         html: string;
         text: string;
       };
-      const link = 'https://app.kontabb.example/nao-fui-eu#t=tok-secreto_123'\;
+      const link = 'https://app.kontabb.example/nao-fui-eu#t=tok-secreto_123';
       expect(payload.text).toContain(link);
       expect(payload.html).toContain(`href="${link}"`);
       expect(payload.html).toContain('Chrome &lt;script&gt;');
