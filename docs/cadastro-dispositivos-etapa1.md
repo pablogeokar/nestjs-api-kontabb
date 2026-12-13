@@ -645,17 +645,17 @@ Coluna "Marcas": `@ExtensionAccess` (única autorização de sessão `EXTENSAO`)
 
 ## 2. Consumidores de Bearer
 
-O Bearer é aceito pela política só para sessão do tipo `EXTENSAO`, e só nas 5 rotas com `@ExtensionAccess`. Token `WEB_STAFF` em Bearer é recusado (401). Sessões `LEGADA` seguem aceitas por Bearer ou cookie para quem está fora da lista piloto.
+O Bearer é aceito pela política só para sessão do tipo `EXTENSAO`, e só nas 5 rotas com `@ExtensionAccess`. Token `WEB_STAFF` em Bearer é recusado (401). Sessões `LEGADA` seguem aceitas por Bearer ou cookie para quem está fora da exigência (lista piloto ou `STAFF_DEVICE_ENFORCE_ALL`, ver [guia da Etapa 3](cadastro-dispositivos-etapa3.md)).
 
 | Consumidor | Uso | Observação |
 | --- | --- | --- |
-| `extensao/popup.js:171` | `Authorization: Bearer ${session.token}` com o token de `POST /api/auth/extension/login` (sessão Bearer de 1 h) | Etapa 2 troca o login por senha pelo pareamento a partir de uma sessão web; `extension/login` já devolve 403 `LOGIN_EXTENSAO_NAO_PERMITIDO` para conta do piloto. |
+| `extensao/popup.js:171` | `Authorization: Bearer ${session.token}` com o token de `POST /api/auth/extension/login` (sessão Bearer de 1 h) | Etapa 2 troca o login por senha pelo pareamento a partir de uma sessão web; `extension/login` já devolve 403 `LOGIN_EXTENSAO_NAO_PERMITIDO` para conta sob a exigência (piloto ou `STAFF_DEVICE_ENFORCE_ALL`). A Etapa 3 mantém a rota para contas fora da exigência e para rollback. |
 | `CronController` (`src/cron/cron.controller.ts`) | `Authorization: Bearer <CRON_SECRET>` nas 5 rotas `/api/cron/*` | Credencial própria, sem sessão e fora do `AuthGuard`. Não muda. |
 | `web/tests/e2e/simples-beneficios.spec.ts` | `Bearer COLABORADOR`/`CLIENTE`/`ADMIN` | Tokens falsos de mock do Playwright, sem chamada real à API. |
 | Swagger (`src/main.ts`, esquema `session-token`) | `addBearerAuth` fora de produção; controllers marcam `@ApiBearerAuth('session-token')` | Só documentação. |
 | Testes da API | `session-token.spec.ts`, `session-policy.spec.ts`, `auth.guard.spec.ts`, `extension-login.spec.ts`, `staff-devices.pg.integration.spec.ts`, `scripts/test-simples-beneficios-api.ts` | Sessões e tokens sintéticos. |
 
-Conferência por grep em `web/` (`lib`, `app`, `components`, `hooks`, `server`, `scripts`, `tests`, `proxy.ts`, `next.config.ts`) e `extensao/`: nenhuma ocorrência de `x-auth-response-token`. O cabeçalho só existe no `AuthController` e continua para contas fora do piloto; a remoção do token cru é da Etapa 3. O `web/` autentica por cookie (`better-auth.session_token`), sem Bearer.
+Conferência por grep em `web/` (`lib`, `app`, `components`, `hooks`, `server`, `scripts`, `tests`, `proxy.ts`, `next.config.ts`) e `extensao/`: nenhuma ocorrência de `x-auth-response-token`. O cabeçalho só existe no `AuthController` e continua para contas fora da exigência; a Etapa 3 não o remove (contrato de CLIENTE e de Bearer de servidor) e o registra como dívida ([guia da Etapa 3](cadastro-dispositivos-etapa3.md)). O `web/` autentica por cookie (`better-auth.session_token`), sem Bearer.
 
 ## 3. Decisões e parâmetros
 
@@ -710,8 +710,7 @@ Concluída em `cadastro-dispositivos-etapa2.md` (validação com o Chrome real d
 - Pendente: conferir o `Origin` dos chamadores de `web/lib/api.ts` (chamadas de servidor não enviam `Origin` nem `Sec-Fetch-Site`).
 - Pendente (movido para a Etapa 3): renomear o cookie de sessão para `__Host-` (exige mudança coordenada em `web/`).
 ### Etapa 3 (ativação geral)
-
-- Medir consultas da política e latência p50/p95 de `authorizeRequest`.
-- Ativar para toda a equipe (preencher `STAFF_DEVICE_PILOT_USER_IDS` por etapas, definir `STAFF_TOTP_ENCRYPTION_KEY` nos ambientes).
-- Remover o login legado de staff, o token cru (`x-auth-response-token`) e `POST /auth/extension/login`.
-- Guia de implantação e de rollback.
+Entregue em [guia da Etapa 3](cadastro-dispositivos-etapa3.md) (mecanismo `STAFF_DEVICE_ENFORCE_ALL`, scripts de medição, guia de implantação e rollback). Nada foi ativado; a ativação é decisão do usuário.
+- Medição: scripts e números locais entregues; a medição em homologação continua pendente.
+- Ativação: por `STAFF_DEVICE_PILOT_USER_IDS` em etapas e, por último, `STAFF_DEVICE_ENFORCE_ALL=true`, conforme o guia.
+- Mudou em relação ao plano original desta seção: o login legado de staff, o token cru (`x-auth-response-token`) e `POST /auth/extension/login` **não** são removidos; ficam inativos para quem está sob a exigência e continuam para CLIENTE, para contas fora da exigência e para rollback.

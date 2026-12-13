@@ -11,7 +11,7 @@ Erros de `autorizar`: `403 EXTENSAO_NAO_PERMITIDA` (ID fora da lista ou lista va
 Tabela nova: `pareamentos_extensao` (migração `drizzle/0030_volatile_madame_web.sql`, só `CREATE`). Auditoria: `EXTENSAO_PAREADA` com `{ navegadorId }`, entidade `sessao` (id da sessão `EXTENSAO`). Nenhum código, verificador ou token vai para log, auditoria, URL ou mensagem de erro.
 ## 2. `STAFF_EXTENSION_IDS`
 - Variável da API, lista CSV de IDs de extensão, cada um `^[a-p]{32}$`. Opcional: vazia desliga o pareamento (sem erro de boot). Está em `src/config/env.validation.ts` e `.env.example`.
-- Cada ambiente (produção, homologação, local) tem a sua lista. O ID de uma instalação sem compactação depende do caminho da pasta: copie o ID de `chrome://extensions` de cada instalação da equipe para a lista do ambiente. O manifest não fixa `key` (decisão de distribuição fica para a Etapa 3).
+- Cada ambiente (produção, homologação, local) tem a sua lista. O ID de uma instalação sem compactação depende do caminho da pasta: copie o ID de `chrome://extensions` de cada instalação da equipe para a lista do ambiente. O manifest não fixa `key` (a distribuição da extensão continua como dívida registrada no [guia da Etapa 3](cadastro-dispositivos-etapa3.md)).
 - O ID não fica em código nem no `web/`. A extensão informa `chrome.runtime.id` ao abrir o painel (`?ext=<id>`, não é segredo) e a API recusa o que não está na lista.
 ## 3. Fluxo de pareamento
 1. No popup, **Autorizar pelo painel** abre `{painel}/admin/autorizar-extensao?ext=<id>` do ambiente que corresponde à URL da API digitada. Sem sessão web, o painel leva ao `/login` (sem `?next`); a pessoa entra e clica de novo na extensão.
@@ -29,7 +29,7 @@ A sessão `EXTENSAO` usa Bearer e só passa nas 5 rotas marcadas com `@Extension
 - `PATCH /api/guias/:id/pagar`
 - `PATCH /api/guias/:id/comprovante`
 Todas as demais (troca de senha, exclusão de guia, perfil, fiscal, usuários, solicitações de navegador, novo pareamento) respondem `403 EXTENSAO_ROTA_NAO_PERMITIDA`. Token `WEB_STAFF` em Bearer segue recusado. O manifest (`0.9.0`) só ganhou `externally_connectable` (`https://www.kontabb.com.br/*`, `https://kontabb.com.br/*`, `http://localhost/*`); nenhuma permissão nova.
-O login por senha da extensão continua só para contas fora do piloto, recolhido em `<details>`; conta do piloto recebe `403 LOGIN_EXTENSAO_NAO_PERMITIDO` e o formulário some. A remoção total fica na Etapa 3.
+O login por senha da extensão continua só para contas fora da exigência, recolhido em `<details>`; conta sob a exigência (piloto ou `STAFF_DEVICE_ENFORCE_ALL`) recebe `403 LOGIN_EXTENSAO_NAO_PERMITIDO` e o formulário some. A Etapa 3 não remove o formulário (a flag desligada e o rollback dependem dele); ver o [guia da Etapa 3](cadastro-dispositivos-etapa3.md).
 ## 5. Semente e testes de pilha real
 Pré-requisitos: contêiner `api-database-1` ativo e o banco `kontabb_dispositivos_test` migrado. Nunca use `api/.env`: o `DATABASE_URL` dele aponta para bancos reais.
 ```bash
@@ -49,7 +49,7 @@ pnpm test:e2e:dispositivos
 - `DISPOSITIVOS_TEST_URL` pode sobrescrever a URL, mas só para host local e banco `kontabb_dispositivos_test`.
 - Specs com API simulada (outros níveis): `pnpm exec playwright test tests/e2e/login-staff-pendente.spec.ts` e `pnpm test:e2e:seguranca` (precisa de `pnpm build` antes; `tests/e2e/seguranca-navegadores.spec.ts` e `autorizar-extensao.spec.ts` ficam pulados na config padrão porque as páginas leem a API no servidor). Extensão: `cd /Users/pablo/dev/kontabb/extensao && node --test test/*.test.js` (não use `node --test test/`).
 - A pilha real deixa `STAFF_EXTENSION_IDS` com um ID fictício e **não** exercita o pareamento com um Chrome real.
-- O `ThrottlerGuard` global (100 req/min por IP) é compartilhado por todo o tráfego do `web` (navegador, `proxy.ts` e Server Components chegam do mesmo IP). Nos testes, `helpers/limite.ts` cancela prefetch e espera a janela. Em produção um `429` em `/auth/session` vira redirecionamento ao `/login`; ver pendências da Etapa 3 no relatório.
+- O `ThrottlerGuard` global (100 req/min por IP) é compartilhado por todo o tráfego do `web` (navegador, `proxy.ts` e Server Components chegam do mesmo IP). Nos testes, `helpers/limite.ts` cancela prefetch e espera a janela. Em produção, antes da Etapa 3, um `429` em `/auth/session` virava redirecionamento ao `/login`. A Etapa 3 corrige no web (429 vira `503` com `Retry-After`, sem logout) e torna o limite configurável por `THROTTLE_LIMIT_PER_MINUTE`; ver [guia da Etapa 3](cadastro-dispositivos-etapa3.md).
 ## 6. `--saida-arquivo` (comando de convites)
 `pnpm seguranca:staff emitir-convite ... --execute --expect-database <banco> --expect-host <host> --saida-arquivo /caminho/absoluto/novo.txt` grava o convite em arquivo novo `0600` (flag `wx`, nunca sobrescreve) e a saída padrão mostra só o id do convite e o caminho. O caminho precisa ser absoluto, estar numa pasta existente fora do repositório e não existir; a validação ocorre antes de emitir. Sem a opção, o convite aparece uma vez na saída padrão, como antes.
 Atenção: o script `pnpm seguranca:staff` usa `node --env-file=.env` e, portanto, lê `api/.env`. Para operar contra o banco de teste, rode sem esse script e com `DATABASE_URL` explícita:
