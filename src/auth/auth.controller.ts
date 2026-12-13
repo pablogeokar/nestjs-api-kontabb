@@ -22,7 +22,11 @@ import {
 } from '@nestjs/swagger';
 import { createHmac, randomBytes } from 'crypto';
 import type { Request, Response } from 'express';
-import { AuthService } from './auth.service';
+import { AuthService, type AuthorizedRequest } from './auth.service';
+import { ExtensionAccess } from './extension-access.decorator';
+import { StaffCookies } from './staff-cookies';
+import { StaffDevicePolicyConfig } from './staff-device-policy.config';
+import { StaffLoginService } from './staff-login.service';
 import { ChangePasswordDto, LoginDto } from './auth.dto';
 import { AuthGuard } from './auth.guard';
 import { SessionTokenService } from './session-token.service';
@@ -48,6 +52,9 @@ export class AuthController {
     private readonly logger: AppLogger,
     private readonly mailService: MailService,
     private readonly clientesService: ClientesService,
+    private readonly devicePolicy: StaffDevicePolicyConfig,
+    private readonly staffLogin: StaffLoginService,
+    private readonly staffCookies: StaffCookies,
   ) {
     this.secret = this.configService.getOrThrow<string>('BETTER_AUTH_SECRET');
     this.isProduction =
@@ -86,6 +93,19 @@ export class AuthController {
     const result = await this.authService.authenticateUser(email, password);
     if (!result) {
       throw new UnauthorizedException('Credenciais inválidas.');
+    }
+
+    // Staff do piloto: só entra por desafio (TOTP + navegador). Sem sessão, sem
+    // usuário e sem token cru na resposta; os demais seguem o fluxo abaixo.
+    if (this.staffLogin.exigeDesafio(result.id, result.role)) {
+      const desafio = await this.staffLogin.iniciarLogin(result.id, req);
+      this.staffCookies.definirPreauth(res, desafio.segredo, desafio.expiraEm);
+      res.setHeader('Cache-Control', 'no-store');
+      return {
+        status: 'AUTENTICACAO_PENDENTE' as const,
+        etapa: desafio.etapa,
+        expiraEm: desafio.expiraEm.toISOString(),
+      };
     }
 
     // Create a session
@@ -178,6 +198,13 @@ export class AuthController {
     if (result.role !== 'ADMIN' && result.role !== 'COLABORADOR') {
       throw new ForbiddenException('Perfil não autorizado para a extensão.');
     }
+    // Contas do piloto usam o pareamento pelo painel, nunca a senha na extensão.
+    if (this.devicePolicy.isPilot(result.id)) {
+      throw new ForbiddenException({
+        code: 'LOGIN_EXTENSAO_NAO_PERMITIDO',
+        message: 'Esta conta deve autorizar a extensão pelo painel.',
+      });
+    }
 
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
@@ -207,6 +234,7 @@ export class AuthController {
   }
 
   @Post('logout')
+  @ExtensionAccess()
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth('session-token')
   @ApiOperation({
@@ -214,10 +242,25 @@ export class AuthController {
     description: 'Invalida a sessão atual e remove o cookie de sessão.',
   })
   @ApiResponse({ status: 200, description: 'Logout realizado com sucesso.' })
-  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const token = this.sessionTokenService.extract(req);
-    if (token) {
-      await this.authService.revokeSession(token);
+  async logout(
+    @Req() req: AuthorizedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const credential = this.sessionTokenService.extractCredential(req);
+    if (credential) {
+      const decision = await this.authService.authorizeRequest(credential, req);
+      if (decision.ok && decision.session.tipo !== 'LEGADA') {
+        // Só a sessão apresentada; as EXTENSAO da origem caem por cascade.
+        await this.authService.revokeSessionById(decision.session.id);
+      } else if (decision.ok || decision.status === 401) {
+        await this.authService.revokeSession(credential.token);
+      } else {
+        // Origem não autorizada: não revoga nem limpa nada.
+        throw new ForbiddenException({
+          code: decision.code,
+          message: decision.message,
+        });
+      }
     }
 
     // Clear the session cookie
@@ -227,6 +270,7 @@ export class AuthController {
   }
 
   @Get('session')
+  @ExtensionAccess()
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth('session-token')
   @ApiOperation({
@@ -235,16 +279,13 @@ export class AuthController {
       'Retorna os dados do usuário autenticado. Retorna null se não houver sessão válida.',
   })
   @ApiResponse({ status: 200, description: 'Dados da sessão ou null.' })
-  async getSession(@Req() req: Request) {
-    const token = this.sessionTokenService.extract(req);
-    if (!token) {
+  async getSession(@Req() req: AuthorizedRequest) {
+    const credential = this.sessionTokenService.extractCredential(req);
+    const decision = await this.authService.authorizeRequest(credential, req);
+    if (!decision.ok) {
       return { session: null, user: null };
     }
-
-    const user = await this.authService.validateSession(token);
-    if (!user) {
-      return { session: null, user: null };
-    }
+    const user = decision.user;
 
     // Include primeiroLogin + suspenso flags for CLIENTE users
     const isCliente = user.role === 'CLIENTE';

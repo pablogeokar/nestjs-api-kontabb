@@ -36,23 +36,30 @@ const client = postgres(url, { max: 3 });
     {
       provide: SessionTokenService,
       useValue: {
-        extract: (request: Request) =>
-          request.headers.authorization?.replace(/^Bearer /, ''),
+        extractCredential: (request: Request) => {
+          const token = request.headers.authorization?.replace(/^Bearer /, '');
+          return token ? { token, transport: 'bearer' } : null;
+        },
       },
     },
     {
       provide: AuthService,
       useValue: {
-        validateSession: (token: string) =>
+        authorizeRequest: (credential: { token: string } | null) =>
           Promise.resolve(
-            ['ADMIN', 'COLABORADOR', 'CLIENTE'].includes(token)
+            credential &&
+              ['ADMIN', 'COLABORADOR', 'CLIENTE'].includes(credential.token)
               ? {
-                  id: 'contador-beneficios-test',
-                  name: 'Contador Teste',
-                  email: 'beneficios@test.invalid',
-                  role: token,
+                  ok: true,
+                  user: {
+                    id: 'contador-beneficios-test',
+                    name: 'Contador Teste',
+                    email: 'beneficios@test.invalid',
+                    role: credential.token,
+                  },
+                  session: { id: 's', tipo: 'LEGADA' },
                 }
-              : null,
+              : { ok: false, status: 401, code: 'SESSAO_INVALIDA' },
           ),
       },
     },

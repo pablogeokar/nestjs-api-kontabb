@@ -4,6 +4,7 @@ export type ObligationType =
   | 'FGTS'
   | 'DARF'
   | 'DAS'
+  | 'DAS-COMPL'
   | 'DAS-PARCSN'
   | 'DAS-PGFN'
   | 'INSS'
@@ -24,6 +25,7 @@ export const OBLIGATION_TYPE_LABELS: Record<ObligationType, string> = {
   FGTS: 'FGTS',
   DARF: 'DARF',
   DAS: 'DAS - Simples Nacional',
+  'DAS-COMPL': 'DAS complementar',
   'DAS-PARCSN': 'DAS - Parcelamento SN',
   'DAS-PGFN': 'DAS - Parcelamento PGFN',
   INSS: 'INSS',

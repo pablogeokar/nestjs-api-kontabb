@@ -1,5 +1,12 @@
-import { IsString, MinLength } from 'class-validator';
-import { ApiProperty } from '@nestjs/swagger';
+import {
+  IsBoolean,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class LoginDto {
   @ApiProperty({
@@ -23,4 +30,70 @@ export class ChangePasswordDto {
   @IsString()
   @MinLength(6)
   newPassword: string;
+}
+export class IniciarAtivacaoDto {
+  @ApiProperty({
+    description: 'Convite operacional de ativação do autenticador',
+  })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  convite: string;
+}
+export class ConfirmarAtivacaoDto {
+  @ApiProperty({ description: 'Código de 6 dígitos do autenticador' })
+  @IsString()
+  @Matches(/^\d{6}$/)
+  codigo: string;
+  @ApiPropertyOptional({ description: 'Nome do navegador (até 80 caracteres)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  nomeNavegador?: string;
+  @ApiProperty({ description: 'Confirma o cadastro deste navegador' })
+  @IsBoolean()
+  confirmarNavegador: boolean;
+}
+export class VerificarMfaDto {
+  @ApiProperty({ description: 'Código de 6 dígitos do autenticador' })
+  @IsString()
+  @Matches(/^\d{6}$/)
+  codigo: string;
+  @ApiPropertyOptional({
+    description: 'Convite operacional de cadastro de navegador',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  conviteNavegador?: string;
+  @ApiPropertyOptional({ description: 'Nome do navegador (até 80 caracteres)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  nomeNavegador?: string;
+  @ApiPropertyOptional({ description: 'Confirma o cadastro deste navegador' })
+  @IsOptional()
+  @IsBoolean()
+  confirmarNavegador?: boolean;
+}
+export class ConcluirSolicitacaoDto {
+  @ApiPropertyOptional({
+    description: 'Convite de navegador (verificação extra do ADMIN)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  conviteVerificacao?: string;
+}
+export class ReautenticarDto {
+  @ApiProperty({ description: 'Código de 6 dígitos do autenticador' })
+  @IsString()
+  @Matches(/^\d{6}$/)
+  codigo: string;
+}
+export class AprovarSolicitacaoDto {
+  @ApiProperty({ description: 'Código de verificação exibido ao solicitante' })
+  @IsString()
+  @MaxLength(20)
+  codigoVerificacao: string;
 }

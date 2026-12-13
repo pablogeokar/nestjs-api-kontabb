@@ -148,6 +148,7 @@ describe('AdminFiscalApuracaoController — DIFAL de entrada', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
 
     await expect(
@@ -240,5 +241,34 @@ describe('ClienteFiscalApuracaoController — memória de cálculo da Antecipaç
       ),
     ).rejects.toThrow('Empresa não encontrada');
     expect(semEmpresa.apurarCompetencia).not.toHaveBeenCalled();
+  });
+});
+
+describe('AdminFiscalApuracaoController — reabertura de fechamento', () => {
+  it('reabre a competência em nome do usuário autenticado', async () => {
+    const data = { competencia: '2026-10', reabertos: [] };
+    const reabrirCompetencia = jest.fn().mockResolvedValue(data);
+    const controller = new AdminFiscalApuracaoController(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { reabrirCompetencia } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    await expect(
+      controller.reabrirFechamento(
+        { clienteId: 'empresa-1', competencia: '2026-10' },
+        { id: 'user-1' } as never,
+      ),
+    ).resolves.toEqual({ data });
+    expect(reabrirCompetencia).toHaveBeenCalledWith({
+      clienteId: 'empresa-1',
+      competencia: '2026-10',
+      atorUserId: 'user-1',
+    });
   });
 });

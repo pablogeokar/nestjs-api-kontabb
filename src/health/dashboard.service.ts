@@ -13,13 +13,15 @@ import {
 } from '../database/schema';
 import { getBahiaDate } from '../common/document-status';
 import { FinanceiroDashboardService } from '../financeiro/services/financeiro-dashboard.service';
+import { ObrigacoesService } from '../obrigacoes/obrigacoes.service';
 
 export type AcaoTipo =
   | 'GUIA_VENCIDA'
   | 'FATURA_VENCIDA'
   | 'CERTIFICADO'
   | 'CADASTRO_INCOMPLETO'
-  | 'SYNC_FISCAL';
+  | 'SYNC_FISCAL'
+  | 'OBRIGACAO_PENDENTE';
 
 export interface DashboardAcao {
   tipo: AcaoTipo;
@@ -56,23 +58,12 @@ function addDias(data: string, dias: number): string {
   return new Date(Date.UTC(y, m - 1, d + dias)).toISOString().slice(0, 10);
 }
 
-/** AAAA-MM -> MM/AAAA. */
-function competenciaBr(value: string): string {
-  return `${value.slice(5, 7)}/${value.slice(0, 4)}`;
-}
-
-/** Mês anterior ao de `hoje` (AAAA-MM-DD) em AAAA-MM. */
-function mesAnterior(hoje: string): string {
-  const [y, m] = hoje.split('-').map(Number);
-  const d = new Date(Date.UTC(y, m - 2, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-}
-
 @Injectable()
 export class DashboardService {
   constructor(
     private readonly database: DatabaseService,
     private readonly financeiro: FinanceiroDashboardService,
+    private readonly obrigacoes: ObrigacoesService,
   ) {}
 
   /**
@@ -82,8 +73,6 @@ export class DashboardService {
    */
   async resumo(input: { competencia?: string; incluirFinanceiro: boolean }) {
     const hoje = getBahiaDate();
-    const competenciaFechamento = input.competencia ?? mesAnterior(hoje);
-    const competenciaFechamentoBr = competenciaBr(competenciaFechamento);
     const inicioMes = `${hoje.slice(0, 7)}-01`;
 
     const [
@@ -95,7 +84,7 @@ export class DashboardService {
       cadastro,
       sync,
       agendaGuias,
-      fechamento,
+      obrigacoes,
       atividade,
     ] = await Promise.all([
       this.indicadoresClientes(),
@@ -106,7 +95,7 @@ export class DashboardService {
       this.cadastroIncompleto(),
       this.syncComProblema(),
       this.agendaGuias(hoje),
-      this.fechamento(competenciaFechamentoBr),
+      this.obrigacoes.resumoCompetencia(input.competencia, hoje),
       this.atividade(input.incluirFinanceiro),
     ]);
 
@@ -119,6 +108,25 @@ export class DashboardService {
         total: guiasVencidasLista.total,
         href: '/admin/guias?status=VENCIDO',
         itens: guiasVencidasLista.itens,
+      });
+    }
+    if (obrigacoes.clientesComAtraso > 0) {
+      acoes.push({
+        tipo: 'OBRIGACAO_PENDENTE',
+        titulo: 'Obrigações em atraso',
+        descricao:
+          'Há entregas esperadas em atraso na competência em fechamento.',
+        total: obrigacoes.clientesComAtraso,
+        href: '/admin?status=ATRASADAS#mapa-obrigacoes',
+        itens: obrigacoes.clientesPrioritarios.map(
+          ({ cliente, faltantes }) => ({
+            label: cliente,
+            detalhe:
+              faltantes === 1
+                ? '1 obrigação faltante'
+                : `${faltantes} obrigações faltantes`,
+          }),
+        ),
       });
     }
     if (financeiroDados && financeiroDados.rankingDevedores.length > 0) {
@@ -192,10 +200,7 @@ export class DashboardService {
         : null,
       acoes,
       agenda,
-      fechamento: {
-        competencia: competenciaFechamento,
-        ...fechamento,
-      },
+      fechamento: obrigacoes.fechamento,
       atividade,
     };
   }
@@ -412,40 +417,6 @@ export class DashboardService {
       titulo: 'Entrega da DeSTDA',
       detalhe: `${row.total} cliente(s) do Simples Nacional`,
       href: '/admin/fiscal/destda',
-    };
-  }
-
-  /** Clientes ativos sem guia ou folha na competência em fechamento (MM/AAAA). */
-  private async fechamento(competenciaBrValue: string) {
-    const ativos = and(eq(clientes.suspenso, false));
-    const [[total], [semGuia], [semFolha]] = await Promise.all([
-      this.database.db
-        .select({ total: sql<number>`count(*)::int` })
-        .from(clientes)
-        .where(ativos),
-      this.database.db
-        .select({ total: sql<number>`count(*)::int` })
-        .from(clientes)
-        .where(
-          and(
-            ativos,
-            sql`NOT EXISTS (SELECT 1 FROM ${guias} g WHERE g.cliente_id = ${clientes.id} AND g.periodo = ${competenciaBrValue})`,
-          ),
-        ),
-      this.database.db
-        .select({ total: sql<number>`count(*)::int` })
-        .from(clientes)
-        .where(
-          and(
-            ativos,
-            sql`NOT EXISTS (SELECT 1 FROM ${folhasPagamento} f WHERE f.cliente_id = ${clientes.id} AND f.competencia = ${competenciaBrValue})`,
-          ),
-        ),
-    ]);
-    return {
-      totalClientes: total?.total ?? 0,
-      semGuia: semGuia?.total ?? 0,
-      semFolha: semFolha?.total ?? 0,
     };
   }
 
