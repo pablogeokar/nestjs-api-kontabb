@@ -13,6 +13,7 @@ import {
   join,
   relative,
   resolve,
+  sep,
 } from 'node:path';
 
 /**
@@ -30,7 +31,9 @@ export function validarSaidaDoConvite(
   const alvo = resolve(caminho);
   const final = join(realpathSync(dirname(alvo)), basename(alvo));
   const dentro = relative(realpathSync(raizRepositorio), final);
-  if (!dentro.startsWith('..') && !isAbsolute(dentro)) {
+  const fora =
+    dentro === '..' || dentro.startsWith('..' + sep) || isAbsolute(dentro);
+  if (!fora) {
     throw new Error('--saida-arquivo não pode ficar dentro do repositório.');
   }
   if (existsSync(alvo)) {

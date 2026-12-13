@@ -1,4 +1,5 @@
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -42,6 +43,12 @@ describe('gravarConviteEmArquivo', () => {
   it('recusa caminho dentro do repositório', () => {
     expect(() =>
       gravarConviteEmArquivo(join(repo, 'convite.txt'), 'kvc_x', repo),
+    ).toThrow('dentro do repositório');
+  });
+  it('recusa pasta interna cujo nome começa com ".."', () => {
+    mkdirSync(join(repo, '..algo'));
+    expect(() =>
+      gravarConviteEmArquivo(join(repo, '..algo', 'c.txt'), 'kvc_x', repo),
     ).toThrow('dentro do repositório');
   });
 });
