@@ -12,6 +12,10 @@
  * Idempotente: recria os quatro usuários fixos e zera o estado de navegadores
  * (inclusive o marcador do primeiro cadastro) a cada execução. Senhas e
  * convites são aleatórios e vão só para o JSON (modo 0600), nunca para a saída.
+ *
+ * Com `--limpar` no lugar do JSON, só remove os usuários fixos e o marcador do
+ * primeiro cadastro que eles ocuparam (teardown do Playwright), para o banco
+ * voltar ao estado que os specs PostgreSQL da API esperam.
  */
 import './e2e-dispositivos-ambiente';
 import { randomBytes, scrypt } from 'node:crypto';
@@ -120,9 +124,10 @@ function hashSenha(senha: string): Promise<string> {
 async function main() {
   const saida = process.argv[2];
   if (!saida) throw new Error('Informe o caminho absoluto do JSON de saída.');
+  const limpar = saida === '--limpar';
   const host = validarBancoDeTeste(process.env.DATABASE_URL);
   // Falha antes de tocar no banco se o destino for inválido.
-  validarSaidaDoConvite(saida, resolve(__dirname, '..'));
+  if (!limpar) validarSaidaDoConvite(saida, resolve(__dirname, '..'));
 
   const app = await NestFactory.createApplicationContext(StaffSecurityModule, {
     logger: ['error'],
@@ -138,6 +143,20 @@ async function main() {
     const { db } = app.get(DatabaseService);
     const ids = USUARIOS.map((u) => u.id);
     const emails = USUARIOS.map((u) => u.email);
+    if (limpar) {
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(navegadoresPrimeiroCadastro)
+          .where(inArray(navegadoresPrimeiroCadastro.userId, ids));
+        await tx
+          .delete(user)
+          .where(or(inArray(user.id, ids), inArray(user.email, emails)));
+      });
+      process.stdout.write(
+        `Semente removida de ${host}/${BANCO_DE_TESTE}: usuários fixos e marcador do primeiro cadastro.\n`,
+      );
+      return;
+    }
 
     const senhas = new Map<string, string>();
     const hashes = new Map<string, string>();
