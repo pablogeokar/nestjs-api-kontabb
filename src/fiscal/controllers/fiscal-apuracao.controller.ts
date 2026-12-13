@@ -36,6 +36,7 @@ import {
 import { PisCofinsService } from '../services/pis-cofins.service';
 import { FiscalItensService } from '../services/fiscal-itens.service';
 import { FiscalClosingService } from '../services/fiscal-closing.service';
+import { ReabrirFechamentoDto } from '../dto/reabrir-fechamento.dto';
 import { OnboardingMatrizService } from '../services/onboarding-matriz.service';
 import { RolloutInventarioService } from '../services/rollout-inventario.service';
 import { RolloutMetricasService } from '../services/rollout-metricas.service';
@@ -402,11 +403,31 @@ export class AdminFiscalApuracaoController {
     private readonly difalService: DifalEntradaService,
     private readonly guiasService: FiscalGuiasService,
     private readonly entregasService: FiscalEntregasService,
+    private readonly closingService: FiscalClosingService,
     private readonly pisCofinsService: PisCofinsService,
     private readonly onboardingMatrizService: OnboardingMatrizService,
     private readonly rolloutInventarioService: RolloutInventarioService,
     private readonly rolloutMetricasService: RolloutMetricasService,
   ) {}
+
+  @Post('fechamentos/reabrir')
+  @ApiOperation({
+    summary: 'Reabre o fechamento fiscal de uma competência (equipe)',
+    description:
+      'Volta os fechamentos FECHADOS da competência para REVISADO, na mesma versão. O evento fica no log de auditoria.',
+  })
+  async reabrirFechamento(
+    @Body() body: ReabrirFechamentoDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return {
+      data: await this.closingService.reabrirCompetencia({
+        clienteId: body.clienteId,
+        competencia: body.competencia,
+        atorUserId: user.id,
+      }),
+    };
+  }
 
   @Get('difal-entrada')
   @ApiOperation({

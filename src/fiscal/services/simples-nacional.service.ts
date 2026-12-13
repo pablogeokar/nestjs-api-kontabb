@@ -681,6 +681,14 @@ export class SimplesNacionalService {
         .update(fiscalSimplesApuracoes)
         .set({ fechamentoId, atualizadoEm: new Date() })
         .where(eq(fiscalSimplesApuracoes.id, apuracaoInicial.id));
+    } else {
+      // Fechamento reaberto: o mesmo registro volta a ser fechado.
+      const existente = await this.closingService.obter(fechamentoId);
+      if (existente.estado === 'REVISADO')
+        await this.closingService.fechar({
+          fechamentoId,
+          aprovadoPor: input.actorUserId,
+        });
     }
 
     let guiaId = apuracaoInicial.guiaId;

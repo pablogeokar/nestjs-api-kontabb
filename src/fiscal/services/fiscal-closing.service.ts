@@ -7,7 +7,11 @@ import {
 import { createHash } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
-import { fiscalFechamentos } from '../../database/schema';
+import {
+  eventosAuditoria,
+  fiscalFechamentos,
+  fiscalSimplesApuracoes,
+} from '../../database/schema';
 import {
   FiscalPeriodSelectionService,
   type FinalidadeSelecao,
@@ -349,6 +353,113 @@ export class FiscalClosingService {
       },
       { isolationLevel: 'repeatable read' },
     );
+  }
+
+  /**
+   * REABRE o movimento fiscal de uma competência: todo fechamento corrente
+   * FECHADO do cliente na competência volta a REVISADO (mesma linha, sem criar
+   * versão), deixa de ser corrente e perde `fechadoEm`/`aprovadoPor`. Para
+   * fechar de novo basta usar `fechar`. O estado anterior fica registrado no
+   * log de auditoria. A apuração do Simples vinculada volta a RASCUNHO.
+   *
+   * Serializa pelo mesmo advisory lock de escopo das demais escritas; os locks
+   * são adquiridos em ordem fixa de obrigação para evitar deadlock.
+   */
+  async reabrirCompetencia(input: {
+    clienteId: string;
+    competencia: string;
+    atorUserId: string;
+  }): Promise<{
+    competencia: string;
+    reabertos: Array<{ id: string; obrigacao: string; versao: number }>;
+  }> {
+    const obrigacoes = [...OBRIGACOES_VALIDAS].sort();
+    const datas = obrigacoes.map((obrigacao) => ({
+      obrigacao,
+      competenciaDate: this.resolverCompetenciaDate(
+        input.competencia,
+        obrigacao,
+      ),
+    }));
+    return this.database.db.transaction(async (tx) => {
+      for (const { obrigacao, competenciaDate } of datas) {
+        await this.lockEscopo(tx, {
+          clienteId: input.clienteId,
+          obrigacao,
+          competencia: competenciaDate,
+        });
+      }
+      const reabertos: Array<{
+        id: string;
+        obrigacao: string;
+        versao: number;
+        aprovadoPorAnterior: string | null;
+        fechadoEmAnterior: Date | null;
+      }> = [];
+      for (const { obrigacao, competenciaDate } of datas) {
+        const [atual] = await tx
+          .select()
+          .from(fiscalFechamentos)
+          .where(
+            and(
+              eq(fiscalFechamentos.clienteId, input.clienteId),
+              eq(fiscalFechamentos.obrigacao, obrigacao),
+              eq(fiscalFechamentos.competencia, competenciaDate),
+              eq(fiscalFechamentos.estado, 'FECHADO'),
+              eq(fiscalFechamentos.corrente, true),
+            ),
+          )
+          .limit(1);
+        if (!atual) continue;
+        await tx
+          .update(fiscalFechamentos)
+          .set({
+            estado: 'REVISADO',
+            corrente: false,
+            aprovadoPor: null,
+            fechadoEm: null,
+            atualizadoEm: new Date(),
+          })
+          .where(eq(fiscalFechamentos.id, atual.id));
+        if (obrigacao === 'DAS') {
+          await tx
+            .update(fiscalSimplesApuracoes)
+            .set({ status: 'RASCUNHO', corrente: false, atualizadoEm: new Date() })
+            .where(
+              and(
+                eq(fiscalSimplesApuracoes.fechamentoId, atual.id),
+                eq(fiscalSimplesApuracoes.status, 'FECHADO'),
+              ),
+            );
+        }
+        reabertos.push({
+          id: atual.id,
+          obrigacao,
+          versao: atual.versao,
+          aprovadoPorAnterior: atual.aprovadoPor,
+          fechadoEmAnterior: atual.fechadoEm,
+        });
+      }
+      if (reabertos.length === 0)
+        throw new ConflictException(
+          `A competência ${input.competencia} não possui fechamento fiscal fechado.`,
+        );
+      await tx.insert(eventosAuditoria).values({
+        atorUserId: input.atorUserId,
+        acao: 'FECHAMENTO_FISCAL_REABERTO',
+        entidadeTipo: 'CLIENTE',
+        entidadeId: input.clienteId,
+        dados: { competencia: input.competencia, fechamentos: reabertos },
+      });
+      return {
+        competencia: input.competencia,
+        reabertos: reabertos.map(({ id, obrigacao, versao }) => ({
+          id,
+          obrigacao,
+          versao,
+        })),
+      };
+    });
   }
 
   /** Carrega um fechamento por id (projeção), ou lança 404. */
