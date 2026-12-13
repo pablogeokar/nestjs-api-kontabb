@@ -801,6 +801,77 @@ suite(
       expect(painel.navegadores).toHaveLength(1);
     });
 
+    it('recusa marcar empresa sem e-mail utilizável ou suspensa, sem alterar a marcação', async () => {
+      const admin = await criarUsuario('ADMIN');
+      const casos = [
+        { emails: [] as string[], suspenso: false },
+        { emails: ['   '], suspenso: false },
+        { emails: [EMAIL_REAL], suspenso: true },
+      ];
+      for (const caso of casos) {
+        const u = await criarUsuario('CLIENTE');
+        const [empresa] = await database.db
+          .insert(clientes)
+          .values({
+            cnpj: String(Math.floor(Math.random() * 1e14)).padStart(14, '0'),
+            razaoSocial: 'Empresa sem e-mail utilizável',
+            emails: caso.emails,
+            suspenso: caso.suspenso,
+            suspensoEm: caso.suspenso ? new Date() : null,
+            userId: u.id,
+          })
+          .returning({ id: clientes.id });
+        clientesIds.push(empresa.id);
+        const erro = await erroDe(
+          servico.definirObrigatoria(admin.id, empresa.id, true),
+        );
+        expect(erro.getStatus()).toBe(409);
+        expect(codigoDe(erro)).toBe('EMPRESA_SEM_EMAIL_UTILIZAVEL');
+        const [depois] = await database.db
+          .select({ obrigatoria: clientes.protecaoObrigatoria })
+          .from(clientes)
+          .where(eq(clientes.id, empresa.id));
+        expect(depois.obrigatoria).toBe(false);
+        // Desmarcar continua permitido.
+        await servico.definirObrigatoria(admin.id, empresa.id, false);
+      }
+    });
+    it('mutação WEB_CLIENTE por cookie recusa Origin não confiável e aceita a confiável', async () => {
+      const c = await criarClienteLegado(true);
+      const { r } = await ativar(c.id);
+      const base = requisicaoWeb(r);
+      const mutacao = (origin: string) => ({
+        ...base,
+        headers: { origin },
+        method: 'POST',
+        authDecision: undefined,
+      });
+      const recusada = await erroDe(
+        guard.canActivate(contexto(mutacao('https://evil.example'))),
+      );
+      expect(recusada.getStatus()).toBe(403);
+      expect(codigoDe(recusada)).toBe('ORIGEM_NAO_AUTORIZADA');
+      expect(
+        await guard.canActivate(contexto(mutacao('http://localhost:3000'))),
+      ).toBe(true);
+    });
+    it('com a flag desligada, o boot avisa (sem dados sensíveis) se há conta protegida; ligada, não avisa', async () => {
+      const c = await criarClienteLegado(true);
+      await ativar(c.id);
+      const avisosBoot = () =>
+        logs.filter((l) => l.includes('cliente_protecao_desligada'));
+      const antes = avisosBoot().length;
+      await servico.onApplicationBootstrap();
+      expect(avisosBoot()).toHaveLength(antes);
+      await expect(
+        servicoDesligado.onApplicationBootstrap(),
+      ).resolves.toBeUndefined();
+      const novos = avisosBoot().slice(antes);
+      expect(novos).toHaveLength(1);
+      expect(novos[0]).toContain('contasComProtecaoAtiva');
+      expect(novos[0]).not.toContain(c.id);
+      expect(novos[0]).not.toContain(EMAIL_REAL);
+    });
     it('COLABORADOR não administra a empresa; flag desligada responde PROTECAO_CLIENTE_DESABILITADA', async () => {
       const colab = await criarUsuario('COLABORADOR');
       const token = generateToken();

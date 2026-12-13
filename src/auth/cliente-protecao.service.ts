@@ -1,4 +1,8 @@
-import { HttpException, Injectable } from '@nestjs/common';
+import {
+  HttpException,
+  Injectable,
+  type OnApplicationBootstrap,
+} from '@nestjs/common';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import QRCode from 'qrcode';
 import { AppLogger } from '../common/logger.service';
@@ -79,7 +83,7 @@ export interface EstadoProtecaoCliente {
  * administração por empresa. Cookies e e-mails saem só depois do commit.
  */
 @Injectable()
-export class ClienteProtecaoService {
+export class ClienteProtecaoService implements OnApplicationBootstrap {
   constructor(
     private readonly database: DatabaseService,
     private readonly politica: StaffDevicePolicyConfig,
@@ -94,6 +98,40 @@ export class ClienteProtecaoService {
     private readonly rateLimit: RateLimitService,
     private readonly logger: AppLogger,
   ) {}
+
+  /**
+   * Aviso de boot: com a flag desligada, contas CLIENTE com proteção ativa
+   * entram só com senha (fail-open). Só registra contagens e nunca bloqueia
+   * o boot.
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    if (this.politica.clienteProtecaoHabilitada) return;
+    try {
+      const [{ contas }] = await this.database.db
+        .select({ contas: sql<number>`count(*)::int` })
+        .from(usuariosSeguranca)
+        .innerJoin(user, eq(user.id, usuariosSeguranca.userId))
+        .where(
+          and(
+            eq(user.role, 'CLIENTE'),
+            sql`${usuariosSeguranca.totpAtivadoEm} is not null`,
+          ),
+        );
+      const [{ empresas }] = await this.database.db
+        .select({ empresas: sql<number>`count(*)::int` })
+        .from(clientes)
+        .where(eq(clientes.protecaoObrigatoria, true));
+      if (contas > 0 || empresas > 0) {
+        this.logger.warn('cliente_protecao_desligada_com_contas_protegidas', {
+          contasComProtecaoAtiva: contas,
+          empresasObrigatorias: empresas,
+          acao: 'Defina CLIENTE_PROTECAO_HABILITADA=true para reativar a proteção.',
+        });
+      }
+    } catch (error) {
+      this.logger.error('cliente_protecao_aviso_boot_falhou', error);
+    }
+  }
 
   get habilitada(): boolean {
     return this.politica.clienteProtecaoHabilitada;
@@ -397,7 +435,12 @@ export class ClienteProtecaoService {
     this.exigirHabilitada();
     const alvo = await this.database.db.transaction(async (tx) => {
       const [empresa] = await tx
-        .select({ id: clientes.id, userId: clientes.userId })
+        .select({
+          id: clientes.id,
+          userId: clientes.userId,
+          emails: clientes.emails,
+          suspenso: clientes.suspenso,
+        })
         .from(clientes)
         .where(eq(clientes.id, clienteId))
         .limit(1)
@@ -407,6 +450,13 @@ export class ClienteProtecaoService {
           404,
           'CLIENTE_NAO_ENCONTRADO',
           'Cliente não encontrado.',
+        );
+      }
+      if (obrigatoria && (empresa.suspenso || !empresa.emails[0]?.trim())) {
+        throw erroHttp(
+          409,
+          'EMPRESA_SEM_EMAIL_UTILIZAVEL',
+          'A empresa precisa estar ativa e ter um e-mail cadastrado para receber o código de ativação.',
         );
       }
       await tx
