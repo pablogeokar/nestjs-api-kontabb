@@ -693,6 +693,7 @@ pnpm seguranca:staff recuperar-autenticador --email pessoa@kontabb.com.br \
 
 `--validade-minutos` vai de 1 a 1440 (padrão 30). O convite (`kvc_...`) aparece **uma única vez** na saída padrão: repasse por canal separado do e-mail e não o copie para chat, ticket ou log. No banco fica só o sha256, e nada disso vai para log, auditoria, URL ou e-mail. Emitir um convite novo da mesma finalidade invalida o anterior.
 
+`--saida-arquivo <caminho absoluto>` (opcional, só com `--execute`) grava o convite em arquivo novo com modo `0600` em vez da saída padrão; a saída padrão mostra só o id do convite e o caminho. O caminho precisa ser absoluto, estar numa pasta existente fora do repositório e não existir ainda (nunca sobrescreve). A validação acontece antes de emitir o convite. Repasse o conteúdo por canal separado e apague o arquivo depois. Sem a opção, o comportamento anterior (stdout, uma vez) continua. Atenção: `pnpm seguranca:staff` carrega `--env-file=.env`; confira que o `DATABASE_URL` resultante é o do banco pretendido.
 `recuperar-autenticador`, numa única transação: apaga o TOTP e o contador, incrementa a versão de segurança, apaga todas as sessões da conta, revoga os navegadores, cancela solicitações pendentes ou aprovadas, apaga desafios pendentes, invalida convites abertos, emite um convite de ativação e audita `RECUPERACAO_OPERACIONAL`. Depois do commit, avisa o titular por e-mail (melhor esforço, texto fixo). O marco do primeiro cadastro não é tocado. O titular entra com a senha, usa o convite para ativar um novo autenticador e, como não há navegador confiável, segue para solicitação (ou, sendo ADMIN, usa um convite de navegador).
 
 Auditoria (`eventos_auditoria`, ator nulo): `CONVITE_SEGURANCA_EMITIDO` e `RECUPERACAO_OPERACIONAL` com `operador`, `finalidade`, `conviteId` e `justificativa`. O painel só exibe `operador` e `conviteId`.
@@ -703,7 +704,7 @@ Auditoria (`eventos_auditoria`, ator nulo): `CONVITE_SEGURANCA_EMITIDO` e `RECUP
 
 - Estado pendente (`AUTENTICACAO_PENDENTE`, `SOLICITACAO_PENDENTE`) no `web/lib/auth-client.ts` e telas de TOTP, ativação com QR, solicitação e código de verificação.
 - Perfil → Segurança: navegadores, revogação, reautenticação com TOTP, aprovação de solicitações por ADMIN.
-- Pareamento da extensão: `externally_connectable` e resgate com PKCE S256 que emite a sessão `EXTENSAO` (a API só tem o tipo, a validação e a lista das 5 rotas; hoje testada com sessões inseridas no banco).
+- Pareamento da extensão: API pronta (`POST /auth/extension/pareamento/autorizar` e `/resgatar`, tabela `pareamentos_extensao`, `STAFF_EXTENSION_IDS`). Falta o lado web e extensão (`externally_connectable`, página de autorização, `onMessageExternal`).
 - Conferir o `Origin` dos chamadores de `web/lib/api.ts` (chamadas de servidor não enviam `Origin` nem `Sec-Fetch-Site`).
 - Renomear o cookie de sessão para `__Host-` (exige mudança coordenada em `web/`).
 - Testes Playwright dos fluxos novos e teste com Chrome com a extensão realmente instalada.
