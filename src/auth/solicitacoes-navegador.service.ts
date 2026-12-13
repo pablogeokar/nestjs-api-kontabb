@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, lt, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 import { solicitacoesNavegador, user } from '../database/schema';
@@ -22,6 +22,18 @@ import {
 export const SOLICITACAO_TTL_MS = 30 * 60 * 1000;
 export const SOLICITACAO_MAX_TENTATIVAS_CODIGO = 5;
 
+export interface ResultadoAprovacao {
+  userId: string;
+  navegadorId: string;
+  /** Dados do aviso "novo navegador" (o token vai só ao e-mail). */
+  aviso: {
+    nomeNavegador: string;
+    quando: Date;
+    ip: string | null;
+    userAgent: string | null;
+    token: string;
+  };
+}
 export type EstadoSolicitacao =
   'PENDENTE' | 'APROVADA' | 'RECUSADA' | 'CONSUMIDA' | 'CANCELADA';
 
@@ -120,6 +132,7 @@ export class SolicitacoesNavegadorService {
         and(
           eq(solicitacoesNavegador.estado, 'PENDENTE'),
           gt(solicitacoesNavegador.expiraEm, new Date()),
+          inArray(user.role, ['ADMIN', 'COLABORADOR']),
         ),
       )
       .orderBy(asc(solicitacoesNavegador.criadaEm));
@@ -150,7 +163,10 @@ export class SolicitacoesNavegadorService {
     aprovadorId: string,
     solicitacaoId: string,
     codigoVerificacao: string,
-  ): Promise<{ userId: string; navegadorId: string }> {
+    /** `titular`: o próprio CLIENTE aprova a sua solicitação (nunca um ADMIN). */
+    opcoes: { titular?: boolean } = {},
+  ): Promise<ResultadoAprovacao> {
+    const titularModo = opcoes.titular === true;
     const [tentativa] = await this.database.db
       .update(solicitacoesNavegador)
       .set({
@@ -161,6 +177,9 @@ export class SolicitacoesNavegadorService {
           eq(solicitacoesNavegador.id, solicitacaoId),
           eq(solicitacoesNavegador.estado, 'PENDENTE'),
           gt(solicitacoesNavegador.expiraEm, new Date()),
+          ...(titularModo
+            ? [eq(solicitacoesNavegador.userId, aprovadorId)]
+            : []),
           lt(
             solicitacoesNavegador.tentativasCodigo,
             SOLICITACAO_MAX_TENTATIVAS_CODIGO,
@@ -172,6 +191,8 @@ export class SolicitacoesNavegadorService {
         codigoHash: solicitacoesNavegador.codigoHash,
         segredoHash: solicitacoesNavegador.segredoHash,
         nome: solicitacoesNavegador.nome,
+        ip: solicitacoesNavegador.ip,
+        userAgent: solicitacoesNavegador.userAgent,
       });
     if (!tentativa) {
       throw erroHttp(
@@ -201,7 +222,7 @@ export class SolicitacoesNavegadorService {
       for (const id of [...new Set([aprovadorId, tentativa.userId])].sort()) {
         await this.security.travar(tx, id);
       }
-      if (aprovador?.role !== 'ADMIN') {
+      if (aprovador?.role !== (titularModo ? 'CLIENTE' : 'ADMIN')) {
         throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
       }
       const [titular] = await tx
@@ -209,7 +230,10 @@ export class SolicitacoesNavegadorService {
         .from(user)
         .where(eq(user.id, tentativa.userId))
         .limit(1);
-      if (!titular || !isStaffRole(titular.role)) {
+      if (
+        !titular ||
+        (titularModo ? titular.role !== 'CLIENTE' : !isStaffRole(titular.role))
+      ) {
         throw erroHttp(
           409,
           'SOLICITACAO_INDISPONIVEL',
@@ -265,21 +289,60 @@ export class SolicitacoesNavegadorService {
           status: 'APROVADA',
         },
       });
-      return { userId: tentativa.userId, navegadorId: navegador.id };
+      return {
+        userId: tentativa.userId,
+        navegadorId: navegador.id,
+        aviso: {
+          nomeNavegador: tentativa.nome,
+          quando: agora,
+          ip: tentativa.ip,
+          userAgent: tentativa.userAgent,
+          token: navegador.naoFuiEuToken,
+        },
+      };
     });
+  }
+
+  /** Solicitações pendentes do próprio titular (CLIENTE aprova ou recusa as suas). */
+  async listarDoTitular(userId: string): Promise<SolicitacaoPendenteListada[]> {
+    return this.database.db
+      .select({
+        id: solicitacoesNavegador.id,
+        userId: solicitacoesNavegador.userId,
+        usuarioNome: user.name,
+        usuarioEmail: user.email,
+        nome: solicitacoesNavegador.nome,
+        ip: solicitacoesNavegador.ip,
+        userAgent: solicitacoesNavegador.userAgent,
+        criadaEm: solicitacoesNavegador.criadaEm,
+        expiraEm: solicitacoesNavegador.expiraEm,
+      })
+      .from(solicitacoesNavegador)
+      .innerJoin(user, eq(user.id, solicitacoesNavegador.userId))
+      .where(
+        and(
+          eq(solicitacoesNavegador.userId, userId),
+          eq(solicitacoesNavegador.estado, 'PENDENTE'),
+          gt(solicitacoesNavegador.expiraEm, new Date()),
+        ),
+      )
+      .orderBy(asc(solicitacoesNavegador.criadaEm));
   }
 
   async recusar(
     aprovadorId: string,
     solicitacaoId: string,
+    /** `titular`: o próprio CLIENTE recusa a sua solicitação. */
+    opcoes: { titular?: boolean } = {},
   ): Promise<{ userId: string }> {
+    const titularModo = opcoes.titular === true;
     return this.database.db.transaction(async (tx) => {
       const [aprovador] = await tx
         .select({ role: user.role })
         .from(user)
         .where(eq(user.id, aprovadorId))
         .limit(1);
-      if (aprovador?.role !== 'ADMIN') {
+      if (aprovador?.role !== (titularModo ? 'CLIENTE' : 'ADMIN')) {
         throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
       }
       const agora = new Date();
@@ -295,6 +358,9 @@ export class SolicitacoesNavegadorService {
             eq(solicitacoesNavegador.id, solicitacaoId),
             eq(solicitacoesNavegador.estado, 'PENDENTE'),
             gt(solicitacoesNavegador.expiraEm, agora),
+            ...(titularModo
+              ? [eq(solicitacoesNavegador.userId, aprovadorId)]
+              : []),
           ),
         )
         .returning({ userId: solicitacoesNavegador.userId });

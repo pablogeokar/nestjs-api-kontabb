@@ -8,6 +8,7 @@ import {
   type PolicyInput,
   type SessionRow,
 } from './session-policy';
+import { ProtecaoContaService } from './protecao-conta.service';
 import { StaffDevicePolicyConfig } from './staff-device-policy.config';
 import { StaffLoginService } from './staff-login.service';
 
@@ -34,6 +35,9 @@ function linha(parcial: Partial<SessionRow> = {}): SessionRow {
     mfaConfirmadoEm: null,
     sessaoOrigemId: null,
     versaoAtual: null,
+    totpAtivadoEm: null,
+    exigidaEm: null,
+    empresaObrigatoria: null,
     navId: null,
     navUserId: null,
     navSegredoHash: null,
@@ -69,14 +73,23 @@ function entrada(config: StaffDevicePolicyConfig, userId = 'user-1') {
     ambiguous: false,
     deviceSecret: SEGREDO,
     enforced: config.isEnforced(userId),
+    clienteProtecaoHabilitada: config.clienteProtecaoHabilitada,
   } satisfies PolicyInput;
 }
 
+/** Banco sem nenhuma linha em usuarios_seguranca nem em clientes. */
+const bancoSemLinhas = {
+  db: {
+    select: () => ({
+      from: () => ({ where: () => ({ limit: () => Promise.resolve([]) }) }),
+    }),
+  },
+} as never;
 describe('expansão da exigência (STAFF_DEVICE_ENFORCE_ALL)', () => {
   const desligada = politica({});
   const ligada = politica({ STAFF_DEVICE_ENFORCE_ALL: 'true' });
 
-  describe('exigeDesafio', () => {
+  describe('etapaDeLogin', () => {
     const servico = (config: StaffDevicePolicyConfig) =>
       new StaffLoginService(
         {} as never,
@@ -91,19 +104,20 @@ describe('expansão da exigência (STAFF_DEVICE_ENFORCE_ALL)', () => {
         {} as never,
         {} as never,
         {} as never,
+        new ProtecaoContaService(bancoSemLinhas, config),
       );
-
-    it('flag desligada: staff fora da lista não exige desafio', () => {
+    it('flag desligada: staff fora da lista não exige desafio', async () => {
       const s = servico(desligada);
-      expect(s.exigeDesafio('user-1', 'ADMIN')).toBe(false);
-      expect(s.exigeDesafio('user-1', 'COLABORADOR')).toBe(false);
+      expect(await s.etapaDeLogin('user-1', 'ADMIN')).toBeNull();
+      expect(await s.etapaDeLogin('user-1', 'COLABORADOR')).toBeNull();
     });
-
-    it('flag ligada: ADMIN e COLABORADOR exigem desafio, CLIENTE não', () => {
+    it('flag ligada: ADMIN e COLABORADOR exigem desafio, CLIENTE não', async () => {
       const s = servico(ligada);
-      expect(s.exigeDesafio('user-1', 'ADMIN')).toBe(true);
-      expect(s.exigeDesafio('user-1', 'COLABORADOR')).toBe(true);
-      expect(s.exigeDesafio('user-1', 'CLIENTE')).toBe(false);
+      expect(await s.etapaDeLogin('user-1', 'ADMIN')).toBe('ATIVACAO_TOTP');
+      expect(await s.etapaDeLogin('user-1', 'COLABORADOR')).toBe(
+        'ATIVACAO_TOTP',
+      );
+      expect(await s.etapaDeLogin('user-1', 'CLIENTE')).toBeNull();
     });
   });
 
@@ -157,8 +171,8 @@ describe('expansão da exigência (STAFF_DEVICE_ENFORCE_ALL)', () => {
         { info: jest.fn() } as never,
         {} as never,
         {} as never,
-        config,
-        { exigeDesafio: () => false } as never,
+        new ProtecaoContaService(bancoSemLinhas, config),
+        {} as never,
         {} as never,
       );
     const entrar = (role: string, config: StaffDevicePolicyConfig) => {

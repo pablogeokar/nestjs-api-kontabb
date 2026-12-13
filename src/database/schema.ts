@@ -88,3 +88,6 @@ export * from './schemas/solicitacoes_navegador';
 export * from './schemas/convites_seguranca';
 export * from './schemas/desafios_autenticacao';
 export * from './schemas/pareamentos_extensao';
+export * from './schemas/codigos_recuperacao';
+export * from './schemas/tokens_nao_fui_eu';
+export * from './schemas/reinicios_seguranca_cliente';

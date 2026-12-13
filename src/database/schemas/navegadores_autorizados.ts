@@ -23,7 +23,7 @@ export const navegadoresAutorizados = pgTable(
     criadoVia: text('criado_via').notNull(),
     criadoEm: timestamp('criado_em').notNull().defaultNow(),
     ultimoLoginEm: timestamp('ultimo_login_em'),
-    // null = sem expiração (ADMIN).
+    // null = sem expiração (ADMIN e CLIENTE).
     expiraEm: timestamp('expira_em'),
     revogadoEm: timestamp('revogado_em'),
     revogadoPor: text('revogado_por').references(() => user.id, {
@@ -36,7 +36,7 @@ export const navegadoresAutorizados = pgTable(
     index('idx_navegadores_autorizados_user').on(table.userId),
     check(
       'chk_navegadores_autorizados_criado_via',
-      sql`${table.criadoVia} IN ('PRIMEIRO', 'APROVACAO', 'CONVITE')`,
+      sql`${table.criadoVia} IN ('PRIMEIRO', 'APROVACAO', 'CONVITE', 'ATIVACAO_CLIENTE', 'RECUPERACAO')`,
     ),
   ],
 );

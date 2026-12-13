@@ -18,9 +18,10 @@ import {
   ReautenticarDto,
   VerificarMfaDto,
 } from './auth.dto';
+import { ClientesService } from '../clientes/clientes.service';
 import { AuthGuard } from './auth.guard';
 import type { AuthorizedRequest } from './auth.service';
-import { StaffOnly } from './roles.decorator';
+import { AnyRole } from './roles.decorator';
 import { StaffCookies } from './staff-cookies';
 import {
   StaffLoginService,
@@ -41,6 +42,7 @@ export class AuthMfaController {
   constructor(
     private readonly staffLogin: StaffLoginService,
     private readonly cookies: StaffCookies,
+    private readonly clientesService: ClientesService,
   ) {}
 
   @Post('mfa/ativacao/iniciar')
@@ -125,7 +127,7 @@ export class AuthMfaController {
 
   @Post('mfa/reautenticar')
   @UseGuards(AuthGuard)
-  @StaffOnly()
+  @AnyRole()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reautenticar a sessão web com o autenticador' })
   async reautenticar(
@@ -135,7 +137,12 @@ export class AuthMfaController {
   ) {
     semCache(res);
     const decision = req.authDecision;
-    if (!decision?.ok || decision.session.tipo !== 'WEB_STAFF' || !req.user) {
+    if (
+      !decision?.ok ||
+      (decision.session.tipo !== 'WEB_STAFF' &&
+        decision.session.tipo !== 'WEB_CLIENTE') ||
+      !req.user
+    ) {
       throw new ForbiddenException({
         code: 'SEM_PERMISSAO',
         message: 'Sem permissão.',
@@ -158,7 +165,7 @@ export class AuthMfaController {
   }
 
   /** Cookies só depois do commit (o serviço já terminou a transação). */
-  private responder(res: Response, resultado: ResultadoLogin) {
+  private async responder(res: Response, resultado: ResultadoLogin) {
     this.cookies.limparPreauth(res);
     if (resultado.status === 'SOLICITACAO_PENDENTE') {
       this.cookies.definirSolicitacao(
@@ -175,7 +182,10 @@ export class AuthMfaController {
     return this.responderAutenticado(res, resultado);
   }
 
-  private responderAutenticado(res: Response, resultado: ResultadoAutenticado) {
+  private async responderAutenticado(
+    res: Response,
+    resultado: ResultadoAutenticado,
+  ) {
     this.cookies.limparSolicitacao(res);
     this.cookies.definirNavegador(
       res,
@@ -187,6 +197,14 @@ export class AuthMfaController {
       resultado.sessao.token,
       resultado.sessao.expiraEm,
     );
+    // CLIENTE: o web decide a troca de senha e a suspensão por estas flags.
+    const cliente = resultado.usuario.role === 'CLIENTE';
+    const primeiroLogin = cliente
+      ? await this.clientesService.isFirstLogin(resultado.usuario.id)
+      : undefined;
+    const suspenso = cliente
+      ? await this.clientesService.isClientSuspended(resultado.usuario.id)
+      : undefined;
     return {
       status: resultado.status,
       user: {
@@ -194,6 +212,8 @@ export class AuthMfaController {
         name: resultado.usuario.name,
         email: resultado.usuario.email,
         role: resultado.usuario.role,
+        ...(primeiroLogin !== undefined && { primeiroLogin }),
+        ...(suspenso !== undefined && { suspenso }),
       },
       session: { expiraEm: resultado.sessao.expiraEm.toISOString() },
     };

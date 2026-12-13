@@ -149,3 +149,93 @@ describe('MailService - aviso de segurança', () => {
     }
   });
 });
+describe('MailService - novo navegador', () => {
+  const params = {
+    to: 'titular@exemplo.com.br',
+    nomeNavegador: 'Chrome <script>',
+    quando: new Date('2026-05-01T12:00:00Z'),
+    ip: '127.0.0.1',
+    userAgent: 'agente',
+    token: 'tok-secreto_123',
+  };
+  it('não envia sem Mailtrap nem destinatário', async () => {
+    const { service } = makeService({ APP_URL: 'https://app.kontabb.example' });
+    await expect(service.sendNovoNavegadorEmail(params)).resolves.toBe(false);
+    await expect(
+      service.sendNovoNavegadorEmail({ ...params, to: ' ' }),
+    ).resolves.toBe(false);
+  });
+  it('põe o token só no fragmento do link e não o registra em log', async () => {
+    const { service, logger } = makeService({
+      APP_URL: 'https://app.kontabb.example/',
+      MAILTRAP_API_TOKEN: 'token-teste',
+    });
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true });
+    global.fetch = fetchMock as never;
+    try {
+      await expect(service.sendNovoNavegadorEmail(params)).resolves.toBe(true);
+      const [, request] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const payload = JSON.parse(request.body as string) as {
+        html: string;
+        text: string;
+      };
+      const link = 'https://app.kontabb.example/nao-fui-eu#t=tok-secreto_123';
+      expect(payload.text).toContain(link);
+      expect(payload.html).toContain(`href="${link}"`);
+      expect(payload.html).toContain('Chrome &lt;script&gt;');
+      expect(JSON.stringify(logger.info.mock.calls)).not.toContain(
+        params.token,
+      );
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+});
+
+describe('MailService - proteção de CLIENTE', () => {
+  it('envia o código de verificação só no corpo e nunca o registra em log', async () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true });
+    global.fetch = fetchMock;
+    try {
+      const { service, logger } = makeService({
+        APP_URL: 'https://app.kontabb.example',
+        MAILTRAP_API_TOKEN: 'mailtrap-token',
+      });
+      await expect(
+        service.sendCodigoVerificacaoEmail({
+          to: 'titular@empresa.example',
+          codigo: 'ABCD-2345',
+          validadeMinutos: 10,
+        }),
+      ).resolves.toBe(true);
+      const corpo = (fetchMock.mock.calls as [string, { body: string }][])[0][1]
+        .body;
+      expect(corpo).toContain('ABCD-2345');
+      expect(JSON.stringify(logger.info.mock.calls)).not.toContain('ABCD-2345');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('envia as instruções com link para o login e sem código', async () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true });
+    global.fetch = fetchMock;
+    try {
+      const { service } = makeService({
+        APP_URL: 'https://app.kontabb.example/',
+        MAILTRAP_API_TOKEN: 'mailtrap-token',
+      });
+      await expect(
+        service.sendInstrucoesProtecaoEmail({ to: 'titular@empresa.example' }),
+      ).resolves.toBe(true);
+      const corpo = (fetchMock.mock.calls as [string, { body: string }][])[0][1]
+        .body;
+      expect(corpo).toContain('https://app.kontabb.example/login');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+});

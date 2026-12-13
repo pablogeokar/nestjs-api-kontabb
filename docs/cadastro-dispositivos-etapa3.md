@@ -105,7 +105,7 @@ Cada passo é uma decisão do responsável pelo produto, com observação antes 
 
 - **Sessão `EXTENSAO` (Bearer)**: só passa nas 5 rotas com `@ExtensionAccess`: `GET /api/auth/session`, `POST /api/auth/logout`, `GET /api/admin/guias`, `PATCH /api/guias/:id/pagar`, `PATCH /api/guias/:id/comprovante`. As demais respondem `403 EXTENSAO_ROTA_NAO_PERMITIDA`.
 - **`CronController`**: `Authorization: Bearer <CRON_SECRET>` em `/api/cron/*`, credencial própria fora do `AuthGuard`.
-- **Todo o resto é recusado**: `WEB_STAFF` em Bearer dá 401; outras credenciais Bearer não têm consumidor aprovado. O cabeçalho `x-auth-response-token` continua existindo para CLIENTE e contas fora da exigência (dívida registrada, não removido nesta etapa).
+- **Todo o resto é recusado**: `WEB_STAFF` em Bearer dá 401; outras credenciais Bearer não têm consumidor aprovado. O cabeçalho `x-auth-response-token` continua existindo para CLIENTE e contas fora da exigência (dívida registrada, não removido nesta etapa). Na Etapa 4, CLIENTE com proteção ativa ou em empresa obrigatória deixa de receber o token cru (ver [Etapa 4](cadastro-dispositivos-etapa4.md), seção 3).
 
 ## 7. Roteiro de medição
 

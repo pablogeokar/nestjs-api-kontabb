@@ -3,7 +3,7 @@ import { safeEqual, sha256Hex } from './security-tokens';
 import type { SessionTransport } from './session-token.service';
 import type { CurrentUser, UserRole } from '../common/types';
 
-export type SessionTipo = 'LEGADA' | 'WEB_STAFF' | 'EXTENSAO';
+export type SessionTipo = 'LEGADA' | 'WEB_STAFF' | 'WEB_CLIENTE' | 'EXTENSAO';
 
 export type PolicyErrorCode =
   | 'SESSAO_INVALIDA'
@@ -50,6 +50,12 @@ export interface SessionRow {
   sessaoOrigemId: string | null;
   /** usuarios_seguranca.versao_seguranca; null (sem linha) equivale a 1. */
   versaoAtual: number | null;
+  /** usuarios_seguranca.totp_ativado_em: autenticador ativo. */
+  totpAtivadoEm: Date | null;
+  /** usuarios_seguranca.protecao_exigida_em: habilitação presencial do staff. */
+  exigidaEm: Date | null;
+  /** clientes.protecao_obrigatoria da empresa do usuário; null = sem empresa. */
+  empresaObrigatoria: boolean | null;
   navId: string | null;
   navUserId: string | null;
   navSegredoHash: string | null;
@@ -69,7 +75,10 @@ export interface PolicyInput {
   ambiguous: boolean;
   /** Valor do cookie de navegador (segredo cru), se presente. */
   deviceSecret: string | null;
+  /** Exigência de navegador por configuração (piloto ou enforce-all). */
   enforced: boolean;
+  /** CLIENTE_PROTECAO_HABILITADA. */
+  clienteProtecaoHabilitada: boolean;
 }
 
 const MENSAGEM_SESSAO = 'Sessão inválida ou expirada.';
@@ -101,8 +110,10 @@ const navegadorInvalido = () =>
 function navegadorValido(row: SessionRow, now: Date): boolean {
   if (!row.navId || row.navUserId !== row.userId) return false;
   if (row.navegadorId !== row.navId || row.navRevogadoEm) return false;
-  // expira_em nulo só vale para ADMIN; para os demais papéis o prazo é exigido.
-  if (row.navExpiraEm === null) return row.userRole === 'ADMIN';
+  // expira_em nulo só vale para ADMIN e CLIENTE; os demais exigem prazo.
+  if (row.navExpiraEm === null) {
+    return row.userRole === 'ADMIN' || row.userRole === 'CLIENTE';
+  }
   return row.navExpiraEm.getTime() > now.getTime();
 }
 
@@ -148,7 +159,13 @@ export function evaluateSession(
   };
 
   if (tipo === 'LEGADA') {
-    if (isStaffRole(row.userRole) && input.enforced) {
+    const staffExigido =
+      isStaffRole(row.userRole) && (input.enforced || row.exigidaEm !== null);
+    const clienteProtegido =
+      row.userRole === 'CLIENTE' &&
+      input.clienteProtecaoHabilitada &&
+      (row.totpAtivadoEm !== null || row.empresaObrigatoria === true);
+    if (staffExigido || clienteProtegido) {
       return falha(
         401,
         'SESSAO_LEGADA_NAO_PERMITIDA',
@@ -158,7 +175,9 @@ export function evaluateSession(
     return { ok: true, user, session };
   }
 
-  if (tipo !== 'WEB_STAFF' && tipo !== 'EXTENSAO') return sessaoInvalida();
+  if (tipo !== 'WEB_STAFF' && tipo !== 'WEB_CLIENTE' && tipo !== 'EXTENSAO') {
+    return sessaoInvalida();
+  }
   if (input.ambiguous) {
     return falha(
       401,
@@ -166,7 +185,11 @@ export function evaluateSession(
       'Mais de uma credencial de sessão foi apresentada.',
     );
   }
-  if (!isStaffRole(row.userRole)) return sessaoInvalida();
+  if (tipo === 'WEB_CLIENTE') {
+    if (row.userRole !== 'CLIENTE') return sessaoInvalida();
+  } else if (!isStaffRole(row.userRole)) {
+    return sessaoInvalida();
+  }
   if (
     row.versaoSeguranca === null ||
     row.versaoSeguranca !== (row.versaoAtual ?? 1)
@@ -174,7 +197,7 @@ export function evaluateSession(
     return sessaoInvalida();
   }
 
-  if (tipo === 'WEB_STAFF') {
+  if (tipo === 'WEB_STAFF' || tipo === 'WEB_CLIENTE') {
     if (input.transport !== 'cookie') return sessaoInvalida();
     if (!navegadorValido(row, input.now)) return navegadorInvalido();
     if (

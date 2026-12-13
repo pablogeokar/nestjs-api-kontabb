@@ -7,18 +7,20 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { AprovarSolicitacaoDto } from './auth.dto';
+import { AprovarSolicitacaoDto, ListarNavegadoresDto } from './auth.dto';
 import { AuthGuard } from './auth.guard';
 import type { AuthorizedRequest } from './auth.service';
 import { NavegadoresService } from './navegadores.service';
 import { RequireRecentMfa } from './recent-mfa.decorator';
-import { AdminOnly, StaffOnly } from './roles.decorator';
+import { AdminOnly, AnyRole } from './roles.decorator';
 import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
 import { StaffAvisosService } from './staff-avisos.service';
+import { erroHttp } from './staff-errors';
 
 @ApiTags('Autenticação')
 @Controller('auth')
@@ -59,7 +61,10 @@ export class AuthNavegadoresController {
       id,
       body.codigoVerificacao,
     );
-    this.avisos.avisarTitular(resultado.userId, 'NAVEGADOR_CADASTRADO');
+    this.avisos.avisarNavegadorCadastrado({
+      userId: resultado.userId,
+      ...resultado.aviso,
+    });
     return { success: true };
   }
 
@@ -77,9 +82,10 @@ export class AuthNavegadoresController {
   }
 
   @Get('navegadores')
-  @StaffOnly()
+  @AnyRole()
   @ApiOperation({ summary: 'Listar os navegadores do usuário autenticado' })
   async listarProprios(@Req() req: AuthorizedRequest) {
+    this.exigirSessaoDoPapel(req);
     const atual = this.navegadorAtual(req);
     const itens = await this.navegadores.listarProprios(req.user!.id, atual);
     return { navegadores: itens.map((item) => this.serializar(item)) };
@@ -87,20 +93,32 @@ export class AuthNavegadoresController {
 
   @Get('admin/navegadores')
   @AdminOnly()
-  @ApiOperation({ summary: 'Listar os navegadores de toda a equipe' })
-  async listarStaff(@Req() req: AuthorizedRequest) {
-    const itens = await this.navegadores.listarStaff(this.navegadorAtual(req));
+  @ApiOperation({
+    summary: 'Listar os navegadores de staff ou de clientes',
+    description:
+      'papel=STAFF (padrão) ou CLIENTE; busca por nome ou e-mail; limite padrão 200.',
+  })
+  async listarStaff(
+    @Query() query: ListarNavegadoresDto,
+    @Req() req: AuthorizedRequest,
+  ) {
+    const itens = await this.navegadores.listar(this.navegadorAtual(req), {
+      papel: query.papel,
+      busca: query.busca,
+      limite: query.limite,
+    });
     return { navegadores: itens.map((item) => this.serializar(item)) };
   }
 
   @Post('navegadores/:id/revogar')
-  @StaffOnly()
+  @AnyRole()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Revogar um navegador' })
   async revogar(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Req() req: AuthorizedRequest,
   ) {
+    this.exigirSessaoDoPapel(req);
     const decision = req.authDecision;
     const resultado = await this.navegadores.revogar(
       {
@@ -115,6 +133,16 @@ export class AuthNavegadoresController {
     return { success: true };
   }
 
+  /** CLIENTE só administra navegadores com sessão WEB_CLIENTE (cookie + navegador). */
+  private exigirSessaoDoPapel(req: AuthorizedRequest): void {
+    const decision = req.authDecision;
+    if (
+      req.user?.role === 'CLIENTE' &&
+      !(decision?.ok && decision.session.tipo === 'WEB_CLIENTE')
+    ) {
+      throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
+    }
+  }
   private navegadorAtual(req: AuthorizedRequest): string | null {
     const decision = req.authDecision;
     return decision?.ok ? decision.session.navegadorId : null;

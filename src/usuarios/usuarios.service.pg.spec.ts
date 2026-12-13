@@ -133,9 +133,13 @@ suite('invalidação de credenciais de staff no PostgreSQL', () => {
     // O import dinâmico de 'crypto' não roda no jest sem flag; o hash não é o foco.
     jest.spyOn(auth, 'hashPassword').mockResolvedValue('hash-novo');
     jest.spyOn(auth, 'verifyPassword').mockResolvedValue(true);
-    usuarios = new UsuariosService(database, auth, security, {
-      error: jest.fn(),
-    } as never);
+    usuarios = new UsuariosService(
+      database,
+      auth,
+      security,
+      { error: jest.fn() } as never,
+      new StaffDevicePolicyConfig(config),
+    );
     await database.db.insert(user).values({
       id: ator,
       name: 'Ator',

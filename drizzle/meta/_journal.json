@@ -218,6 +218,13 @@
       "when": 1797178670156,
       "tag": "0030_volatile_madame_web",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797193290179,
+      "tag": "0031_bent_misty_knight",
+      "breakpoints": true
     }
   ]
 }

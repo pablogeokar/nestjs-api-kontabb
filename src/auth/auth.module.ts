@@ -1,6 +1,11 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { AuthController } from './auth.controller';
+import { AuthAdminClienteSegurancaController } from './auth-admin-cliente-seguranca.controller';
+import { AuthClienteProtecaoController } from './auth-cliente-protecao.controller';
+import { ClienteProtecaoService } from './cliente-protecao.service';
 import { AuthExtensaoController } from './auth-extensao.controller';
+import { AuthNaoFuiEuController } from './auth-nao-fui-eu.controller';
+import { NaoFuiEuService } from './nao-fui-eu.service';
 import { AuthMfaController } from './auth-mfa.controller';
 import { AuthNavegadoresController } from './auth-navegadores.controller';
 import { ConvitesSegurancaService } from './convites-seguranca.service';
@@ -11,12 +16,14 @@ import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
 import { StaffAvisosService } from './staff-avisos.service';
 import { StaffExtensionConfig } from './staff-extension-config';
 import { StaffCookies } from './staff-cookies';
+import { ProtecaoContaService } from './protecao-conta.service';
 import { StaffLoginService } from './staff-login.service';
 import { StaffTotpService } from './staff-totp.service';
 import { AuthGuard } from './auth.guard';
 import { AuthService } from './auth.service';
 import { SessionTokenService } from './session-token.service';
 import { StaffDevicePolicyConfig } from './staff-device-policy.config';
+import { StaffSecurityAdminService } from './staff-security-admin.service';
 import { StaffSecurityService } from './staff-security.service';
 import { TrustedOriginGuard } from './trusted-origin.guard';
 import { RequirePasswordChangedGuard } from './require-password-changed.guard';
@@ -29,6 +36,9 @@ import { ClientesModule } from '../clientes/clientes.module';
     AuthController,
     AuthMfaController,
     AuthNavegadoresController,
+    AuthClienteProtecaoController,
+    AuthAdminClienteSegurancaController,
+    AuthNaoFuiEuController,
     AuthExtensaoController,
   ],
   providers: [
@@ -38,6 +48,7 @@ import { ClientesModule } from '../clientes/clientes.module';
     StaffDevicePolicyConfig,
     StaffExtensionConfig,
     StaffSecurityService,
+    StaffSecurityAdminService,
     TrustedOriginGuard,
     RequirePasswordChangedGuard,
     ConvitesSegurancaService,
@@ -48,6 +59,9 @@ import { ClientesModule } from '../clientes/clientes.module';
     StaffAvisosService,
     StaffCookies,
     StaffLoginService,
+    ProtecaoContaService,
+    ClienteProtecaoService,
+    NaoFuiEuService,
     StaffTotpService,
   ],
   exports: [
@@ -56,9 +70,11 @@ import { ClientesModule } from '../clientes/clientes.module';
     SessionTokenService,
     StaffDevicePolicyConfig,
     StaffSecurityService,
+    StaffSecurityAdminService,
     TrustedOriginGuard,
     RequirePasswordChangedGuard,
     StaffLoginService,
+    ProtecaoContaService,
     StaffTotpService,
     ConvitesSegurancaService,
     NavegadoresService,

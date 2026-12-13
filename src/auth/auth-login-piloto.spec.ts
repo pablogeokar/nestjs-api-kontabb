@@ -5,7 +5,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
   const createSession = jest.fn();
   const consume = jest.fn();
   const info = jest.fn();
-  const exigeDesafio = jest.fn();
+  const etapaDeLogin = jest.fn();
   const iniciarLogin = jest.fn();
   const definirPreauth = jest.fn();
   const isFirstLogin = jest.fn();
@@ -27,8 +27,8 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
       { info } as never,
       {} as never,
       { isFirstLogin, isClientSuspended } as never,
-      { isEnforced: () => false } as never,
-      { exigeDesafio, iniciarLogin } as never,
+      { contaStaffExigida: () => Promise.resolve(false) } as never,
+      { etapaDeLogin, iniciarLogin } as never,
       { definirPreauth } as never,
     );
   });
@@ -47,7 +47,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
       email: 'staff@kontabb.com.br',
       role: 'ADMIN',
     });
-    exigeDesafio.mockReturnValue(true);
+    etapaDeLogin.mockResolvedValue('ATIVACAO_TOTP');
     const expiraEm = new Date('2030-01-01T00:00:00.000Z');
     iniciarLogin.mockResolvedValue({
       etapa: 'ATIVACAO_TOTP',
@@ -77,7 +77,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
       email: 'colab@kontabb.com.br',
       role: 'COLABORADOR',
     });
-    exigeDesafio.mockReturnValue(false);
+    etapaDeLogin.mockResolvedValue(null);
     const result = (await controller.login(body, request, res as never)) as {
       user: { id: string };
       session: { token?: string };
@@ -96,7 +96,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
       email: 'c@kontabb.local',
       role: 'CLIENTE',
     });
-    exigeDesafio.mockReturnValue(false);
+    etapaDeLogin.mockResolvedValue(null);
     const result = (await controller.login(body, request, res as never)) as {
       user: { primeiroLogin?: boolean; suspenso?: boolean };
     };
@@ -105,12 +105,39 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
     expect(iniciarLogin).not.toHaveBeenCalled();
   });
 
+  it.each(['TOTP', 'ATIVACAO_CLIENTE'] as const)(
+    'CLIENTE protegido (%s) recebe só o desafio: sem usuário, sem sessão e sem token',
+    async (etapa) => {
+      authenticateUser.mockResolvedValue({
+        id: 'c2',
+        name: 'Cliente',
+        email: 'c@kontabb.local',
+        role: 'CLIENTE',
+      });
+      etapaDeLogin.mockResolvedValue(etapa);
+      const expiraEm = new Date('2030-01-01T00:00:00.000Z');
+      iniciarLogin.mockResolvedValue({
+        etapa,
+        segredo: 'segredo-do-desafio',
+        expiraEm,
+      });
+      const result = await controller.login(body, request, res as never);
+      expect(result).toEqual({
+        status: 'AUTENTICACAO_PENDENTE',
+        etapa,
+        expiraEm: expiraEm.toISOString(),
+      });
+      expect(createSession).not.toHaveBeenCalled();
+      expect(iniciarLogin).toHaveBeenCalledWith('c2', etapa, request);
+      expect(JSON.stringify(result)).not.toContain('token');
+    },
+  );
   it('senha inválida não cria desafio nem sessão', async () => {
     authenticateUser.mockResolvedValue(null);
     await expect(controller.login(body, request, res as never)).rejects.toThrow(
       'Credenciais inválidas.',
     );
-    expect(exigeDesafio).not.toHaveBeenCalled();
+    expect(etapaDeLogin).not.toHaveBeenCalled();
     expect(iniciarLogin).not.toHaveBeenCalled();
   });
 });

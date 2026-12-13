@@ -77,6 +77,12 @@ export const clientes = pgTable(
     suspenso: boolean('suspenso').notNull().default(false),
     suspensoEm: timestamp('suspenso_em', { withTimezone: true }),
     userId: text('user_id').references(() => user.id, { onDelete: 'set null' }),
+    protecaoObrigatoria: boolean('protecao_obrigatoria')
+      .notNull()
+      .default(false),
+    protecaoObrigatoriaEm: timestamp('protecao_obrigatoria_em', {
+      withTimezone: true,
+    }),
     contadorId: uuid('contador_id').references(() => contadores.id, {
       onDelete: 'set null',
     }),

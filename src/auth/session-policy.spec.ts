@@ -27,6 +27,9 @@ function linha(parcial: Partial<SessionRow> = {}): SessionRow {
     mfaConfirmadoEm: null,
     sessaoOrigemId: null,
     versaoAtual: 3,
+    totpAtivadoEm: null,
+    exigidaEm: null,
+    empresaObrigatoria: null,
     navId: 'nav-1',
     navUserId: 'user-1',
     navSegredoHash: sha256Hex(SEGREDO),
@@ -49,6 +52,7 @@ function entrada(parcial: Partial<PolicyInput> = {}): PolicyInput {
     ambiguous: false,
     deviceSecret: SEGREDO,
     enforced: false,
+    clienteProtecaoHabilitada: false,
     ...parcial,
   };
 }
@@ -128,6 +132,59 @@ describe('evaluateSession', () => {
         ).toBe('401 SESSAO_LEGADA_NAO_PERMITIDA');
       },
     );
+    it('LEGADA de staff com protecao_exigida_em é recusada mesmo sem config', () => {
+      expect(
+        codigo(
+          evaluateSession(
+            linha({
+              tipo: 'LEGADA',
+              userRole: 'COLABORADOR',
+              exigidaEm: PASSADO,
+            }),
+            entrada({ enforced: false }),
+          ),
+        ),
+      ).toBe('401 SESSAO_LEGADA_NAO_PERMITIDA');
+    });
+    it('CLIENTE LEGADA sem proteção segue 200, com ou sem a flag', () => {
+      for (const clienteProtecaoHabilitada of [false, true]) {
+        expect(
+          evaluateSession(
+            linha({
+              tipo: 'LEGADA',
+              userRole: 'CLIENTE',
+              empresaObrigatoria: false,
+            }),
+            entrada({ clienteProtecaoHabilitada }),
+          ).ok,
+        ).toBe(true);
+      }
+    });
+    it.each([
+      ['autenticador ativo', { totpAtivadoEm: PASSADO }],
+      ['empresa obrigatória', { empresaObrigatoria: true }],
+    ])('CLIENTE LEGADA com %s e flag ligada recebe 401', (_nome, parcial) => {
+      expect(
+        codigo(
+          evaluateSession(
+            linha({ tipo: 'LEGADA', userRole: 'CLIENTE', ...parcial }),
+            entrada({ clienteProtecaoHabilitada: true }),
+          ),
+        ),
+      ).toBe('401 SESSAO_LEGADA_NAO_PERMITIDA');
+    });
+    it('CLIENTE LEGADA protegida segue 200 com a flag desligada', () => {
+      expect(
+        evaluateSession(
+          linha({
+            tipo: 'LEGADA',
+            userRole: 'CLIENTE',
+            totpAtivadoEm: PASSADO,
+          }),
+          entrada({ clienteProtecaoHabilitada: false }),
+        ).ok,
+      ).toBe(true);
+    });
     it('CLIENTE segue válido mesmo se o ID estiver na lista', () => {
       expect(
         evaluateSession(
@@ -373,5 +430,74 @@ describe('isRequestOriginAllowed', () => {
     expect(
       isRequestOriginAllowed(req({ 'sec-fetch-site': 'same-site' }), lista),
     ).toBe(false);
+  });
+});
+
+describe('evaluateSession WEB_CLIENTE', () => {
+  const cliente = (parcial: Partial<SessionRow> = {}) =>
+    linha({ tipo: 'WEB_CLIENTE', userRole: 'CLIENTE', ...parcial });
+  it('aceita cookie, navegador válido sem expiração e cookie do navegador', () => {
+    const decisao = evaluateSession(cliente(), entrada());
+    expect(decisao.ok).toBe(true);
+    if (decisao.ok) expect(decisao.session.tipo).toBe('WEB_CLIENTE');
+  });
+  it.each([
+    ['Bearer', {}, { transport: 'bearer' as const }, '401 SESSAO_INVALIDA'],
+    [
+      'sem cookie do navegador',
+      {},
+      { deviceSecret: null },
+      '401 NAVEGADOR_INVALIDO',
+    ],
+    [
+      'cookie do navegador errado',
+      {},
+      { deviceSecret: 'outro' },
+      '401 NAVEGADOR_INVALIDO',
+    ],
+    ['versão antiga', { versaoAtual: 4 }, {}, '401 SESSAO_INVALIDA'],
+    [
+      'navegador revogado',
+      { navRevogadoEm: PASSADO },
+      {},
+      '401 NAVEGADOR_INVALIDO',
+    ],
+    [
+      'navegador de outro usuário',
+      { navUserId: 'user-2' },
+      {},
+      '401 NAVEGADOR_INVALIDO',
+    ],
+    ['papel de staff', { userRole: 'ADMIN' }, {}, '401 SESSAO_INVALIDA'],
+    ['credencial ambígua', {}, { ambiguous: true }, '401 CREDENCIAL_AMBIGUA'],
+  ])('recusa %s', (_nome, parcialLinha, parcialEntrada, esperado) => {
+    expect(
+      codigo(evaluateSession(cliente(parcialLinha), entrada(parcialEntrada))),
+    ).toBe(esperado);
+  });
+  it('WEB_STAFF de CLIENTE continua inválida', () => {
+    expect(
+      codigo(evaluateSession(linha({ userRole: 'CLIENTE' }), entrada())),
+    ).toBe('401 SESSAO_INVALIDA');
+  });
+  it('staff com protecao_exigida_em e config desligada sem navegador recebe 401', () => {
+    expect(
+      codigo(
+        evaluateSession(
+          linha({ tipo: 'LEGADA', userRole: 'ADMIN', exigidaEm: PASSADO }),
+          entrada({ enforced: false, deviceSecret: null }),
+        ),
+      ),
+    ).toBe('401 SESSAO_LEGADA_NAO_PERMITIDA');
+  });
+  it('COLABORADOR com navegador sem expiração segue inválido', () => {
+    expect(
+      codigo(
+        evaluateSession(
+          linha({ userRole: 'COLABORADOR', navExpiraEm: null }),
+          entrada(),
+        ),
+      ),
+    ).toBe('401 NAVEGADOR_INVALIDO');
   });
 });

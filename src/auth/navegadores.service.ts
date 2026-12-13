@@ -1,10 +1,21 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  ilike,
+  inArray,
+  isNull,
+  or,
+  type SQL,
+} from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import {
   navegadoresAutorizados,
   navegadoresPrimeiroCadastro,
   session,
+  tokensNaoFuiEu,
   user,
 } from '../database/schema';
 import { auditarSeguranca } from './staff-audit';
@@ -19,7 +30,17 @@ import {
 export const NAVEGADOR_TTL_NAO_ADMIN_MS = 30 * 24 * 60 * 60 * 1000;
 export const NAVEGADOR_MFA_RECENTE_MS = 5 * 60 * 1000;
 
-export type CriadoVia = 'PRIMEIRO' | 'APROVACAO' | 'CONVITE';
+export const NAO_FUI_EU_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export type CriadoVia =
+  'PRIMEIRO' | 'APROVACAO' | 'CONVITE' | 'ATIVACAO_CLIENTE' | 'RECUPERACAO';
+/** Filtros da listagem administrativa de navegadores. */
+export interface FiltroNavegadores {
+  papel?: 'STAFF' | 'CLIENTE';
+  busca?: string;
+  limite?: number;
+}
+export const LISTA_NAVEGADORES_LIMITE_PADRAO = 200;
+export const LISTA_NAVEGADORES_LIMITE_MAXIMO = 500;
 
 export interface NavegadorListado {
   id: string;
@@ -54,9 +75,13 @@ export class NavegadoresService {
     private readonly security: StaffSecurityService,
   ) {}
 
-  /** `null` = sem expiração (ADMIN); demais papéis expiram em 30 dias. */
+  /** ADMIN e CLIENTE não têm prazo de confiança; COLABORADOR expira em 30 dias. */
+  static semPrazo(role: string): boolean {
+    return role === 'ADMIN' || role === 'CLIENTE';
+  }
+  /** `null` = sem expiração (ADMIN e CLIENTE). */
   static calcularExpiracao(role: string, agora = new Date()): Date | null {
-    return role === 'ADMIN'
+    return NavegadoresService.semPrazo(role)
       ? null
       : new Date(agora.getTime() + NAVEGADOR_TTL_NAO_ADMIN_MS);
   }
@@ -80,8 +105,11 @@ export class NavegadoresService {
   }
 
   /**
-   * Cria o navegador. Todo caminho de criação grava o marco (sem efeito se já
-   * existe), então "alguma vez existiu navegador" nunca fica falso.
+   * Cria o navegador. Todo caminho de criação de staff grava o marco (sem efeito
+   * se já existe), então "alguma vez existiu navegador" nunca fica falso;
+   * navegador de CLIENTE não grava o marco (D10). Todo caminho também grava o
+   * token do link "não fui eu" (só o hash vai ao banco) e o devolve cru ao
+   * chamador, que o entrega ao e-mail depois do commit.
    */
   async criar(
     tx: DbTransaction,
@@ -95,7 +123,7 @@ export class NavegadoresService {
       atorUserId: string | null;
       solicitacaoId?: string;
     },
-  ): Promise<{ id: string; expiraEm: Date | null }> {
+  ): Promise<{ id: string; expiraEm: Date | null; naoFuiEuToken: string }> {
     const expiraEm = NavegadoresService.calcularExpiracao(dados.role);
     const [row] = await tx
       .insert(navegadoresAutorizados)
@@ -109,10 +137,19 @@ export class NavegadoresService {
         ultimoLoginEm: null,
       })
       .returning({ id: navegadoresAutorizados.id });
-    await tx
-      .insert(navegadoresPrimeiroCadastro)
-      .values({ navegadorId: row.id, userId: dados.userId })
-      .onConflictDoNothing();
+    if (isStaffRole(dados.role)) {
+      await tx
+        .insert(navegadoresPrimeiroCadastro)
+        .values({ navegadorId: row.id, userId: dados.userId })
+        .onConflictDoNothing();
+    }
+    const naoFuiEuToken = generateToken();
+    await tx.insert(tokensNaoFuiEu).values({
+      navegadorId: row.id,
+      userId: dados.userId,
+      tokenHash: sha256Hex(naoFuiEuToken),
+      expiraEm: new Date(Date.now() + NAO_FUI_EU_TTL_MS),
+    });
     await auditarSeguranca(tx, {
       atorUserId: dados.atorUserId,
       acao: 'NAVEGADOR_CADASTRADO',
@@ -124,7 +161,7 @@ export class NavegadoresService {
         ...(dados.solicitacaoId ? { solicitacaoId: dados.solicitacaoId } : {}),
       },
     });
-    return { id: row.id, expiraEm };
+    return { id: row.id, expiraEm, naoFuiEuToken };
   }
 
   /** Navegador do titular identificado pelo segredo do cookie, ainda válido. */
@@ -146,7 +183,7 @@ export class NavegadoresService {
           eq(navegadoresAutorizados.userId, userId),
           eq(navegadoresAutorizados.segredoHash, sha256Hex(segredo)),
           isNull(navegadoresAutorizados.revogadoEm),
-          role === 'ADMIN'
+          NavegadoresService.semPrazo(role)
             ? or(
                 isNull(navegadoresAutorizados.expiraEm),
                 gt(navegadoresAutorizados.expiraEm, agora),
@@ -182,7 +219,7 @@ export class NavegadoresService {
           eq(navegadoresAutorizados.id, navegadorId),
           eq(navegadoresAutorizados.userId, userId),
           isNull(navegadoresAutorizados.revogadoEm),
-          role === 'ADMIN'
+          NavegadoresService.semPrazo(role)
             ? or(
                 isNull(navegadoresAutorizados.expiraEm),
                 gt(navegadoresAutorizados.expiraEm, agora),
@@ -221,9 +258,24 @@ export class NavegadoresService {
     return rows.map((row) => ({ ...row, atual: row.id === navegadorAtualId }));
   }
 
-  async listarStaff(
+  /** ADMIN: navegadores de staff ou de clientes, com busca por nome/e-mail. */
+  async listar(
     navegadorAtualId: string | null,
+    filtro: FiltroNavegadores = {},
   ): Promise<NavegadorStaffListado[]> {
+    const papeis =
+      filtro.papel === 'CLIENTE' ? ['CLIENTE'] : ['ADMIN', 'COLABORADOR'];
+    const condicoes: SQL[] = [inArray(user.role, papeis)];
+    const busca = filtro.busca?.trim();
+    if (busca) {
+      const padrao = `%${busca.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const achado = or(ilike(user.name, padrao), ilike(user.email, padrao));
+      if (achado) condicoes.push(achado);
+    }
+    const limite = Math.min(
+      Math.max(filtro.limite ?? LISTA_NAVEGADORES_LIMITE_PADRAO, 1),
+      LISTA_NAVEGADORES_LIMITE_MAXIMO,
+    );
     const rows = await this.database.db
       .select({
         id: navegadoresAutorizados.id,
@@ -240,14 +292,15 @@ export class NavegadoresService {
       })
       .from(navegadoresAutorizados)
       .innerJoin(user, eq(user.id, navegadoresAutorizados.userId))
-      .where(inArray(user.role, ['ADMIN', 'COLABORADOR']))
-      .orderBy(desc(navegadoresAutorizados.criadoEm));
+      .where(and(...condicoes))
+      .orderBy(desc(navegadoresAutorizados.criadoEm))
+      .limit(limite);
     return rows.map((row) => ({ ...row, atual: row.id === navegadorAtualId }));
   }
 
   /**
    * Revoga o navegador e apaga as sessões dele (as EXTENSAO caem em cascade).
-   * O titular revoga o próprio; ADMIN revoga os de staff com MFA recente. A
+   * O titular revoga o próprio; ADMIN revoga os de qualquer papel com MFA recente. A
    * trava da linha de segurança do titular serializa com a emissão de sessão.
    */
   async revogar(
@@ -281,7 +334,7 @@ export class NavegadoresService {
           ator.mfaConfirmadoEm !== null &&
           Date.now() - ator.mfaConfirmadoEm.getTime() <=
             NAVEGADOR_MFA_RECENTE_MS;
-        if (ator.role !== 'ADMIN' || !dono || !isStaffRole(dono.role)) {
+        if (ator.role !== 'ADMIN' || !dono) {
           throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
         }
         if (!mfaRecente) {

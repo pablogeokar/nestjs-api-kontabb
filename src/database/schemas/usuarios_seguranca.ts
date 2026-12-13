@@ -11,4 +11,6 @@ export const usuariosSeguranca = pgTable('usuarios_seguranca', {
   totpSegredoCifrado: text('totp_segredo_cifrado'),
   totpAtivadoEm: timestamp('totp_ativado_em'),
   totpUltimoContador: bigint('totp_ultimo_contador', { mode: 'number' }),
+  // Habilitação presencial pelo painel: não nulo = conta sob a exigência.
+  protecaoExigidaEm: timestamp('protecao_exigida_em'),
 });

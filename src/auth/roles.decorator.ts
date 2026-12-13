@@ -9,3 +9,6 @@ export const StaffOnly = () => Roles('ADMIN', 'COLABORADOR');
 
 /** Requires ADMIN only */
 export const AdminOnly = () => Roles('ADMIN');
+
+/** Requires any authenticated role (ADMIN, COLABORADOR or CLIENTE) */
+export const AnyRole = () => Roles('ADMIN', 'COLABORADOR', 'CLIENTE');
