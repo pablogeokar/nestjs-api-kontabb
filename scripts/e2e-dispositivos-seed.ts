@@ -35,9 +35,7 @@ import {
   navegadoresPrimeiroCadastro,
   user,
 } from '../src/database/schema';
-
-const BANCO_DE_TESTE = 'kontabb_dispositivos_test';
-const HOSTS_LOCAIS = ['localhost', '127.0.0.1'];
+import { BANCO_DE_TESTE, validarBancoDeTeste } from './e2e-dispositivos-banco';
 
 interface UsuarioFixo {
   chave: 'adminPiloto' | 'colaboradorPiloto' | 'adminForaDoPiloto' | 'cliente';
@@ -83,26 +81,6 @@ const USUARIOS: UsuarioFixo[] = [
     piloto: false,
   },
 ];
-
-/** Recusa tudo que não seja o banco de teste local, antes de qualquer conexão. */
-function validarBancoDeTeste(databaseUrl: string | undefined): string {
-  if (!databaseUrl) throw new Error('DATABASE_URL não configurada.');
-  let url: URL;
-  try {
-    url = new URL(databaseUrl);
-  } catch {
-    throw new Error('DATABASE_URL inválida.');
-  }
-  if (!HOSTS_LOCAIS.includes(url.hostname)) {
-    throw new Error(
-      'Semente recusada: o host do banco não é local (localhost ou 127.0.0.1).',
-    );
-  }
-  if (url.pathname !== `/${BANCO_DE_TESTE}`) {
-    throw new Error(`Semente recusada: o banco deve ser ${BANCO_DE_TESTE}.`);
-  }
-  return url.hostname;
-}
 
 /** Mesmo formato scrypt aceito pelo AuthService (e usado por admin.seed.ts). */
 function hashSenha(senha: string): Promise<string> {
