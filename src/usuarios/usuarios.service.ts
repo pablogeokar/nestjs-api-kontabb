@@ -3,6 +3,7 @@ import { and, eq, ilike, or, sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { user } from '../database/schema';
 import { AuthService } from '../auth/auth.service';
+import { StaffSecurityService } from '../auth/staff-security.service';
 import { AppLogger } from '../common/logger.service';
 import { resultRows } from '../common/db-result';
 import type { PaginationParams } from '../common/types';
@@ -17,6 +18,7 @@ export class UsuariosService {
   constructor(
     private readonly database: DatabaseService,
     private readonly authService: AuthService,
+    private readonly staffSecurity: StaffSecurityService,
     private readonly logger: AppLogger,
   ) {}
 
@@ -132,7 +134,8 @@ export class UsuariosService {
       throw new BadRequestException('Role inválida.');
     }
 
-    const result = await this.database.db.execute(sql`
+    return this.database.db.transaction(async (tx) => {
+      const result = await tx.execute(sql`
       WITH updated_user AS (
         UPDATE "user" SET
           name = COALESCE(${input.name ?? null}::text, name),
@@ -150,11 +153,29 @@ export class UsuariosService {
       )
       SELECT EXISTS (SELECT 1 FROM updated_user) AS updated
     `);
-    return Boolean(resultRows<{ updated: boolean }>(result)[0]?.updated);
+      const updated = Boolean(
+        resultRows<{ updated: boolean }>(result)[0]?.updated,
+      );
+      // Mudança de papel invalida sessões e desafios de tipos novos (LEGADA fica).
+      if (updated && input.role !== undefined) {
+        await this.staffSecurity.bumpVersion(tx, input.userId);
+        await this.staffSecurity.invalidateStaffSessions(tx, input.userId, {
+          revokeBrowsers: false,
+        });
+      }
+      return updated;
+    });
   }
 
   async deleteSystemUser(input: { userId: string; actorUserId: string }) {
-    const result = await this.database.db.execute(sql`
+    return this.database.db.transaction(async (tx) => {
+      // O cascade do FK já remove tudo; revogar antes deixa a intenção explícita.
+      await this.staffSecurity.invalidateStaffSessions(tx, input.userId, {
+        revokeBrowsers: true,
+        motivo: 'USUARIO_EXCLUIDO',
+        revokedBy: null,
+      });
+      const result = await tx.execute(sql`
       WITH deleted_user AS (
         DELETE FROM "user" WHERE id = ${input.userId} RETURNING id, name
       ),
@@ -166,7 +187,8 @@ export class UsuariosService {
       )
       SELECT EXISTS (SELECT 1 FROM deleted_user) AS deleted
     `);
-    return Boolean(resultRows<{ deleted: boolean }>(result)[0]?.deleted);
+      return Boolean(resultRows<{ deleted: boolean }>(result)[0]?.deleted);
+    });
   }
 
   async changePassword(input: {
@@ -175,7 +197,8 @@ export class UsuariosService {
     password: string;
   }) {
     const hashedPassword = await this.authService.hashPassword(input.password);
-    const result = await this.database.db.execute(sql`
+    return this.database.db.transaction(async (tx) => {
+      const result = await tx.execute(sql`
       WITH updated_account AS (
         UPDATE account SET password = ${hashedPassword}, updated_at = now()
         WHERE user_id = ${input.userId} AND provider_id = 'credential'
@@ -188,7 +211,17 @@ export class UsuariosService {
       )
       SELECT EXISTS (SELECT 1 FROM updated_account) AS updated
     `);
-    return Boolean(resultRows<{ updated: boolean }>(result)[0]?.updated);
+      const updated = Boolean(
+        resultRows<{ updated: boolean }>(result)[0]?.updated,
+      );
+      if (updated) {
+        await this.staffSecurity.bumpVersion(tx, input.userId);
+        await this.staffSecurity.invalidateStaffSessions(tx, input.userId, {
+          revokeBrowsers: false,
+        });
+      }
+      return updated;
+    });
   }
 
   private isUniqueViolation(error: unknown) {

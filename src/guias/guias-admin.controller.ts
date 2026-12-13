@@ -25,6 +25,7 @@ import {
 import { GuiasService } from './guias.service';
 import { ClientesService } from '../clientes/clientes.service';
 import { AuthGuard } from '../auth/auth.guard';
+import { ExtensionAccess } from '../auth/extension-access.decorator';
 import { StaffOnly } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AppLogger } from '../common/logger.service';
@@ -49,6 +50,7 @@ export class GuiasAdminController {
   ) {}
 
   @Get()
+  @ExtensionAccess()
   @ApiOperation({
     summary: 'Listar todas as guias',
     description:

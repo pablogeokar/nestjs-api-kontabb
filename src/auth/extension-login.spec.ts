@@ -10,11 +10,13 @@ describe('login da extensão', () => {
   >();
   const consume = jest.fn();
   const info = jest.fn();
+  const isPilot = jest.fn();
   let controller: AuthController;
 
   beforeEach(() => {
     jest.clearAllMocks();
     createSession.mockResolvedValue(undefined);
+    isPilot.mockReturnValue(false);
     consume.mockResolvedValue(undefined);
     controller = new AuthController(
       { authenticateUser, createSession } as never,
@@ -24,6 +26,7 @@ describe('login da extensão', () => {
       { info } as never,
       {} as never,
       {} as never,
+      { isPilot } as never,
     );
   });
 
@@ -88,6 +91,27 @@ describe('login da extensão', () => {
         request,
       ),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it('recusa conta do piloto com 403 estável, sem criar sessão', async () => {
+    authenticateUser.mockResolvedValue({
+      id: 'piloto-1',
+      name: 'Piloto',
+      email: 'piloto@kontabb.com.br',
+      role: 'ADMIN',
+    });
+    isPilot.mockReturnValue(true);
+    const error = await controller
+      .extensionLogin(
+        { email: 'piloto@kontabb.com.br', password: 'senha' },
+        request,
+      )
+      .catch((e: unknown) => e as ForbiddenException);
+    expect(error).toBeInstanceOf(ForbiddenException);
+    expect((error as ForbiddenException).getResponse()).toMatchObject({
+      code: 'LOGIN_EXTENSAO_NAO_PERMITIDO',
+    });
     expect(createSession).not.toHaveBeenCalled();
   });
 });
