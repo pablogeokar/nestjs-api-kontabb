@@ -69,7 +69,7 @@ export interface PolicyInput {
   ambiguous: boolean;
   /** Valor do cookie de navegador (segredo cru), se presente. */
   deviceSecret: string | null;
-  isPilot: boolean;
+  enforced: boolean;
 }
 
 const MENSAGEM_SESSAO = 'Sessão inválida ou expirada.';
@@ -148,7 +148,7 @@ export function evaluateSession(
   };
 
   if (tipo === 'LEGADA') {
-    if (isStaffRole(row.userRole) && input.isPilot) {
+    if (isStaffRole(row.userRole) && input.enforced) {
       return falha(
         401,
         'SESSAO_LEGADA_NAO_PERMITIDA',

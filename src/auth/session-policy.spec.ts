@@ -48,7 +48,7 @@ function entrada(parcial: Partial<PolicyInput> = {}): PolicyInput {
     transport: 'cookie',
     ambiguous: false,
     deviceSecret: SEGREDO,
-    isPilot: false,
+    enforced: false,
     ...parcial,
   };
 }
@@ -122,7 +122,7 @@ describe('evaluateSession', () => {
           codigo(
             evaluateSession(
               linha({ tipo: 'LEGADA', userRole }),
-              entrada({ isPilot: true }),
+              entrada({ enforced: true }),
             ),
           ),
         ).toBe('401 SESSAO_LEGADA_NAO_PERMITIDA');
@@ -132,7 +132,7 @@ describe('evaluateSession', () => {
       expect(
         evaluateSession(
           linha({ tipo: 'LEGADA', userRole: 'CLIENTE' }),
-          entrada({ isPilot: true }),
+          entrada({ enforced: true }),
         ).ok,
       ).toBe(true);
     });
@@ -259,7 +259,7 @@ describe('evaluateSession', () => {
         codigo(
           evaluateSession(
             linha(),
-            entrada({ isPilot: false, deviceSecret: null }),
+            entrada({ enforced: false, deviceSecret: null }),
           ),
         ),
       ).toBe('401 NAVEGADOR_INVALIDO');

@@ -87,7 +87,7 @@ suite('pareamento da extensão no PostgreSQL', () => {
     authService = new AuthService(
       database,
       config as never,
-      { isPilot: () => true } as never,
+      { isEnforced: () => true } as never,
       security,
     );
     guard = new AuthGuard(

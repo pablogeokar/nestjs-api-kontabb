@@ -27,7 +27,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
       { info } as never,
       {} as never,
       { isFirstLogin, isClientSuspended } as never,
-      { isPilot: () => false } as never,
+      { isEnforced: () => false } as never,
       { exigeDesafio, iniciarLogin } as never,
       { definirPreauth } as never,
     );

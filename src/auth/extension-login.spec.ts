@@ -10,13 +10,13 @@ describe('login da extensão', () => {
   >();
   const consume = jest.fn();
   const info = jest.fn();
-  const isPilot = jest.fn();
+  const isEnforced = jest.fn();
   let controller: AuthController;
 
   beforeEach(() => {
     jest.clearAllMocks();
     createSession.mockResolvedValue(undefined);
-    isPilot.mockReturnValue(false);
+    isEnforced.mockReturnValue(false);
     consume.mockResolvedValue(undefined);
     controller = new AuthController(
       { authenticateUser, createSession } as never,
@@ -26,7 +26,7 @@ describe('login da extensão', () => {
       { info } as never,
       {} as never,
       {} as never,
-      { isPilot } as never,
+      { isEnforced } as never,
       { exigeDesafio: () => false } as never,
       {} as never,
     );
@@ -103,7 +103,7 @@ describe('login da extensão', () => {
       email: 'piloto@kontabb.com.br',
       role: 'ADMIN',
     });
-    isPilot.mockReturnValue(true);
+    isEnforced.mockReturnValue(true);
     const error = await controller
       .extensionLogin(
         { email: 'piloto@kontabb.com.br', password: 'senha' },

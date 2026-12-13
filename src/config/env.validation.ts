@@ -104,6 +104,14 @@ export class EnvironmentVariables {
       'STAFF_DEVICE_PILOT_USER_IDS deve ser uma lista separada por vírgula de IDs (letras, números, "_" e "-")',
   })
   STAFF_DEVICE_PILOT_USER_IDS?: string;
+  // Amplia a exigência de navegador confiável a todo ADMIN/COLABORADOR.
+  // Ausente = desligada. Só ligar após validação manual e medição em homologação.
+  @IsString()
+  @IsOptional()
+  @IsIn(['true', 'false'], {
+    message: "STAFF_DEVICE_ENFORCE_ALL deve ser 'true' ou 'false'",
+  })
+  STAFF_DEVICE_ENFORCE_ALL?: string;
   // Pareamento da extensão: CSV de IDs de extensão do Chrome aceitos neste
   // ambiente. Vazio/ausente = pareamento desligado.
   @IsString()
@@ -168,11 +176,14 @@ export function validate(config: Record<string, unknown>) {
   }
 
   const pilotIds = config.STAFF_DEVICE_PILOT_USER_IDS;
-  if (typeof pilotIds === 'string' && pilotIds.trim() !== '') {
+  if (
+    (typeof pilotIds === 'string' && pilotIds.trim() !== '') ||
+    config.STAFF_DEVICE_ENFORCE_ALL === 'true'
+  ) {
     const totpKey = config.STAFF_TOTP_ENCRYPTION_KEY;
     if (typeof totpKey !== 'string' || totpKey.length < 32) {
       throw new Error(
-        'STAFF_TOTP_ENCRYPTION_KEY é obrigatória (mínimo 32 caracteres) quando STAFF_DEVICE_PILOT_USER_IDS não está vazia.',
+        "STAFF_TOTP_ENCRYPTION_KEY é obrigatória (mínimo 32 caracteres) quando STAFF_DEVICE_PILOT_USER_IDS não está vazia ou STAFF_DEVICE_ENFORCE_ALL é 'true'.",
       );
     }
     if (

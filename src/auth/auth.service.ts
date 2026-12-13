@@ -109,7 +109,7 @@ export class AuthService {
       transport: credential.transport,
       ambiguous: credential.ambiguous,
       deviceSecret: typeof device === 'string' && device ? device : null,
-      isPilot: row ? this.devicePolicy.isPilot(row.userId) : false,
+      enforced: row ? this.devicePolicy.isEnforced(row.userId) : false,
     });
     if (
       decision.ok &&

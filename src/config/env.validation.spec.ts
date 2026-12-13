@@ -230,6 +230,49 @@ describe('environment validation', () => {
         'STAFF_EXTENSION_IDS',
       );
     });
+    it('aceita STAFF_DEVICE_ENFORCE_ALL ausente ou false sem chave TOTP', () => {
+      expect(validate(base).STAFF_DEVICE_ENFORCE_ALL).toBeUndefined();
+      expect(
+        validate({ ...base, STAFF_DEVICE_ENFORCE_ALL: 'false' })
+          .STAFF_DEVICE_ENFORCE_ALL,
+      ).toBe('false');
+    });
+
+    it.each(['TRUE', '1', 'sim', ''])(
+      'recusa STAFF_DEVICE_ENFORCE_ALL inválida: %p',
+      (valor) => {
+        expect(() =>
+          validate({ ...base, STAFF_DEVICE_ENFORCE_ALL: valor }),
+        ).toThrow('STAFF_DEVICE_ENFORCE_ALL');
+      },
+    );
+
+    it("recusa STAFF_DEVICE_ENFORCE_ALL='true' sem chave TOTP", () => {
+      expect(() =>
+        validate({ ...base, STAFF_DEVICE_ENFORCE_ALL: 'true' }),
+      ).toThrow('STAFF_TOTP_ENCRYPTION_KEY');
+    });
+
+    it("aceita STAFF_DEVICE_ENFORCE_ALL='true' com chave TOTP própria", () => {
+      expect(
+        validate({
+          ...base,
+          STAFF_DEVICE_ENFORCE_ALL: 'true',
+          STAFF_TOTP_ENCRYPTION_KEY: totpKey,
+        }).STAFF_DEVICE_ENFORCE_ALL,
+      ).toBe('true');
+    });
+
+    it("recusa chave TOTP igual ao segredo com ENFORCE_ALL='true'", () => {
+      expect(() =>
+        validate({
+          ...base,
+          STAFF_DEVICE_ENFORCE_ALL: 'true',
+          STAFF_TOTP_ENCRYPTION_KEY: base.BETTER_AUTH_SECRET,
+        }),
+      ).toThrow('diferente de BETTER_AUTH_SECRET');
+    });
+
     it('exige a chave TOTP quando há ID piloto', () => {
       expect(() =>
         validate({ ...base, STAFF_DEVICE_PILOT_USER_IDS: 'user_1' }),

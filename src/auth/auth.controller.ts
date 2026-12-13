@@ -199,7 +199,7 @@ export class AuthController {
       throw new ForbiddenException('Perfil não autorizado para a extensão.');
     }
     // Contas do piloto usam o pareamento pelo painel, nunca a senha na extensão.
-    if (this.devicePolicy.isPilot(result.id)) {
+    if (this.devicePolicy.isEnforced(result.id)) {
       throw new ForbiddenException({
         code: 'LOGIN_EXTENSAO_NAO_PERMITIDO',
         message: 'Esta conta deve autorizar a extensão pelo painel.',

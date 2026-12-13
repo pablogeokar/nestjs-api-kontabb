@@ -99,7 +99,7 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
     login = new StaffLoginService(
       database,
       config as never,
-      { isPilot: () => true } as never,
+      { isEnforced: () => true } as never,
       totp,
       security,
       new DesafiosAutenticacaoService(database),

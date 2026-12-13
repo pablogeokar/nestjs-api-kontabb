@@ -123,7 +123,7 @@ export class StaffLoginService {
 
   /** Staff do piloto só entra por desafio. */
   exigeDesafio(userId: string, role: string): boolean {
-    return isStaffRole(role) && this.devicePolicy.isPilot(userId);
+    return isStaffRole(role) && this.devicePolicy.isEnforced(userId);
   }
 
   exigirOrigemConfiavel(request: Pick<Request, 'headers'>): void {
