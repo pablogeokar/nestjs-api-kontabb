@@ -20,6 +20,7 @@ import {
 import { ConvitesSegurancaService } from './convites-seguranca.service';
 import { DesafiosAutenticacaoService } from './desafios-autenticacao.service';
 import { NavegadoresService } from './navegadores.service';
+import { ProtecaoContaService } from './protecao-conta.service';
 import { generateToken, sha256Hex } from './security-tokens';
 import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
 import { StaffAvisosService } from './staff-avisos.service';
@@ -109,6 +110,7 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
       rateLimit,
       logger,
       new StaffAvisosService(database, mail as never, rateLimit, logger),
+      new ProtecaoContaService(database, { isEnforced: () => true } as never),
     );
   });
 
@@ -276,7 +278,9 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
   }
 
   async function desafio(userId: string) {
-    const r = await login.iniciarLogin(userId, ORIGEM);
+    const etapa = await login.etapaDeLogin(userId, 'ADMIN');
+    if (!etapa) throw new Error('Conta fora da exigência no teste.');
+    const r = await login.iniciarLogin(userId, etapa, ORIGEM);
     segredos.push(r.segredo);
     return r;
   }

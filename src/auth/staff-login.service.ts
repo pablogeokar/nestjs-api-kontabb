@@ -17,6 +17,10 @@ import {
 import { ConvitesSegurancaService } from './convites-seguranca.service';
 import { DesafiosAutenticacaoService } from './desafios-autenticacao.service';
 import { NavegadoresService } from './navegadores.service';
+import {
+  ProtecaoContaService,
+  type EtapaLogin,
+} from './protecao-conta.service';
 import { generateToken, sha256Hex } from './security-tokens';
 import { isRequestOriginAllowed, isStaffRole } from './session-policy';
 import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
@@ -114,6 +118,7 @@ export class StaffLoginService {
     private readonly rateLimit: RateLimitService,
     private readonly logger: AppLogger,
     private readonly avisos: StaffAvisosService,
+    private readonly protecao: ProtecaoContaService,
   ) {
     this.trustedOrigins = buildTrustedOrigins({
       appUrl: config.get<string>('APP_URL') ?? '',
@@ -121,9 +126,9 @@ export class StaffLoginService {
     });
   }
 
-  /** Staff do piloto só entra por desafio. */
-  exigeDesafio(userId: string, role: string): boolean {
-    return isStaffRole(role) && this.devicePolicy.isEnforced(userId);
+  /** Etapa de login por desafio da conta (`null` = fluxo atual sem desafio). */
+  etapaDeLogin(userId: string, role: string): Promise<EtapaLogin | null> {
+    return this.protecao.etapaDeLogin(userId, role);
   }
 
   exigirOrigemConfiavel(request: Pick<Request, 'headers'>): void {
@@ -135,24 +140,26 @@ export class StaffLoginService {
   /** Pós-senha: cria o desafio de 5 minutos. Sem sessão, sem usuário. */
   async iniciarLogin(
     userId: string,
+    etapa: EtapaLogin,
     request: Pick<Request, 'headers'>,
   ): Promise<{
-    etapa: 'ATIVACAO_TOTP' | 'TOTP';
+    etapa: EtapaLogin;
     segredo: string;
     expiraEm: Date;
   }> {
     this.exigirOrigemConfiavel(request);
     const [seg] = await this.database.db
-      .select({
-        versao: usuariosSeguranca.versaoSeguranca,
-        totp: usuariosSeguranca.totpSegredoCifrado,
-      })
+      .select({ versao: usuariosSeguranca.versaoSeguranca })
       .from(usuariosSeguranca)
       .where(eq(usuariosSeguranca.userId, userId))
       .limit(1);
-    const desafio = await this.desafios.criar(userId, seg?.versao ?? 1);
+    const desafio = await this.desafios.criar(
+      userId,
+      seg?.versao ?? 1,
+      etapa === 'ATIVACAO_CLIENTE' ? 'ATIVACAO_CLIENTE' : 'LOGIN_STAFF',
+    );
     return {
-      etapa: seg?.totp ? 'TOTP' : 'ATIVACAO_TOTP',
+      etapa,
       segredo: desafio.segredo,
       expiraEm: desafio.expiraEm,
     };
@@ -178,7 +185,7 @@ export class StaffLoginService {
       .limit(1);
     if (
       !dados ||
-      !this.exigeDesafio(desafio.userId, dados.role) ||
+      !(await this.protecao.contaStaffExigida(desafio.userId, dados.role)) ||
       (dados.versao ?? 1) !== desafio.versaoSeguranca
     ) {
       throw DESAFIO_INVALIDO();
@@ -218,6 +225,7 @@ export class StaffLoginService {
       if (!seg || seg.versaoSeguranca !== desafio.versaoSeguranca) {
         throw DESAFIO_INVALIDO();
       }
+      if (!isStaffRole(usuario.role)) throw DESAFIO_INVALIDO();
       if (seg.totpSegredoCifrado) throw ETAPA_TOTP_ATIVO();
       if (!desafio.segredoTotpPendenteCifrado || !desafio.conviteId) {
         throw erroHttp(
@@ -554,7 +562,10 @@ export class StaffLoginService {
       .from(user)
       .where(eq(user.id, userId))
       .limit(1);
-    if (!usuario || !this.exigeDesafio(usuario.id, usuario.role)) {
+    if (
+      !usuario ||
+      !(await this.protecao.etapaDeLogin(usuario.id, usuario.role, tx))
+    ) {
       throw DESAFIO_INVALIDO();
     }
     return usuario;

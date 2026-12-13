@@ -6,11 +6,15 @@ import { generateToken, sha256Hex } from './security-tokens';
 import type { DbTransaction } from './staff-security.service';
 
 export const DESAFIO_TTL_MS = 5 * 60 * 1000;
+/** Ativação de CLIENTE: o e-mail e o autenticador não cabem em 5 minutos. */
+export const DESAFIO_ATIVACAO_CLIENTE_TTL_MS = 15 * 60 * 1000;
 export const DESAFIO_MAX_TENTATIVAS = 5;
+export type FinalidadeDesafio = 'LOGIN_STAFF' | 'ATIVACAO_CLIENTE';
 
 export interface DesafioCarregado {
   id: string;
   userId: string;
+  finalidade: string;
   versaoSeguranca: number;
   segredoTotpPendenteCifrado: string | null;
   conviteId: string | null;
@@ -25,13 +29,18 @@ export class DesafiosAutenticacaoService {
   async criar(
     userId: string,
     versaoSeguranca: number,
+    finalidade: FinalidadeDesafio = 'LOGIN_STAFF',
   ): Promise<{ id: string; segredo: string; expiraEm: Date }> {
     const segredo = generateToken();
-    const expiraEm = new Date(Date.now() + DESAFIO_TTL_MS);
+    const ttl =
+      finalidade === 'ATIVACAO_CLIENTE'
+        ? DESAFIO_ATIVACAO_CLIENTE_TTL_MS
+        : DESAFIO_TTL_MS;
+    const expiraEm = new Date(Date.now() + ttl);
     const [row] = await this.database.db
       .insert(desafiosAutenticacao)
       .values({
-        finalidade: 'LOGIN_STAFF',
+        finalidade,
         userId,
         segredoHash: sha256Hex(segredo),
         versaoSeguranca,
@@ -47,6 +56,7 @@ export class DesafiosAutenticacaoService {
       .select({
         id: desafiosAutenticacao.id,
         userId: desafiosAutenticacao.userId,
+        finalidade: desafiosAutenticacao.finalidade,
         versaoSeguranca: desafiosAutenticacao.versaoSeguranca,
         segredoTotpPendenteCifrado:
           desafiosAutenticacao.segredoTotpPendenteCifrado,

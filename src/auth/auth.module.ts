@@ -11,6 +11,7 @@ import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
 import { StaffAvisosService } from './staff-avisos.service';
 import { StaffExtensionConfig } from './staff-extension-config';
 import { StaffCookies } from './staff-cookies';
+import { ProtecaoContaService } from './protecao-conta.service';
 import { StaffLoginService } from './staff-login.service';
 import { StaffTotpService } from './staff-totp.service';
 import { AuthGuard } from './auth.guard';
@@ -48,6 +49,7 @@ import { ClientesModule } from '../clientes/clientes.module';
     StaffAvisosService,
     StaffCookies,
     StaffLoginService,
+    ProtecaoContaService,
     StaffTotpService,
   ],
   exports: [
@@ -59,6 +61,7 @@ import { ClientesModule } from '../clientes/clientes.module';
     TrustedOriginGuard,
     RequirePasswordChangedGuard,
     StaffLoginService,
+    ProtecaoContaService,
     StaffTotpService,
     ConvitesSegurancaService,
     NavegadoresService,
