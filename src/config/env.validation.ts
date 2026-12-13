@@ -21,6 +21,10 @@ export enum SefazAmbiente {
   Producao = 'PRODUCAO',
 }
 
+// Lista vazia é válida; cada item é um ID simples, sem espaços.
+const PILOT_IDS_PATTERN =
+  /^\s*(?:[A-Za-z0-9_-]+(?:\s*,\s*[A-Za-z0-9_-]+)*)?\s*$/;
+
 export class EnvironmentVariables {
   @IsEnum(Environment)
   NODE_ENV: Environment = Environment.Development;
@@ -89,6 +93,25 @@ export class EnvironmentVariables {
   })
   SPED_BLOCO_G_LEIAUTE_HOMOLOGADO?: string;
 
+  // Piloto de navegadores confiáveis para staff: CSV de IDs de `user.id`.
+  // Vazio/ausente = comportamento atual para todas as contas.
+  @IsString()
+  @IsOptional()
+  @Matches(PILOT_IDS_PATTERN, {
+    message:
+      'STAFF_DEVICE_PILOT_USER_IDS deve ser uma lista separada por vírgula de IDs (letras, números, "_" e "-")',
+  })
+  STAFF_DEVICE_PILOT_USER_IDS?: string;
+
+  // Chave dedicada à cifra dos segredos TOTP do staff (distinta dos demais
+  // segredos). Obrigatória quando houver ID no piloto.
+  @IsString()
+  @IsOptional()
+  @MinLength(32, {
+    message: 'STAFF_TOTP_ENCRYPTION_KEY deve ter no mínimo 32 caracteres',
+  })
+  STAFF_TOTP_ENCRYPTION_KEY?: string;
+
   @IsString()
   @IsOptional()
   MAILTRAP_API_URL?: string;
@@ -133,9 +156,33 @@ export function validate(config: Record<string, unknown>) {
     }
   }
 
+  const pilotIds = config.STAFF_DEVICE_PILOT_USER_IDS;
+  if (typeof pilotIds === 'string' && pilotIds.trim() !== '') {
+    const totpKey = config.STAFF_TOTP_ENCRYPTION_KEY;
+    if (typeof totpKey !== 'string' || totpKey.length < 32) {
+      throw new Error(
+        'STAFF_TOTP_ENCRYPTION_KEY é obrigatória (mínimo 32 caracteres) quando STAFF_DEVICE_PILOT_USER_IDS não está vazia.',
+      );
+    }
+    if (
+      totpKey === currentSecret ||
+      totpKey === legacySecret ||
+      totpKey === config.CERTIFICATE_ENCRYPTION_KEY
+    ) {
+      throw new Error(
+        'STAFF_TOTP_ENCRYPTION_KEY deve ser diferente de BETTER_AUTH_SECRET e CERTIFICATE_ENCRYPTION_KEY.',
+      );
+    }
+  }
+
   const normalizedConfig: Record<string, unknown> = {
     ...config,
     BETTER_AUTH_SECRET: currentSecret ?? legacySecret,
+    // `STAFF_TOTP_ENCRYPTION_KEY=` vazia (como em .env.example) equivale a ausente.
+    STAFF_TOTP_ENCRYPTION_KEY:
+      config.STAFF_TOTP_ENCRYPTION_KEY === ''
+        ? undefined
+        : config.STAFF_TOTP_ENCRYPTION_KEY,
   };
   delete normalizedConfig.JWT_SECRET;
 

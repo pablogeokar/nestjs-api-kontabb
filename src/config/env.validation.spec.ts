@@ -161,4 +161,82 @@ describe('environment validation', () => {
       expect(result.CRON_SECRET).toBeUndefined();
     });
   });
+
+  describe('piloto de navegadores do staff', () => {
+    const base = {
+      ...baseConfig,
+      BETTER_AUTH_SECRET: 'canonical-secret-with-at-least-32-chars',
+    };
+    const totpKey = 'staff-totp-key-with-at-least-32-characters';
+
+    it('mantém o env anterior válido sem as variáveis novas', () => {
+      const result = validate(base);
+      expect(result.STAFF_DEVICE_PILOT_USER_IDS).toBeUndefined();
+      expect(result.STAFF_TOTP_ENCRYPTION_KEY).toBeUndefined();
+    });
+
+    it('aceita as variáveis vazias (como em .env.example)', () => {
+      const result = validate({
+        ...base,
+        STAFF_DEVICE_PILOT_USER_IDS: '',
+        STAFF_TOTP_ENCRYPTION_KEY: '',
+      });
+      expect(result.STAFF_DEVICE_PILOT_USER_IDS).toBe('');
+      expect(result.STAFF_TOTP_ENCRYPTION_KEY).toBeUndefined();
+    });
+
+    it('aceita lista piloto com chave própria', () => {
+      const result = validate({
+        ...base,
+        STAFF_DEVICE_PILOT_USER_IDS: 'user_1, user-2',
+        STAFF_TOTP_ENCRYPTION_KEY: totpKey,
+      });
+      expect(result.STAFF_TOTP_ENCRYPTION_KEY).toBe(totpKey);
+    });
+
+    it.each(['user 1', 'a,,b', ',a', 'a;b', 'a,b,'])(
+      'recusa lista piloto malformada: %s',
+      (ids) => {
+        expect(() =>
+          validate({
+            ...base,
+            STAFF_DEVICE_PILOT_USER_IDS: ids,
+            STAFF_TOTP_ENCRYPTION_KEY: totpKey,
+          }),
+        ).toThrow('STAFF_DEVICE_PILOT_USER_IDS');
+      },
+    );
+
+    it('exige a chave TOTP quando há ID piloto', () => {
+      expect(() =>
+        validate({ ...base, STAFF_DEVICE_PILOT_USER_IDS: 'user_1' }),
+      ).toThrow('STAFF_TOTP_ENCRYPTION_KEY');
+    });
+
+    it('recusa chave TOTP curta', () => {
+      expect(() =>
+        validate({ ...base, STAFF_TOTP_ENCRYPTION_KEY: 'curta' }),
+      ).toThrow('STAFF_TOTP_ENCRYPTION_KEY');
+    });
+
+    it('recusa chave TOTP igual ao segredo de sessão', () => {
+      expect(() =>
+        validate({
+          ...base,
+          STAFF_DEVICE_PILOT_USER_IDS: 'user_1',
+          STAFF_TOTP_ENCRYPTION_KEY: base.BETTER_AUTH_SECRET,
+        }),
+      ).toThrow('diferente de BETTER_AUTH_SECRET');
+    });
+
+    it('recusa chave TOTP igual à chave de certificados', () => {
+      expect(() =>
+        validate({
+          ...base,
+          STAFF_DEVICE_PILOT_USER_IDS: 'user_1',
+          STAFF_TOTP_ENCRYPTION_KEY: baseConfig.CERTIFICATE_ENCRYPTION_KEY,
+        }),
+      ).toThrow('CERTIFICATE_ENCRYPTION_KEY');
+    });
+  });
 });

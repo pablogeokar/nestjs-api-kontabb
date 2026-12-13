@@ -197,6 +197,13 @@
       "when": 1797075573195,
       "tag": "0027_financeiro_fatura_decimo_terceiro",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797171211865,
+      "tag": "0028_dispositivos_staff_base",
+      "breakpoints": true
     }
   ]
 }

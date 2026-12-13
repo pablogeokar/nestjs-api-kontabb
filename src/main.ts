@@ -8,6 +8,7 @@ import { AppModule } from './app.module';
 import { AppLogger } from './common/logger.service';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 import { requestIdMiddleware } from './common/request-id';
+import { buildTrustedOrigins } from './common/trusted-origins';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -18,16 +19,14 @@ async function bootstrap() {
   const isProduction = nodeEnv === 'production';
 
   const configuredAppUrl = configService.getOrThrow<string>('APP_URL');
-  // Origens permitidas pelo CORS, montadas condicionalmente por ambiente:
-  // origens de desenvolvimento (localhost) só entram fora de produção.
-  const corsOrigins = [
-    'https://www.kontabb.com.br',
-    'https://kontabb.com.br',
-    configuredAppUrl,
-    ...(isProduction ? [] : ['http://localhost:3000']),
-  ];
+  // Origens permitidas pelo CORS (lista exata compartilhada com os guards de
+  // segurança): origens de desenvolvimento só entram fora de produção.
+  const corsOrigins = buildTrustedOrigins({
+    appUrl: configuredAppUrl,
+    isProduction,
+  });
   app.enableCors({
-    origin: [...new Set(corsOrigins)],
+    origin: corsOrigins,
     credentials: true,
   });
 
