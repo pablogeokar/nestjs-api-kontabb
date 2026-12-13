@@ -207,6 +207,29 @@ describe('environment validation', () => {
       },
     );
 
+    it('aceita STAFF_EXTENSION_IDS ausente, vazia ou com IDs válidos', () => {
+      const a = 'a'.repeat(32);
+      const b = 'p'.repeat(32);
+      expect(validate(base).STAFF_EXTENSION_IDS).toBeUndefined();
+      expect(
+        validate({ ...base, STAFF_EXTENSION_IDS: '' }).STAFF_EXTENSION_IDS,
+      ).toBe('');
+      expect(
+        validate({ ...base, STAFF_EXTENSION_IDS: `${a}, ${b}` })
+          .STAFF_EXTENSION_IDS,
+      ).toBe(`${a}, ${b}`);
+    });
+    it.each([
+      'abc',
+      `${'a'.repeat(31)}q`,
+      `${'a'.repeat(32)},`,
+      `${'a'.repeat(32)};${'b'.repeat(32)}`,
+      'A'.repeat(32),
+    ])('recusa STAFF_EXTENSION_IDS malformada: %s', (ids) => {
+      expect(() => validate({ ...base, STAFF_EXTENSION_IDS: ids })).toThrow(
+        'STAFF_EXTENSION_IDS',
+      );
+    });
     it('exige a chave TOTP quando há ID piloto', () => {
       expect(() =>
         validate({ ...base, STAFF_DEVICE_PILOT_USER_IDS: 'user_1' }),

@@ -25,6 +25,8 @@ export enum SefazAmbiente {
 const PILOT_IDS_PATTERN =
   /^\s*(?:[A-Za-z0-9_-]+(?:\s*,\s*[A-Za-z0-9_-]+)*)?\s*$/;
 
+// Lista vazia é válida; cada item é um ID de extensão do Chrome (32 letras a-p).
+const EXTENSION_IDS_PATTERN = /^\s*(?:[a-p]{32}(?:\s*,\s*[a-p]{32})*)?\s*$/;
 export class EnvironmentVariables {
   @IsEnum(Environment)
   NODE_ENV: Environment = Environment.Development;
@@ -102,6 +104,15 @@ export class EnvironmentVariables {
       'STAFF_DEVICE_PILOT_USER_IDS deve ser uma lista separada por vírgula de IDs (letras, números, "_" e "-")',
   })
   STAFF_DEVICE_PILOT_USER_IDS?: string;
+  // Pareamento da extensão: CSV de IDs de extensão do Chrome aceitos neste
+  // ambiente. Vazio/ausente = pareamento desligado.
+  @IsString()
+  @IsOptional()
+  @Matches(EXTENSION_IDS_PATTERN, {
+    message:
+      'STAFF_EXTENSION_IDS deve ser uma lista separada por vírgula de IDs de extensão (32 letras de a a p)',
+  })
+  STAFF_EXTENSION_IDS?: string;
 
   // Chave dedicada à cifra dos segredos TOTP do staff (distinta dos demais
   // segredos). Obrigatória quando houver ID no piloto.

@@ -87,3 +87,4 @@ export * from './schemas/navegadores_primeiro_cadastro';
 export * from './schemas/solicitacoes_navegador';
 export * from './schemas/convites_seguranca';
 export * from './schemas/desafios_autenticacao';
+export * from './schemas/pareamentos_extensao';

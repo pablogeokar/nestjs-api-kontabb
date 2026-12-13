@@ -1,12 +1,15 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { AuthController } from './auth.controller';
+import { AuthExtensaoController } from './auth-extensao.controller';
 import { AuthMfaController } from './auth-mfa.controller';
 import { AuthNavegadoresController } from './auth-navegadores.controller';
 import { ConvitesSegurancaService } from './convites-seguranca.service';
 import { DesafiosAutenticacaoService } from './desafios-autenticacao.service';
 import { NavegadoresService } from './navegadores.service';
+import { PareamentoExtensaoService } from './pareamento-extensao.service';
 import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
 import { StaffAvisosService } from './staff-avisos.service';
+import { StaffExtensionConfig } from './staff-extension-config';
 import { StaffCookies } from './staff-cookies';
 import { StaffLoginService } from './staff-login.service';
 import { StaffTotpService } from './staff-totp.service';
@@ -22,16 +25,23 @@ import { ClientesModule } from '../clientes/clientes.module';
 
 @Module({
   imports: [MailModule, forwardRef(() => ClientesModule)],
-  controllers: [AuthController, AuthMfaController, AuthNavegadoresController],
+  controllers: [
+    AuthController,
+    AuthMfaController,
+    AuthNavegadoresController,
+    AuthExtensaoController,
+  ],
   providers: [
     AuthGuard,
     AuthService,
     SessionTokenService,
     StaffDevicePolicyConfig,
+    StaffExtensionConfig,
     StaffSecurityService,
     TrustedOriginGuard,
     RequirePasswordChangedGuard,
     ConvitesSegurancaService,
+    PareamentoExtensaoService,
     DesafiosAutenticacaoService,
     NavegadoresService,
     SolicitacoesNavegadorService,

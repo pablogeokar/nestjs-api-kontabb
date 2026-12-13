@@ -97,3 +97,28 @@ export class AprovarSolicitacaoDto {
   @MaxLength(20)
   codigoVerificacao: string;
 }
+export class AutorizarPareamentoDto {
+  @ApiProperty({ description: 'ID da extensão do Chrome (32 letras a-p)' })
+  @IsString()
+  @Matches(/^[a-p]{32}$/)
+  extensaoId: string;
+
+  @ApiProperty({
+    description: 'base64url(sha256(verificador)), 43 caracteres',
+  })
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{43}$/)
+  desafio: string;
+}
+
+export class ResgatarPareamentoDto {
+  @ApiProperty({ description: 'Código de uso único recebido do painel' })
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{43}$/)
+  codigo: string;
+
+  @ApiProperty({ description: 'Verificador de 32 bytes em base64url' })
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{43}$/)
+  verificador: string;
+}
