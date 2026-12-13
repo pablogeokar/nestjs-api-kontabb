@@ -52,6 +52,39 @@ export class StaffSecurityService {
   }
 
   /**
+   * Garante a linha serializadora e a trava com FOR UPDATE até o fim da
+   * transação. Devolve o estado de segurança ou null se o usuário não existe.
+   * Toda emissão de sessão, aprovação, revogação e confirmação de TOTP chama
+   * este método antes de qualquer outra trava (ordem única, sem deadlock).
+   */
+  async travar(
+    tx: DbTransaction,
+    userId: string,
+  ): Promise<{
+    versaoSeguranca: number;
+    totpSegredoCifrado: string | null;
+    totpAtivadoEm: Date | null;
+    totpUltimoContador: number | null;
+  } | null> {
+    await tx.execute(sql`
+      INSERT INTO usuarios_seguranca (user_id)
+      SELECT id FROM ${user} WHERE id = ${userId}
+      ON CONFLICT (user_id) DO NOTHING
+    `);
+    const [row] = await tx
+      .select({
+        versaoSeguranca: usuariosSeguranca.versaoSeguranca,
+        totpSegredoCifrado: usuariosSeguranca.totpSegredoCifrado,
+        totpAtivadoEm: usuariosSeguranca.totpAtivadoEm,
+        totpUltimoContador: usuariosSeguranca.totpUltimoContador,
+      })
+      .from(usuariosSeguranca)
+      .where(eq(usuariosSeguranca.userId, userId))
+      .for('update');
+    return row ?? null;
+  }
+
+  /**
    * Apaga sessões de tipos novos (as EXTENSAO caem por cascade da origem) e
    * desafios pendentes. Sessões LEGADA nunca são tocadas.
    */

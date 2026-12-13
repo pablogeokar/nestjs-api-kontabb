@@ -256,6 +256,43 @@ export class MailService {
   }
 
   /**
+   * Aviso de segurança de navegadores/autenticador. Texto fixo escolhido pelo
+   * chamador: nunca inclui códigos, convites nem tokens. Melhor esforço.
+   */
+  async sendSecurityNoticeEmail(params: {
+    to: string | string[];
+    assunto: string;
+    texto: string;
+  }): Promise<boolean> {
+    const recipients = (Array.isArray(params.to) ? params.to : [params.to])
+      .map((email) => email.trim())
+      .filter((email) => email.length > 0);
+    if (recipients.length === 0) return false;
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'security_notice',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const bodyContent = `
+      <p style="font-size:20px;font-weight:700;color:#0B1F3A;">${esc(params.assunto)}</p>
+      <p style="color:#5F6B7A;line-height:1.6;">${esc(params.texto)}</p>
+      <p style="color:#8896A6;font-size:13px;">Se você não reconhece esta atividade, avise um administrador do Kontabb imediatamente.</p>
+    `;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: recipients.map((email) => ({ email })),
+      subject: `${params.assunto} — Kontabb`,
+      text: `${params.texto}\n\nSe você não reconhece esta atividade, avise um administrador do Kontabb imediatamente.\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.layout.wrap(bodyContent),
+    };
+    return this.sendEmail(payload, 'security_notice');
+  }
+
+  /**
    * Send notification when a payroll document (folha de pagamento) is uploaded via the RH module.
    */
   async sendFolhaPagamentoNotificationEmail(params: {

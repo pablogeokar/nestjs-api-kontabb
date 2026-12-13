@@ -96,3 +96,56 @@ describe('MailService - e-mail de boas-vindas', () => {
     }
   });
 });
+describe('MailService - aviso de segurança', () => {
+  it('não lança sem Mailtrap e não envia sem destinatário', async () => {
+    const { service, logger } = makeService({
+      APP_URL: 'https://app.kontabb.example',
+    });
+    await expect(
+      service.sendSecurityNoticeEmail({
+        to: 'staff@kontabb.example',
+        assunto: 'Novo navegador autorizado',
+        texto: 'Aviso.',
+      }),
+    ).resolves.toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith('mailtrap_not_configured', {
+      operation: 'security_notice',
+      result: 'skipped',
+    });
+    await expect(
+      service.sendSecurityNoticeEmail({ to: ['  '], assunto: 'A', texto: 'B' }),
+    ).resolves.toBe(false);
+  });
+
+  it('envia só o texto informado, escapando HTML', async () => {
+    const { service } = makeService({
+      APP_URL: 'https://app.kontabb.example',
+      MAILTRAP_API_TOKEN: 'token-teste',
+    });
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true });
+    global.fetch = fetchMock as never;
+    try {
+      await expect(
+        service.sendSecurityNoticeEmail({
+          to: ['a@kontabb.example', 'b@kontabb.example'],
+          assunto: 'Aviso <x>',
+          texto: 'Texto fixo.',
+        }),
+      ).resolves.toBe(true);
+      const [, request] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const payload = JSON.parse(request.body as string) as {
+        to: Array<{ email: string }>;
+        subject: string;
+        html: string;
+        text: string;
+      };
+      expect(payload.to).toHaveLength(2);
+      expect(payload.subject).toBe('Aviso <x> — Kontabb');
+      expect(payload.html).toContain('Aviso &lt;x&gt;');
+      expect(payload.text).toContain('Texto fixo.');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+});

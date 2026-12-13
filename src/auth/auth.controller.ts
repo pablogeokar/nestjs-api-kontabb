@@ -24,7 +24,9 @@ import { createHmac, randomBytes } from 'crypto';
 import type { Request, Response } from 'express';
 import { AuthService, type AuthorizedRequest } from './auth.service';
 import { ExtensionAccess } from './extension-access.decorator';
+import { StaffCookies } from './staff-cookies';
 import { StaffDevicePolicyConfig } from './staff-device-policy.config';
+import { StaffLoginService } from './staff-login.service';
 import { ChangePasswordDto, LoginDto } from './auth.dto';
 import { AuthGuard } from './auth.guard';
 import { SessionTokenService } from './session-token.service';
@@ -51,6 +53,8 @@ export class AuthController {
     private readonly mailService: MailService,
     private readonly clientesService: ClientesService,
     private readonly devicePolicy: StaffDevicePolicyConfig,
+    private readonly staffLogin: StaffLoginService,
+    private readonly staffCookies: StaffCookies,
   ) {
     this.secret = this.configService.getOrThrow<string>('BETTER_AUTH_SECRET');
     this.isProduction =
@@ -89,6 +93,19 @@ export class AuthController {
     const result = await this.authService.authenticateUser(email, password);
     if (!result) {
       throw new UnauthorizedException('Credenciais inválidas.');
+    }
+
+    // Staff do piloto: só entra por desafio (TOTP + navegador). Sem sessão, sem
+    // usuário e sem token cru na resposta; os demais seguem o fluxo abaixo.
+    if (this.staffLogin.exigeDesafio(result.id, result.role)) {
+      const desafio = await this.staffLogin.iniciarLogin(result.id, req);
+      this.staffCookies.definirPreauth(res, desafio.segredo, desafio.expiraEm);
+      res.setHeader('Cache-Control', 'no-store');
+      return {
+        status: 'AUTENTICACAO_PENDENTE' as const,
+        etapa: desafio.etapa,
+        expiraEm: desafio.expiraEm.toISOString(),
+      };
     }
 
     // Create a session

@@ -27,6 +27,8 @@ describe('login da extensão', () => {
       {} as never,
       {} as never,
       { isPilot } as never,
+      { exigeDesafio: () => false } as never,
+      {} as never,
     );
   });
 

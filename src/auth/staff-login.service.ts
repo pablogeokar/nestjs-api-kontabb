@@ -1,0 +1,769 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Request } from 'express';
+import QRCode from 'qrcode';
+import { AppLogger } from '../common/logger.service';
+import { RateLimitService } from '../common/rate-limit.service';
+import { buildTrustedOrigins } from '../common/trusted-origins';
+import { DatabaseService } from '../database/database.service';
+import {
+  session,
+  solicitacoesNavegador,
+  user,
+  usuariosSeguranca,
+} from '../database/schema';
+import { ConvitesSegurancaService } from './convites-seguranca.service';
+import { DesafiosAutenticacaoService } from './desafios-autenticacao.service';
+import { NavegadoresService } from './navegadores.service';
+import { generateToken, sha256Hex } from './security-tokens';
+import { isRequestOriginAllowed, isStaffRole } from './session-policy';
+import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
+import { auditarSeguranca } from './staff-audit';
+import {
+  StaffAvisosService,
+  type TipoAvisoTitular,
+} from './staff-avisos.service';
+import { StaffDevicePolicyConfig } from './staff-device-policy.config';
+import { erroHttp } from './staff-errors';
+import {
+  StaffSecurityService,
+  type DbTransaction,
+} from './staff-security.service';
+import { StaffTotpService } from './staff-totp.service';
+
+export const SESSAO_STAFF_TTL_MS = 8 * 60 * 60 * 1000;
+const MFA_LIMITE = 10;
+const MFA_JANELA_MS = 15 * 60 * 1000;
+
+export interface ContextoCliente {
+  ip: string | null;
+  userAgent: string | null;
+  /** Segredo do cookie de navegador apresentado, se houver. */
+  navegadorSecreto: string | null;
+}
+
+export interface UsuarioStaff {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+}
+
+export interface ResultadoAutenticado {
+  status: 'AUTENTICADO';
+  usuario: UsuarioStaff;
+  sessao: { token: string; expiraEm: Date };
+  navegador: { segredo: string; expiraEm: Date | null };
+}
+
+export interface ResultadoSolicitacaoPendente {
+  status: 'SOLICITACAO_PENDENTE';
+  expiraEm: Date;
+  codigoVerificacao: string;
+  segredoSolicitacao: string;
+}
+
+export type ResultadoLogin =
+  ResultadoAutenticado | ResultadoSolicitacaoPendente;
+
+interface Efeitos {
+  titular: TipoAvisoTitular[];
+  admins: boolean;
+}
+
+export interface OpcoesNavegador {
+  nomeNavegador?: string;
+  confirmarNavegador?: boolean;
+  /** Convite de navegador ainda não consumido (fluxo de verificação). */
+  conviteNavegador?: string;
+  /** Convite de ativação já consumido neste mesmo passo. */
+  conviteAtivacaoConsumido?: boolean;
+}
+
+const DESAFIO_INVALIDO = () =>
+  erroHttp(401, 'DESAFIO_INVALIDO', 'Desafio inválido ou expirado.');
+const SOLICITACAO_INVALIDA = () =>
+  erroHttp(401, 'SOLICITACAO_INVALIDA', 'Solicitação inválida ou expirada.');
+const CONVITE_INVALIDO = () =>
+  erroHttp(401, 'CONVITE_INVALIDO', 'Convite inválido ou expirado.');
+const ETAPA_TOTP_ATIVO = () =>
+  erroHttp(409, 'ETAPA_INVALIDA', 'O autenticador já está ativo.');
+
+/**
+ * Orquestra as transações do login de staff do piloto. Toda confirmação
+ * trava `usuarios_seguranca` primeiro (ordem única de travas), consome
+ * desafio, contador TOTP e convite e grava navegador/sessão/auditoria no
+ * mesmo commit. Cookies e avisos saem só depois do commit.
+ */
+@Injectable()
+export class StaffLoginService {
+  private readonly trustedOrigins: string[];
+
+  constructor(
+    private readonly database: DatabaseService,
+    config: ConfigService,
+    private readonly devicePolicy: StaffDevicePolicyConfig,
+    private readonly totp: StaffTotpService,
+    private readonly security: StaffSecurityService,
+    private readonly desafios: DesafiosAutenticacaoService,
+    private readonly convites: ConvitesSegurancaService,
+    private readonly navegadores: NavegadoresService,
+    private readonly solicitacoes: SolicitacoesNavegadorService,
+    private readonly rateLimit: RateLimitService,
+    private readonly logger: AppLogger,
+    private readonly avisos: StaffAvisosService,
+  ) {
+    this.trustedOrigins = buildTrustedOrigins({
+      appUrl: config.get<string>('APP_URL') ?? '',
+      isProduction: config.get<string>('NODE_ENV') === 'production',
+    });
+  }
+
+  /** Staff do piloto só entra por desafio. */
+  exigeDesafio(userId: string, role: string): boolean {
+    return isStaffRole(role) && this.devicePolicy.isPilot(userId);
+  }
+
+  exigirOrigemConfiavel(request: Pick<Request, 'headers'>): void {
+    if (!isRequestOriginAllowed(request, this.trustedOrigins)) {
+      throw erroHttp(403, 'ORIGEM_NAO_AUTORIZADA', 'Origem não autorizada.');
+    }
+  }
+
+  /** Pós-senha: cria o desafio de 5 minutos. Sem sessão, sem usuário. */
+  async iniciarLogin(
+    userId: string,
+    request: Pick<Request, 'headers'>,
+  ): Promise<{
+    etapa: 'ATIVACAO_TOTP' | 'TOTP';
+    segredo: string;
+    expiraEm: Date;
+  }> {
+    this.exigirOrigemConfiavel(request);
+    const [seg] = await this.database.db
+      .select({
+        versao: usuariosSeguranca.versaoSeguranca,
+        totp: usuariosSeguranca.totpSegredoCifrado,
+      })
+      .from(usuariosSeguranca)
+      .where(eq(usuariosSeguranca.userId, userId))
+      .limit(1);
+    const desafio = await this.desafios.criar(userId, seg?.versao ?? 1);
+    return {
+      etapa: seg?.totp ? 'TOTP' : 'ATIVACAO_TOTP',
+      segredo: desafio.segredo,
+      expiraEm: desafio.expiraEm,
+    };
+  }
+
+  /** Valida o convite de ativação (sem consumir) e devolve URI e QR do segredo. */
+  async iniciarAtivacao(
+    preauth: string | null,
+    convite: string,
+  ): Promise<{ otpauthUri: string; qrCode: string }> {
+    const desafio = await this.carregarDesafio(preauth);
+    await this.limitar(desafio.userId, 'mfa-ativacao');
+    const [dados] = await this.database.db
+      .select({
+        email: user.email,
+        role: user.role,
+        totp: usuariosSeguranca.totpSegredoCifrado,
+        versao: usuariosSeguranca.versaoSeguranca,
+      })
+      .from(user)
+      .leftJoin(usuariosSeguranca, eq(usuariosSeguranca.userId, user.id))
+      .where(eq(user.id, desafio.userId))
+      .limit(1);
+    if (
+      !dados ||
+      !this.exigeDesafio(desafio.userId, dados.role) ||
+      (dados.versao ?? 1) !== desafio.versaoSeguranca
+    ) {
+      throw DESAFIO_INVALIDO();
+    }
+    if (dados.totp) throw ETAPA_TOTP_ATIVO();
+    const valido = await this.convites.validar(
+      desafio.userId,
+      ['ATIVACAO_TOTP'],
+      convite,
+    );
+    if (!valido) throw CONVITE_INVALIDO();
+    const segredo = this.totp.gerarSegredo();
+    const vinculado = await this.desafios.definirAtivacao(desafio.id, {
+      segredoTotpPendenteCifrado: this.totp.cifrarSegredo(
+        segredo,
+        desafio.userId,
+      ),
+      conviteId: valido.id,
+    });
+    if (!vinculado) throw DESAFIO_INVALIDO();
+    const otpauthUri = this.totp.montarOtpauthUri(segredo, dados.email);
+    return { otpauthUri, qrCode: await QRCode.toDataURL(otpauthUri) };
+  }
+
+  async confirmarAtivacao(
+    preauth: string | null,
+    dados: { codigo: string } & OpcoesNavegador,
+    ctx: ContextoCliente,
+  ): Promise<ResultadoLogin> {
+    const desafio = await this.carregarDesafio(preauth);
+    await this.limitar(desafio.userId, 'mfa-conta');
+    await this.contarTentativa(desafio.id);
+    const efeitos: Efeitos = { titular: [], admins: false };
+    const resultado = await this.database.db.transaction(async (tx) => {
+      const seg = await this.security.travar(tx, desafio.userId);
+      const usuario = await this.carregarUsuarioPiloto(tx, desafio.userId);
+      if (!seg || seg.versaoSeguranca !== desafio.versaoSeguranca) {
+        throw DESAFIO_INVALIDO();
+      }
+      if (seg.totpSegredoCifrado) throw ETAPA_TOTP_ATIVO();
+      if (!desafio.segredoTotpPendenteCifrado || !desafio.conviteId) {
+        throw erroHttp(
+          409,
+          'ETAPA_INVALIDA',
+          'Inicie a ativação com o convite.',
+        );
+      }
+      await this.exigirConfirmacaoDeNavegador(tx, usuario, dados, ctx);
+      const segredo = this.totp.decifrarSegredo(
+        desafio.segredoTotpPendenteCifrado,
+        usuario.id,
+      );
+      const aceito = this.totp.verificarCodigo(segredo, dados.codigo);
+      if (!aceito) {
+        throw erroHttp(401, 'CODIGO_INVALIDO', 'Código inválido.');
+      }
+      if (!(await this.desafios.consumir(tx, desafio.id))) {
+        throw DESAFIO_INVALIDO();
+      }
+      const conviteConsumido = await this.convites.consumirPorId(
+        tx,
+        usuario.id,
+        desafio.conviteId,
+        'ATIVACAO_TOTP',
+      );
+      if (!conviteConsumido) throw CONVITE_INVALIDO();
+      const ativados = await tx
+        .update(usuariosSeguranca)
+        .set({
+          totpSegredoCifrado: desafio.segredoTotpPendenteCifrado,
+          totpAtivadoEm: new Date(),
+          totpUltimoContador: aceito.contador,
+        })
+        .where(
+          and(
+            eq(usuariosSeguranca.userId, usuario.id),
+            isNull(usuariosSeguranca.totpSegredoCifrado),
+          ),
+        )
+        .returning({ userId: usuariosSeguranca.userId });
+      if (ativados.length === 0) throw ETAPA_TOTP_ATIVO();
+      await auditarSeguranca(tx, {
+        atorUserId: usuario.id,
+        acao: 'TOTP_ATIVADO',
+        entidadeTipo: 'usuario',
+        entidadeId: usuario.id,
+        dados: { finalidade: 'ATIVACAO_TOTP' },
+      });
+      efeitos.titular.push('TOTP_ATIVADO');
+      return this.concluirAutenticacao(
+        tx,
+        usuario,
+        seg.versaoSeguranca,
+        { ...dados, conviteAtivacaoConsumido: true },
+        ctx,
+        efeitos,
+      );
+    });
+    this.dispararEfeitos(desafio.userId, efeitos, resultado);
+    return resultado;
+  }
+
+  async verificar(
+    preauth: string | null,
+    dados: { codigo: string } & OpcoesNavegador,
+    ctx: ContextoCliente,
+  ): Promise<ResultadoLogin> {
+    const desafio = await this.carregarDesafio(preauth);
+    await this.limitar(desafio.userId, 'mfa-conta');
+    await this.contarTentativa(desafio.id);
+    const efeitos: Efeitos = { titular: [], admins: false };
+    const resultado = await this.database.db.transaction(async (tx) => {
+      const seg = await this.security.travar(tx, desafio.userId);
+      const usuario = await this.carregarUsuarioPiloto(tx, desafio.userId);
+      if (!seg || seg.versaoSeguranca !== desafio.versaoSeguranca) {
+        throw DESAFIO_INVALIDO();
+      }
+      if (!seg.totpSegredoCifrado) {
+        throw erroHttp(409, 'ETAPA_INVALIDA', 'Ative o autenticador primeiro.');
+      }
+      await this.exigirConfirmacaoDeNavegador(tx, usuario, dados, ctx);
+      await this.verificarEConsumirTotp(
+        tx,
+        usuario.id,
+        seg.totpSegredoCifrado,
+        dados.codigo,
+        401,
+      );
+      if (!(await this.desafios.consumir(tx, desafio.id))) {
+        throw DESAFIO_INVALIDO();
+      }
+      return this.concluirAutenticacao(
+        tx,
+        usuario,
+        seg.versaoSeguranca,
+        dados,
+        ctx,
+        efeitos,
+      );
+    });
+    this.dispararEfeitos(desafio.userId, efeitos, resultado);
+    return resultado;
+  }
+
+  /** Reautenticação de sessão web: mesma proteção anti-reuso do TOTP. */
+  async reautenticar(
+    ator: { userId: string; sessionId: string },
+    codigo: string,
+  ): Promise<{ mfaConfirmadoEm: Date }> {
+    await this.limitar(ator.userId, 'mfa-conta');
+    return this.database.db.transaction(async (tx) => {
+      const seg = await this.security.travar(tx, ator.userId);
+      if (!seg?.totpSegredoCifrado) {
+        throw erroHttp(409, 'ETAPA_INVALIDA', 'Autenticador não ativado.');
+      }
+      const [atual] = await tx
+        .select({ id: session.id })
+        .from(session)
+        .where(
+          and(
+            eq(session.id, ator.sessionId),
+            eq(session.userId, ator.userId),
+            eq(session.tipo, 'WEB_STAFF'),
+            eq(session.versaoSeguranca, seg.versaoSeguranca),
+            gt(session.expiresAt, new Date()),
+          ),
+        )
+        .limit(1);
+      if (!atual) {
+        throw erroHttp(401, 'SESSAO_INVALIDA', 'Sessão inválida ou expirada.');
+      }
+      await this.verificarEConsumirTotp(
+        tx,
+        ator.userId,
+        seg.totpSegredoCifrado,
+        codigo,
+        400,
+      );
+      const agora = new Date();
+      await tx
+        .update(session)
+        .set({ mfaConfirmadoEm: agora })
+        .where(eq(session.id, ator.sessionId));
+      await auditarSeguranca(tx, {
+        atorUserId: ator.userId,
+        acao: 'MFA_REAUTENTICADO',
+        entidadeTipo: 'sessao',
+        entidadeId: ator.sessionId,
+        dados: {},
+      });
+      return { mfaConfirmadoEm: agora };
+    });
+  }
+
+  /**
+   * Conclusão da solicitação pelo cookie dela. APROVADA emite a sessão;
+   * PENDENTE de ADMIN com convite de navegador aprova e conclui no mesmo
+   * commit; demais estados nunca dão acesso.
+   */
+  async concluirSolicitacao(
+    segredo: string | null,
+    conviteVerificacao: string | undefined,
+    ctx: ContextoCliente,
+  ): Promise<ResultadoAutenticado> {
+    if (!segredo) throw SOLICITACAO_INVALIDA();
+    const base = await this.solicitacoes.buscarPorSegredo(segredo);
+    if (!base) throw SOLICITACAO_INVALIDA();
+    const efeitos: Efeitos = { titular: [], admins: false };
+    const resultado = await this.database.db.transaction(async (tx) => {
+      // Ordem de travas: linha de segurança do titular, depois a solicitação.
+      const seg = await this.security.travar(tx, base.userId);
+      const [sol] = await tx
+        .select()
+        .from(solicitacoesNavegador)
+        .where(eq(solicitacoesNavegador.id, base.id))
+        .for('update');
+      if (!seg || !sol) throw SOLICITACAO_INVALIDA();
+      const usuario = await this.carregarUsuarioPiloto(tx, sol.userId);
+      const agora = new Date();
+      if (sol.expiraEm.getTime() <= agora.getTime()) {
+        throw SOLICITACAO_INVALIDA();
+      }
+      if (sol.estado === 'APROVADA' && sol.navegadorId) {
+        const navegador = await this.navegadores.buscarVigente(
+          tx,
+          usuario.id,
+          usuario.role,
+          sol.navegadorId,
+        );
+        if (!navegador) {
+          throw erroHttp(
+            401,
+            'NAVEGADOR_INVALIDO',
+            'Navegador não autorizado.',
+          );
+        }
+        const consumidas = await tx
+          .update(solicitacoesNavegador)
+          .set({ estado: 'CONSUMIDA', consumidaEm: agora })
+          .where(
+            and(
+              eq(solicitacoesNavegador.id, sol.id),
+              eq(solicitacoesNavegador.estado, 'APROVADA'),
+            ),
+          )
+          .returning({ id: solicitacoesNavegador.id });
+        if (consumidas.length === 0) throw SOLICITACAO_INVALIDA();
+        return this.emitirSessao(
+          tx,
+          usuario,
+          seg.versaoSeguranca,
+          { id: navegador.id, segredo, expiraEm: navegador.expiraEm },
+          ctx,
+        );
+      }
+      if (sol.estado !== 'PENDENTE') throw SOLICITACAO_INVALIDA();
+      if (!conviteVerificacao) {
+        throw erroHttp(
+          409,
+          'SOLICITACAO_PENDENTE',
+          'Solicitação aguardando aprovação.',
+        );
+      }
+      // Verificação extra: só ADMIN com autenticador ativo e convite de navegador.
+      if (usuario.role !== 'ADMIN' || !seg.totpSegredoCifrado) {
+        throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
+      }
+      const convite = await this.convites.consumir(
+        tx,
+        usuario.id,
+        ['CADASTRO_NAVEGADOR'],
+        conviteVerificacao,
+      );
+      if (!convite) throw CONVITE_INVALIDO();
+      const aprovadas = await tx
+        .update(solicitacoesNavegador)
+        .set({
+          estado: 'CONSUMIDA',
+          aprovadorId: usuario.id,
+          viaAprovacao: 'CONVITE',
+          decididaEm: agora,
+          consumidaEm: agora,
+        })
+        .where(
+          and(
+            eq(solicitacoesNavegador.id, sol.id),
+            eq(solicitacoesNavegador.estado, 'PENDENTE'),
+          ),
+        )
+        .returning({ id: solicitacoesNavegador.id });
+      if (aprovadas.length === 0) {
+        throw erroHttp(
+          409,
+          'SOLICITACAO_INDISPONIVEL',
+          'Solicitação indisponível.',
+        );
+      }
+      const navegador = await this.navegadores.criar(tx, {
+        userId: usuario.id,
+        role: usuario.role,
+        nome: sol.nome,
+        segredoHash: sol.segredoHash,
+        criadoVia: 'CONVITE',
+        atorUserId: usuario.id,
+        solicitacaoId: sol.id,
+      });
+      await tx
+        .update(solicitacoesNavegador)
+        .set({ navegadorId: navegador.id })
+        .where(eq(solicitacoesNavegador.id, sol.id));
+      await auditarSeguranca(tx, {
+        atorUserId: usuario.id,
+        acao: 'NAVEGADOR_APROVADO',
+        entidadeTipo: 'solicitacao_navegador',
+        entidadeId: sol.id,
+        dados: {
+          solicitacaoId: sol.id,
+          navegadorId: navegador.id,
+          via: 'CONVITE',
+          status: 'APROVADA',
+        },
+      });
+      efeitos.titular.push('NAVEGADOR_CADASTRADO');
+      return this.emitirSessao(
+        tx,
+        usuario,
+        seg.versaoSeguranca,
+        { id: navegador.id, segredo, expiraEm: navegador.expiraEm },
+        ctx,
+      );
+    });
+    this.dispararEfeitos(base.userId, efeitos, resultado);
+    return resultado;
+  }
+
+  // ───────────────────────── internos ─────────────────────────
+
+  private async carregarDesafio(preauth: string | null) {
+    const desafio = preauth ? await this.desafios.buscar(preauth) : null;
+    if (!desafio) throw DESAFIO_INVALIDO();
+    return desafio;
+  }
+
+  /** Limite por conta: sobrevive à abertura de novos desafios. */
+  private async limitar(userId: string, prefixo: string): Promise<void> {
+    await this.rateLimit.consume({
+      key: `${prefixo}:${userId}`,
+      limit: MFA_LIMITE,
+      windowMs: MFA_JANELA_MS,
+    });
+  }
+
+  private async contarTentativa(desafioId: string): Promise<void> {
+    if (!(await this.desafios.registrarTentativa(desafioId))) {
+      throw DESAFIO_INVALIDO();
+    }
+  }
+
+  /** Revalida conta (staff do piloto) dentro da transação. */
+  private async carregarUsuarioPiloto(
+    tx: DbTransaction,
+    userId: string,
+  ): Promise<UsuarioStaff> {
+    const [usuario] = await tx
+      .select({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      })
+      .from(user)
+      .where(eq(user.id, userId))
+      .limit(1);
+    if (!usuario || !this.exigeDesafio(usuario.id, usuario.role)) {
+      throw DESAFIO_INVALIDO();
+    }
+    return usuario;
+  }
+
+  /**
+   * Verifica o código e grava o contador aceito com
+   * `UPDATE ... WHERE ultimo IS NULL OR ultimo < contador`: o mesmo intervalo
+   * não vale duas vezes, mesmo em confirmações paralelas.
+   */
+  private async verificarEConsumirTotp(
+    tx: DbTransaction,
+    userId: string,
+    segredoCifrado: string,
+    codigo: string,
+    statusErro: 400 | 401,
+  ): Promise<void> {
+    const segredo = this.totp.decifrarSegredo(segredoCifrado, userId);
+    const aceito = this.totp.verificarCodigo(segredo, codigo);
+    if (!aceito) {
+      throw erroHttp(statusErro, 'CODIGO_INVALIDO', 'Código inválido.');
+    }
+    const gravados = await tx
+      .update(usuariosSeguranca)
+      .set({ totpUltimoContador: aceito.contador })
+      .where(
+        and(
+          eq(usuariosSeguranca.userId, userId),
+          or(
+            isNull(usuariosSeguranca.totpUltimoContador),
+            sql`${usuariosSeguranca.totpUltimoContador} < ${aceito.contador}`,
+          ),
+        ),
+      )
+      .returning({ userId: usuariosSeguranca.userId });
+    if (gravados.length === 0) {
+      throw erroHttp(statusErro, 'CODIGO_INVALIDO', 'Código inválido.');
+    }
+  }
+
+  /** Navegador desconhecido exige confirmação explícita antes de gastar o TOTP. */
+  private async exigirConfirmacaoDeNavegador(
+    tx: DbTransaction,
+    usuario: UsuarioStaff,
+    dados: OpcoesNavegador,
+    ctx: ContextoCliente,
+  ): Promise<void> {
+    if (dados.confirmarNavegador === true) return;
+    const conhecido = ctx.navegadorSecreto
+      ? await this.navegadores.buscarConhecido(
+          tx,
+          usuario.id,
+          usuario.role,
+          ctx.navegadorSecreto,
+        )
+      : null;
+    if (!conhecido) {
+      throw erroHttp(
+        400,
+        'CONFIRMACAO_NAVEGADOR_NECESSARIA',
+        'Confirme o cadastro deste navegador.',
+      );
+    }
+  }
+
+  /**
+   * Decisão de navegador depois do TOTP: conhecido → sessão; primeiro cadastro
+   * (marco singleton + convite) → navegador e sessão; senão → solicitação.
+   */
+  private async concluirAutenticacao(
+    tx: DbTransaction,
+    usuario: UsuarioStaff,
+    versao: number,
+    dados: OpcoesNavegador,
+    ctx: ContextoCliente,
+    efeitos: Efeitos,
+  ): Promise<ResultadoLogin> {
+    if (ctx.navegadorSecreto) {
+      const conhecido = await this.navegadores.buscarConhecido(
+        tx,
+        usuario.id,
+        usuario.role,
+        ctx.navegadorSecreto,
+      );
+      if (conhecido) {
+        return this.emitirSessao(
+          tx,
+          usuario,
+          versao,
+          {
+            id: conhecido.id,
+            segredo: ctx.navegadorSecreto,
+            expiraEm: conhecido.expiraEm,
+          },
+          ctx,
+        );
+      }
+    }
+    const nome = this.nomeDoNavegador(dados.nomeNavegador);
+    const temConvite =
+      dados.conviteAtivacaoConsumido === true || !!dados.conviteNavegador;
+    if (temConvite && dados.confirmarNavegador === true) {
+      let conviteId: string | null = null;
+      if (!dados.conviteAtivacaoConsumido && dados.conviteNavegador) {
+        const valido = await this.convites.validar(
+          usuario.id,
+          ['CADASTRO_NAVEGADOR'],
+          dados.conviteNavegador,
+          tx,
+        );
+        if (!valido) throw CONVITE_INVALIDO();
+        conviteId = valido.id;
+      }
+      const navegadorId = randomUUID();
+      if (
+        await this.navegadores.reivindicarPrimeiro(tx, navegadorId, usuario.id)
+      ) {
+        if (conviteId) {
+          const consumido = await this.convites.consumirPorId(
+            tx,
+            usuario.id,
+            conviteId,
+            'CADASTRO_NAVEGADOR',
+          );
+          if (!consumido) throw CONVITE_INVALIDO();
+        }
+        const segredo = generateToken();
+        const navegador = await this.navegadores.criar(tx, {
+          id: navegadorId,
+          userId: usuario.id,
+          role: usuario.role,
+          nome,
+          segredoHash: sha256Hex(segredo),
+          criadoVia: 'PRIMEIRO',
+          atorUserId: usuario.id,
+        });
+        efeitos.titular.push('NAVEGADOR_CADASTRADO');
+        return this.emitirSessao(
+          tx,
+          usuario,
+          versao,
+          { id: navegador.id, segredo, expiraEm: navegador.expiraEm },
+          ctx,
+        );
+      }
+    }
+    const solicitacao = await this.solicitacoes.criar(tx, {
+      userId: usuario.id,
+      nome,
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+    });
+    efeitos.admins = true;
+    return {
+      status: 'SOLICITACAO_PENDENTE',
+      expiraEm: solicitacao.expiraEm,
+      codigoVerificacao: solicitacao.codigo,
+      segredoSolicitacao: solicitacao.segredo,
+    };
+  }
+
+  private async emitirSessao(
+    tx: DbTransaction,
+    usuario: UsuarioStaff,
+    versao: number,
+    navegador: { id: string; segredo: string; expiraEm: Date | null },
+    ctx: ContextoCliente,
+  ): Promise<ResultadoAutenticado> {
+    const token = generateToken();
+    const agora = new Date();
+    const expiraEm = new Date(agora.getTime() + SESSAO_STAFF_TTL_MS);
+    await tx.insert(session).values({
+      id: randomBytes(16).toString('hex'),
+      tipo: 'WEB_STAFF',
+      tokenHash: sha256Hex(token),
+      userId: usuario.id,
+      expiresAt: expiraEm,
+      ipAddress: ctx.ip,
+      userAgent: ctx.userAgent,
+      versaoSeguranca: versao,
+      mfaConfirmadoEm: agora,
+      navegadorId: navegador.id,
+    });
+    await this.navegadores.registrarLogin(tx, navegador.id);
+    return {
+      status: 'AUTENTICADO',
+      usuario,
+      sessao: { token, expiraEm },
+      navegador: { segredo: navegador.segredo, expiraEm: navegador.expiraEm },
+    };
+  }
+
+  private nomeDoNavegador(nome: string | undefined): string {
+    const limpo = nome?.trim();
+    if (limpo) return limpo.slice(0, 80);
+    return `Navegador de ${new Date().toISOString().slice(0, 10)}`;
+  }
+
+  /** Depois do commit: log só com ids e avisos em melhor esforço. */
+  private dispararEfeitos(
+    userId: string,
+    efeitos: Efeitos,
+    resultado: ResultadoLogin,
+  ): void {
+    if (resultado.status === 'AUTENTICADO') {
+      this.logger.info('staff_login', {
+        userId,
+        role: resultado.usuario.role,
+      });
+    }
+    for (const tipo of efeitos.titular) this.avisos.avisarTitular(userId, tipo);
+    if (efeitos.admins) this.avisos.avisarAdminsSolicitacao(userId);
+  }
+}
