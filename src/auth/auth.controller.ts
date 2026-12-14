@@ -24,6 +24,7 @@ import { createHmac, randomBytes } from 'crypto';
 import type { Request, Response } from 'express';
 import { AuthService, type AuthorizedRequest } from './auth.service';
 import { ExtensionAccess } from './extension-access.decorator';
+import { isStaffRole } from './session-policy';
 import { StaffCookies } from './staff-cookies';
 import { ProtecaoContaService } from './protecao-conta.service';
 import { StaffLoginService } from './staff-login.service';
@@ -95,13 +96,31 @@ export class AuthController {
       throw new UnauthorizedException('Credenciais inválidas.');
     }
 
-    // Staff do piloto: só entra por desafio (TOTP + navegador). Sem sessão, sem
-    // usuário e sem token cru na resposta; os demais seguem o fluxo abaixo.
     const etapa = await this.staffLogin.etapaDeLogin(result.id, result.role);
     if (etapa) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (etapa === 'TOTP' && isStaffRole(result.role)) {
+        const login = await this.staffLogin.entrarComNavegador(
+          result.id,
+          req,
+          this.staffCookies.contexto(req),
+        );
+        if (login) {
+          this.staffCookies.limparPreauth(res);
+          this.staffCookies.definirLogin(res, login);
+          this.logger.info('user_login', {
+            userId: login.usuario.id,
+            role: login.usuario.role,
+          });
+          return {
+            status: login.status,
+            user: login.usuario,
+            session: { expiraEm: login.sessao.expiraEm.toISOString() },
+          };
+        }
+      }
       const desafio = await this.staffLogin.iniciarLogin(result.id, etapa, req);
       this.staffCookies.definirPreauth(res, desafio.segredo, desafio.expiraEm);
-      res.setHeader('Cache-Control', 'no-store');
       return {
         status: 'AUTENTICACAO_PENDENTE' as const,
         etapa: desafio.etapa,

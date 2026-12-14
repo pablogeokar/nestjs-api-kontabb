@@ -75,3 +75,10 @@ export class ChangePasswordDto {
   @MinLength(6)
   password: string;
 }
+
+export class AtivacaoInicialDto {
+  @ApiProperty({ description: 'Senha atual do administrador' })
+  @IsString()
+  @Length(1, 200)
+  senha: string;
+}

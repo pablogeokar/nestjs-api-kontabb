@@ -44,6 +44,7 @@ export class DesafiosAutenticacaoService {
     userId: string,
     versaoSeguranca: number,
     finalidade: FinalidadeDesafio = 'LOGIN_STAFF',
+    executor: Pick<DbTransaction, 'insert'> = this.database.db,
   ): Promise<{ id: string; segredo: string; expiraEm: Date }> {
     const segredo = generateToken();
     const ttl =
@@ -51,7 +52,7 @@ export class DesafiosAutenticacaoService {
         ? DESAFIO_ATIVACAO_CLIENTE_TTL_MS
         : DESAFIO_TTL_MS;
     const expiraEm = new Date(Date.now() + ttl);
-    const [row] = await this.database.db
+    const [row] = await executor
       .insert(desafiosAutenticacao)
       .values({
         finalidade,

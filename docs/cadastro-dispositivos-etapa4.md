@@ -26,6 +26,12 @@ Nenhum comando ou resposta abaixo deve ser copiado para chat, ticket ou log com 
 
 ## 2. Operação
 
+### Login da equipe em navegador cadastrado
+
+Após validar a senha de ADMIN ou COLABORADOR com autenticador ativo, `POST /api/auth/login` confere o cookie de navegador da própria conta. Com cadastro vigente, retorna `AUTENTICADO`, emite a sessão `WEB_STAFF` vinculada ao navegador e atualiza o último login. A sessão começa com `mfa_confirmado_em` nulo. Ações que exigem confirmação recente continuam pedindo o código. Sair encerra a sessão e mantém o cadastro do navegador.
+
+Sem o cookie correspondente, inclusive após revogação ou vencimento, o login passa pela etapa `TOTP` e pelo fluxo de aprovação de navegador. A ativação inicial, o login de CLIENTE e a extensão mantêm seus fluxos anteriores.
+
 ### 2.1 Habilitar a segurança de um staff (presencial)
 `POST /api/admin/usuarios/:id/habilitar-seguranca` (sem corpo). Exige sessão web de ADMIN com TOTP confirmado nos últimos 5 minutos e origem confiável. COLABORADOR recebe `403 SEM_PERMISSAO`; sem TOTP recente, `403 MFA_RECENTE_NECESSARIO`.
 - Alvo: ADMIN ou COLABORADOR, diferente do próprio ator e sem autenticador ativo (`404 USUARIO_NAO_ELEGIVEL`, `400 HABILITACAO_PROPRIA`, `409 SEGURANCA_JA_ATIVA`).
@@ -33,7 +39,18 @@ Nenhum comando ou resposta abaixo deve ser copiado para chat, ticket ou log com 
 - Resposta (`Cache-Control: no-store`): `{ convite, expiraEm }`. **O segredo TOTP não passa pelo ADMIN**: nasce na máquina da pessoa, que digita o convite no login (maiúsculas, hífen e espaços são tolerados).
 - Efeito imediato, sem reiniciar a API: o login da conta passa a pedir ativação e a sessão `LEGADA` dela responde `401 SESSAO_LEGADA_NAO_PERMITIDA`.
 - `GET /api/admin/usuarios` passa a devolver `segurancaAtiva` (autenticador ativo) e `exigida` (config ou coluna) por usuário.
-- `pnpm seguranca:staff` continua como contingência, sem mudança.
+- A listagem também retorna `podeConvidarStaff` no nível da paginação (sessão de ADMIN `WEB_STAFF`). O painel oculta a ação na própria conta e em sessões antigas, inclusive após criar um usuário. A confirmação recente é do administrador que emite o convite.
+
+#### Primeira ativação por e-mail
+
+Quando ainda não há ADMIN com autenticador ativo nem registro em `navegadores_primeiro_cadastro`, a listagem indica `podeAtivarPrimeiroAdmin: true` para o administrador com sessão legada. A API precisa da chave `STAFF_TOTP_ENCRYPTION_KEY` e do envio de e-mail configurados. Não é necessário colocar a conta no piloto.
+
+1. Em **Usuários → Ativar minha segurança**, confirme sua senha e clique em **Enviar instruções por e-mail**. A rota `POST /api/admin/usuarios/primeiro-admin/enviar` recebe apenas `senha`, exige ADMIN e origem confiável e usa o e-mail cadastrado da própria conta. Retorna apenas a validade e define o cookie de pré-autenticação.
+2. Na mesma janela, digite o código de uso único recebido. Há 5 minutos para concluir tudo. Cada conta pode pedir um envio por minuto e cinco por hora. Um novo envio substitui o código inicial anterior.
+3. Leia o QR Code com o aplicativo autenticador, informe os seis dígitos e confirme o cadastro do navegador. A exigência de proteção, o autenticador e o navegador são gravados juntos. Abandonar o processo ou falhar na entrega do e-mail não bloqueia a conta.
+4. A primeira confirmação bem-sucedida encerra essa opção para todos. O ADMIN já pode convidar os demais pela listagem. A revogação de navegadores não reabre a ativação inicial. Para recuperação ou ambiente já sob exigência sem acesso ao painel, use o [procedimento operacional da etapa 3](cadastro-dispositivos-etapa3.md).
+
+Para testar com dois administradores sem autenticador, compile a API e rode `E2E_PRIMEIRO_ADMIN=1 pnpm test:e2e:etapa4 primeiro-admin` em `web` com o banco local de testes. O servidor de e-mail é simulado.
 
 ### 2.2 Ativação do CLIENTE e empresa obrigatória
 Rotas `auth/cliente/protecao/*` e `admin/clientes/:id/protecao-obrigatoria` (detalhes e códigos de erro no código e no Swagger). Resumo: o cliente abre a ativação logado (`abrir`, com a senha) ou é levado a ela no login quando a empresa é obrigatória; confirma o código enviado ao e-mail real da empresa (`clientes.emails[0]`), lê o QR do autenticador, confirma o TOTP e recebe os 10 códigos de recuperação uma única vez. A máquina vira confiável sem prazo. Marcar a empresa envia o e-mail de instruções; desmarcar não desativa quem já ativou.

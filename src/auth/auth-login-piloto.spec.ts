@@ -6,6 +6,8 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
   const consume = jest.fn();
   const info = jest.fn();
   const etapaDeLogin = jest.fn();
+  const entrarComNavegador = jest.fn();
+  const definirLogin = jest.fn();
   const iniciarLogin = jest.fn();
   const definirPreauth = jest.fn();
   const isFirstLogin = jest.fn();
@@ -28,8 +30,13 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
       {} as never,
       { isFirstLogin, isClientSuspended } as never,
       { contaStaffExigida: () => Promise.resolve(false) } as never,
-      { etapaDeLogin, iniciarLogin } as never,
-      { definirPreauth } as never,
+      { etapaDeLogin, iniciarLogin, entrarComNavegador } as never,
+      {
+        definirPreauth,
+        contexto: () => ({}),
+        limparPreauth: jest.fn(),
+        definirLogin,
+      } as never,
     );
   });
 
@@ -69,6 +76,31 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
     expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
     expect(JSON.stringify(info.mock.calls)).not.toContain('segredo-do-desafio');
   });
+
+  it.each(['ADMIN', 'COLABORADOR'])(
+    '%s conhecido recebe sessão sem expor segredos ou emitir desafio',
+    async (role) => {
+      const usuario = { id: 'u1', name: 'Staff', email: body.email, role };
+      const expiraEm = new Date('2030-01-01T00:00:00.000Z');
+      authenticateUser.mockResolvedValue(usuario);
+      etapaDeLogin.mockResolvedValue('TOTP');
+      const login = {
+        status: 'AUTENTICADO',
+        usuario,
+        sessao: { token: 'privado', expiraEm },
+        navegador: { segredo: 'privado', expiraEm: null },
+      };
+      entrarComNavegador.mockResolvedValueOnce(login);
+      expect(await controller.login(body, request, res as never)).toEqual({
+        status: 'AUTENTICADO',
+        user: usuario,
+        session: { expiraEm: expiraEm.toISOString() },
+      });
+      expect(definirLogin).toHaveBeenCalledWith(res, login);
+      expect(iniciarLogin).not.toHaveBeenCalled();
+      expect(createSession).not.toHaveBeenCalled();
+    },
+  );
 
   it('conta fora do piloto mantém o login atual, inclusive o token opt-in', async () => {
     authenticateUser.mockResolvedValue({
@@ -128,6 +160,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
         expiraEm: expiraEm.toISOString(),
       });
       expect(createSession).not.toHaveBeenCalled();
+      expect(entrarComNavegador).not.toHaveBeenCalled();
       expect(iniciarLogin).toHaveBeenCalledWith('c2', etapa, request);
       expect(JSON.stringify(result)).not.toContain('token');
     },
@@ -138,6 +171,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
       'Credenciais inválidas.',
     );
     expect(etapaDeLogin).not.toHaveBeenCalled();
+    expect(entrarComNavegador).not.toHaveBeenCalled();
     expect(iniciarLogin).not.toHaveBeenCalled();
   });
 });

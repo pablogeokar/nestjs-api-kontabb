@@ -226,6 +226,7 @@ async function main() {
           empresas.set(u.id, empresa.id);
         }
       }
+      if (process.env.E2E_PRIMEIRO_ADMIN === '1') return;
       // ADMIN confiável: autenticador ativo, sob a exigência pela coluna e com
       // navegador inserido direto (não toca o marco do primeiro cadastro).
       await tx.insert(usuariosSeguranca).values({

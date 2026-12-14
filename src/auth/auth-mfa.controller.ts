@@ -25,7 +25,6 @@ import { AnyRole } from './roles.decorator';
 import { StaffCookies } from './staff-cookies';
 import {
   StaffLoginService,
-  type ContextoCliente,
   type ResultadoAutenticado,
   type ResultadoLogin,
 } from './staff-login.service';
@@ -80,7 +79,7 @@ export class AuthMfaController {
     const resultado = await this.staffLogin.confirmarAtivacao(
       this.cookies.ler(req, this.cookies.nomePreauth),
       body,
-      this.contexto(req),
+      this.cookies.contexto(req),
     );
     return this.responder(res, resultado);
   }
@@ -98,7 +97,7 @@ export class AuthMfaController {
     const resultado = await this.staffLogin.verificar(
       this.cookies.ler(req, this.cookies.nomePreauth),
       body,
-      this.contexto(req),
+      this.cookies.contexto(req),
     );
     return this.responder(res, resultado);
   }
@@ -120,7 +119,7 @@ export class AuthMfaController {
     const resultado = await this.staffLogin.concluirSolicitacao(
       this.cookies.ler(req, this.cookies.nomeSolicitacao),
       body.conviteVerificacao,
-      this.contexto(req),
+      this.cookies.contexto(req),
     );
     return this.responder(res, resultado);
   }
@@ -155,15 +154,6 @@ export class AuthMfaController {
     return { mfaConfirmadoEm: resultado.mfaConfirmadoEm.toISOString() };
   }
 
-  private contexto(req: Request): ContextoCliente {
-    const userAgent = req.headers['user-agent'];
-    return {
-      ip: req.ip ?? req.socket?.remoteAddress ?? null,
-      userAgent: typeof userAgent === 'string' ? userAgent : null,
-      navegadorSecreto: this.cookies.ler(req, this.cookies.nomeNavegador),
-    };
-  }
-
   /** Cookies só depois do commit (o serviço já terminou a transação). */
   private async responder(res: Response, resultado: ResultadoLogin) {
     this.cookies.limparPreauth(res);
@@ -186,17 +176,7 @@ export class AuthMfaController {
     res: Response,
     resultado: ResultadoAutenticado,
   ) {
-    this.cookies.limparSolicitacao(res);
-    this.cookies.definirNavegador(
-      res,
-      resultado.navegador.segredo,
-      resultado.navegador.expiraEm,
-    );
-    this.cookies.definirSessao(
-      res,
-      resultado.sessao.token,
-      resultado.sessao.expiraEm,
-    );
+    this.cookies.definirLogin(res, resultado);
     // CLIENTE: o web decide a troca de senha e a suspensão por estas flags.
     const cliente = resultado.usuario.role === 'CLIENTE';
     const primeiroLogin = cliente

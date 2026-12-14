@@ -25,6 +25,9 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { PrimeiroAdminService } from '../auth/primeiro-admin.service';
+import { StaffCookies } from '../auth/staff-cookies';
+import { AtivacaoInicialDto } from './usuarios.dto';
 import { UsuariosService } from './usuarios.service';
 import {
   ChangePasswordDto,
@@ -56,10 +59,17 @@ import type { CurrentUser as CurrentUserType } from '../common/types';
 @AdminOnly()
 export class UsuariosController {
   constructor(
+    private readonly primeiroAdmin: PrimeiroAdminService,
+    private readonly cookies: StaffCookies,
     private readonly usuariosService: UsuariosService,
     private readonly logger: AppLogger,
     private readonly staffSecurityAdmin: StaffSecurityAdminService,
   ) {}
+
+  private podeConvidarStaff(req: AuthorizedRequest): boolean {
+    const decision = req.authDecision;
+    return !!decision?.ok && decision.session.tipo === 'WEB_STAFF';
+  }
 
   @Get()
   @ApiOperation({
@@ -95,6 +105,7 @@ export class UsuariosController {
   @ApiResponse({ status: 401, description: 'Não autorizado.' })
   @ApiResponse({ status: 403, description: 'Sem permissão (apenas admin).' })
   async list(
+    @Req() req: AuthorizedRequest,
     @Query()
     query: {
       page?: string;
@@ -109,7 +120,36 @@ export class UsuariosController {
       search: query.search?.trim() || '',
       pagination,
     });
-    return buildPaginatedResponse(result.data, result.total, pagination);
+    return {
+      ...buildPaginatedResponse(result.data, result.total, pagination),
+      // A confirmação recente continua sendo verificada ao emitir o convite.
+      podeConvidarStaff: this.podeConvidarStaff(req),
+      podeAtivarPrimeiroAdmin:
+        !this.podeConvidarStaff(req) && (await this.primeiroAdmin.disponivel()),
+    };
+  }
+
+  @Post('primeiro-admin/enviar')
+  @TrustedOriginOnly()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Enviar instruções de ativação ao primeiro administrador',
+  })
+  async enviarAtivacaoInicial(
+    @Req() req: AuthorizedRequest,
+    @Body() body: AtivacaoInicialDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (
+      !req.authDecision?.ok ||
+      req.authDecision.session.tipo !== 'LEGADA' ||
+      !req.user
+    )
+      throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
+    res.setHeader('Cache-Control', 'no-store');
+    const desafio = await this.primeiroAdmin.enviar(req.user, body.senha);
+    this.cookies.definirPreauth(res, desafio.segredo, desafio.expiraEm);
+    return { expiraEm: desafio.expiraEm.toISOString() };
   }
 
   @Post()
@@ -258,8 +298,7 @@ export class UsuariosController {
     @Req() req: AuthorizedRequest,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const decision = req.authDecision;
-    if (!(decision?.ok && decision.session.tipo === 'WEB_STAFF')) {
+    if (!this.podeConvidarStaff(req)) {
       throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
     }
     res.setHeader('Cache-Control', 'no-store');

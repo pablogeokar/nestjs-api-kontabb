@@ -1,3 +1,4 @@
+import { PrimeiroAdminService } from './primeiro-admin.service';
 import { Module, forwardRef } from '@nestjs/common';
 import { AuthController } from './auth.controller';
 import { AuthAdminClienteSegurancaController } from './auth-admin-cliente-seguranca.controller';
@@ -42,6 +43,7 @@ import { ClientesModule } from '../clientes/clientes.module';
     AuthExtensaoController,
   ],
   providers: [
+    PrimeiroAdminService,
     AuthGuard,
     AuthService,
     SessionTokenService,
@@ -65,6 +67,8 @@ import { ClientesModule } from '../clientes/clientes.module';
     StaffTotpService,
   ],
   exports: [
+    PrimeiroAdminService,
+    StaffCookies,
     AuthGuard,
     AuthService,
     SessionTokenService,

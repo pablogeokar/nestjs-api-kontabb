@@ -9,6 +9,7 @@ import { RateLimitService } from '../common/rate-limit.service';
 import { buildTrustedOrigins } from '../common/trusted-origins';
 import { DatabaseService } from '../database/database.service';
 import {
+  convitesSeguranca,
   session,
   solicitacoesNavegador,
   user,
@@ -39,6 +40,13 @@ import {
   StaffSecurityService,
   type DbTransaction,
 } from './staff-security.service';
+import {
+  indisponivel,
+  OPERADOR_INICIAL,
+  prepararPrimeiroAdmin,
+  primeiroAdminDisponivel,
+  vinculoInicial,
+} from './primeiro-admin';
 import { StaffTotpService } from './staff-totp.service';
 
 export const SESSAO_STAFF_TTL_MS = 8 * 60 * 60 * 1000;
@@ -155,6 +163,38 @@ export class StaffLoginService {
     }
   }
 
+  /** Só após validar a senha. Reconhecer o navegador não confirma MFA recente. */
+  async entrarComNavegador(
+    userId: string,
+    req: Pick<Request, 'headers'>,
+    ctx: ContextoCliente,
+  ): Promise<ResultadoAutenticado | null> {
+    const segredo = ctx.navegadorSecreto;
+    if (!segredo) return null;
+    this.exigirOrigemConfiavel(req);
+    return this.database.db.transaction(async (tx) => {
+      const seg = await this.security.travar(tx, userId);
+      if (!seg?.totpAtivadoEm || !seg.totpSegredoCifrado) return null;
+      const usuario = await this.carregarUsuarioPiloto(tx, userId);
+      if (!isStaffRole(usuario.role)) throw DESAFIO_INVALIDO();
+      const navegador = await this.navegadores.buscarConhecido(
+        tx,
+        userId,
+        usuario.role,
+        segredo,
+      );
+      if (!navegador) return null;
+      return this.emitirSessao(
+        tx,
+        usuario,
+        seg.versaoSeguranca,
+        { ...navegador, segredo },
+        ctx,
+        null,
+      );
+    });
+  }
+
   /** Pós-senha: cria o desafio de 5 minutos. Sem sessão, sem usuário. */
   async iniciarLogin(
     userId: string,
@@ -203,7 +243,7 @@ export class StaffLoginService {
       .limit(1);
     if (
       !dados ||
-      !(await this.protecao.contaStaffExigida(desafio.userId, dados.role)) ||
+      desafio.finalidade !== 'LOGIN_STAFF' ||
       (dados.versao ?? 1) !== desafio.versaoSeguranca
     ) {
       throw DESAFIO_INVALIDO();
@@ -215,6 +255,26 @@ export class StaffLoginService {
       convite,
     );
     if (!valido) throw CONVITE_INVALIDO();
+    const [inicial] = await this.database.db
+      .select({ vinculo: convitesSeguranca.justificativa })
+      .from(convitesSeguranca)
+      .where(
+        and(
+          eq(convitesSeguranca.id, valido.id),
+          eq(convitesSeguranca.operador, OPERADOR_INICIAL),
+        ),
+      );
+    if (inicial) {
+      if (
+        dados.role !== 'ADMIN' ||
+        inicial.vinculo !== vinculoInicial(desafio.id, dados.email) ||
+        !(await primeiroAdminDisponivel(this.database.db))
+      )
+        throw DESAFIO_INVALIDO();
+    } else if (
+      !(await this.protecao.contaStaffExigida(desafio.userId, dados.role))
+    )
+      throw DESAFIO_INVALIDO();
     const segredo = this.totp.gerarSegredo();
     const vinculado = await this.desafios.definirAtivacao(desafio.id, {
       segredoTotpPendenteCifrado: this.totp.cifrarSegredo(
@@ -239,6 +299,7 @@ export class StaffLoginService {
     const efeitos: Efeitos = { titular: [], navegadores: [], admins: false };
     const resultado = await this.database.db.transaction(async (tx) => {
       const seg = await this.security.travar(tx, desafio.userId);
+      const inicial = await prepararPrimeiroAdmin(tx, desafio);
       const usuario = await this.carregarUsuarioPiloto(tx, desafio.userId);
       if (!seg || seg.versaoSeguranca !== desafio.versaoSeguranca) {
         throw DESAFIO_INVALIDO();
@@ -294,7 +355,7 @@ export class StaffLoginService {
         dados: { finalidade: 'ATIVACAO_TOTP' },
       });
       efeitos.titular.push('TOTP_ATIVADO');
-      return this.concluirAutenticacao(
+      const login = await this.concluirAutenticacao(
         tx,
         usuario,
         seg.versaoSeguranca,
@@ -302,6 +363,8 @@ export class StaffLoginService {
         ctx,
         efeitos,
       );
+      if (inicial && login.status !== 'AUTENTICADO') throw indisponivel();
+      return login;
     });
     this.dispararEfeitos(desafio.userId, efeitos, resultado);
     return resultado;

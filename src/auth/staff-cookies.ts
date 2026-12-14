@@ -2,6 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'node:crypto';
 import type { Request, Response } from 'express';
+import type {
+  ContextoCliente,
+  ResultadoAutenticado,
+} from './staff-login.service';
 import { deviceCookieName } from './session-policy';
 
 const DIA_MS = 24 * 60 * 60 * 1000;
@@ -41,6 +45,25 @@ export class StaffCookies {
     const cookies = (request.cookies ?? {}) as Record<string, unknown>;
     const valor = cookies[nome];
     return typeof valor === 'string' && valor.length > 0 ? valor : null;
+  }
+
+  contexto(req: Request): ContextoCliente {
+    const userAgent = req.headers['user-agent'];
+    return {
+      ip: req.ip ?? req.socket?.remoteAddress ?? null,
+      userAgent: typeof userAgent === 'string' ? userAgent : null,
+      navegadorSecreto: this.ler(req, this.nomeNavegador),
+    };
+  }
+
+  definirLogin(res: Response, resultado: ResultadoAutenticado): void {
+    this.limparSolicitacao(res);
+    this.definirNavegador(
+      res,
+      resultado.navegador.segredo,
+      resultado.navegador.expiraEm,
+    );
+    this.definirSessao(res, resultado.sessao.token, resultado.sessao.expiraEm);
   }
 
   definirPreauth(res: Response, segredo: string, expiraEm: Date): void {
