@@ -18,8 +18,12 @@ import type { DadosFerias } from '../common/pdf-extraction-ferias';
 import type { PaginationParams } from '../common/types';
 import { normalizeCnpjIdentifier } from '../common/cnpj-identifier';
 
-/** Tipos de folha de 13º salário: 1ª parcela (adiantamento) e 2ª parcela. */
-export type TipoDecimoTerceiro = 'ADIANTAMENTO_13' | 'DECIMO_TERCEIRO_2';
+/**
+ * Folhas complementares multi-funcionário (mesmo layout da folha mensal):
+ * adiantamento do 13º (1ª parcela), 2ª parcela do 13º e adiantamento salarial.
+ */
+export type TipoFolhaComplementar =
+  'ADIANTAMENTO_13' | 'DECIMO_TERCEIRO_2' | 'ADIANTAMENTO_SALARIAL';
 
 @Injectable()
 export class RhService {
@@ -215,8 +219,8 @@ export class RhService {
   }
 
   // ─── Process 13th-salary documents (1ª parcela / 2ª parcela) upload ───
-  async processarDecimoTerceiro(input: {
-    tipo: TipoDecimoTerceiro;
+  async processarFolhaComplementar(input: {
+    tipo: TipoFolhaComplementar;
     dados: DadosFolhaPagamento;
     clienteId: string;
     r2Key: string;
@@ -231,7 +235,7 @@ export class RhService {
       dados.totalFuncionarios !== dados.funcionarios.length ||
       new Set(codigos).size !== codigos.length
     ) {
-      this.logger.warn('rh_decimo_terceiro_inconsistent_employee_count', {
+      this.logger.warn('rh_folha_complementar_inconsistent_employee_count', {
         requestId: input.requestId,
         clienteId,
         totalInformado: dados.totalFuncionarios,
@@ -394,7 +398,7 @@ export class RhService {
         clienteId,
       });
       if (this.isUniqueViolation(error)) {
-        return { ok: false, code: 'DECIMO_TERCEIRO_DUPLICADO' };
+        return { ok: false, code: 'FOLHA_COMPLEMENTAR_DUPLICADA' };
       }
       return { ok: false, code: 'DATABASE_FAILED' };
     }
@@ -588,10 +592,10 @@ export class RhService {
   }
 
   // ─── Check duplicate 13º (adiantamento / 2ª parcela) ───
-  async checkDuplicateDecimoTerceiro(
+  async checkDuplicateFolhaComplementar(
     clienteId: string,
     competencia: string,
-    tipo: TipoDecimoTerceiro,
+    tipo: TipoFolhaComplementar,
   ) {
     const result = await this.database.db
       .select({ id: folhasPagamento.id })

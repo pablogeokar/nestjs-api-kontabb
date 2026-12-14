@@ -120,6 +120,30 @@ export function extractDadosAdiantamento13(
   return extractDadosFolhaComMarcador(text, 'FOLHA DE ADIANTAMENTO DE 13º');
 }
 
+const MARCADOR_ADIANTAMENTO_SALARIAL = 'FOLHA DE ADIANTAMENTO';
+
+/**
+ * Detects whether the document is a salary advance ("Folha de Adiantamento").
+ * The 13th-salary advance ("Folha de Adiantamento de 13º") shares the prefix and
+ * is excluded here.
+ */
+export function isAdiantamentoSalarial(text: string): boolean {
+  return (
+    /FOLHA DE ADIANTAMENTO(?!\s+DE\s+13)/.test(text) && !isAdiantamento13(text)
+  );
+}
+
+/**
+ * Parses a "Folha de Adiantamento" (salary advance) document. Same layout as the
+ * monthly payroll; the only rubrica is "406 Adiantamento Salarial".
+ */
+export function extractDadosAdiantamentoSalarial(
+  text: string,
+): DadosFolhaPagamento | null {
+  if (!isAdiantamentoSalarial(text)) return null;
+  return extractDadosFolhaComMarcador(text, MARCADOR_ADIANTAMENTO_SALARIAL);
+}
+
 const MARCADOR_SEGUNDA_PARCELA_13 = 'FOLHA DE DÉCIMO TERCEIRO 2ª PARCELA';
 
 /**
@@ -297,7 +321,7 @@ function parseEmployeeBlock(block: string): DadosFuncionarioFolha | null {
   // into the cargo — the BRL-value fallback alone would only stop AFTER the
   // whole rubrica description, over-capturing the cargo.
   const cargoMatch = block.match(
-    /Fun[cç][aã]o\s*:\s*([A-ZÁÉÍÓÚÃÕÂÊÎÔÛÇÀÈÌÒÙa-záéíóúãõâêîôûçàèìòù\w\s.()/-]+?)(?=\s+F[eé]rias\s+de\s|\s+Benef[ií]cio\s+de\s|\s+\d+a\.\s*Parcela|\s+Sal[aá]rio\s+Base|\s+\d{1,3}(?:\.\d{3})*,\d{2})/i,
+    /Fun[cç][aã]o\s*:\s*([A-ZÁÉÍÓÚÃÕÂÊÎÔÛÇÀÈÌÒÙa-záéíóúãõâêîôûçàèìòù\w\s.()/-]+?)(?=\s+F[eé]rias\s+de\s|\s+Benef[ií]cio\s+de\s|\s+\d+a\.\s*Parcela|\s+Adiantamento\s+Salarial|\s+Sal[aá]rio\s+Base|\s+\d{1,3}(?:\.\d{3})*,\d{2})/i,
   );
   const cargo = cargoMatch ? cargoMatch[1].trim() : null;
 
@@ -438,7 +462,7 @@ function extractRubricas(block: string): RubricaFolha[] {
     // The vacation/benefit fragment always ends with "(NNN:NN)" and never starts
     // with either marker below, so anchoring on the markers skips it cleanly.
     const inicioMatch = afterFuncao.match(
-      /\d+a\.\s*Parcela|Sal[aá]rio\s+Base/i,
+      /\d+a\.\s*Parcela|Adiantamento\s+Salarial|Sal[aá]rio\s+Base/i,
     );
     rubricaSection =
       inicioMatch && inicioMatch.index !== undefined

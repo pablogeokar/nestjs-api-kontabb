@@ -25,6 +25,7 @@ export interface RhFileResult {
     | 'FERIAS'
     | 'ADIANTAMENTO_13'
     | 'DECIMO_TERCEIRO_2'
+    | 'ADIANTAMENTO_SALARIAL'
     | 'RESCISAO';
   funcionarioNome?: string;
   documentoTipo?: RescisaoDocumentoTipo;

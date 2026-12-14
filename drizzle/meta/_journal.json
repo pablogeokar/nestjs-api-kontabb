@@ -239,6 +239,13 @@
       "when": 1797261661313,
       "tag": "0033_guias_periodo_13o_salario",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797262998799,
+      "tag": "0034_folhas_tipo_adiantamento_salarial",
+      "breakpoints": true
     }
   ]
 }

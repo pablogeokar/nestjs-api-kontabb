@@ -472,8 +472,8 @@ export class MailService {
    * 2ª parcela) is uploaded via the RH module. Multi-employee like the monthly
    * payroll.
    */
-  async sendDecimoTerceiroNotificationEmail(params: {
-    tipo: 'ADIANTAMENTO_13' | 'DECIMO_TERCEIRO_2';
+  async sendFolhaComplementarNotificationEmail(params: {
+    tipo: 'ADIANTAMENTO_13' | 'DECIMO_TERCEIRO_2' | 'ADIANTAMENTO_SALARIAL';
     to: string | string[];
     clientName: string;
     competencia: string;
@@ -488,13 +488,24 @@ export class MailService {
       totalFuncionarios,
       totalLiquido,
     } = params;
-    const segunda = tipo === 'DECIMO_TERCEIRO_2';
-    const titulo = segunda
-      ? '2ª parcela do 13º Salário'
-      : 'Adiantamento do 13º Salário';
-    const operation = segunda
-      ? 'decimo_terceiro_2_notification'
-      : 'adiantamento13_notification';
+    const textos = {
+      ADIANTAMENTO_13: {
+        titulo: 'Adiantamento do 13º Salário',
+        sujeito: 'O adiantamento do 13º salário',
+        operation: 'adiantamento13_notification',
+      },
+      DECIMO_TERCEIRO_2: {
+        titulo: '2ª parcela do 13º Salário',
+        sujeito: 'A 2ª parcela do 13º salário',
+        operation: 'decimo_terceiro_2_notification',
+      },
+      ADIANTAMENTO_SALARIAL: {
+        titulo: 'Adiantamento Salarial',
+        sujeito: 'O adiantamento salarial',
+        operation: 'adiantamento_salarial_notification',
+      },
+    }[tipo];
+    const { titulo, sujeito, operation } = textos;
     if (!this.apiToken) {
       this.logger.warn('mailtrap_not_configured', {
         operation,
@@ -513,12 +524,10 @@ export class MailService {
       from: { email: this.senderEmail, name: this.senderName },
       to: recipients,
       subject: `${titulo} disponível · Competência ${competencia}`,
-      text: `Olá, ${clientName}\n\n${segunda ? 'A 2ª parcela do 13º salário' : 'O adiantamento do 13º salário'} referente à competência ${competencia} está disponível na área de RH do portal.\n\nResumo:\n• Competência: ${competencia}\n• Total de funcionários: ${totalFuncionarios}\n• Total líquido: R$ ${this.formatCurrency(totalLiquido)}\n\nAcesse o portal para consultar: ${this.portalUrl}/cliente\n\nAviso: Nunca enviamos documentos em anexo por e-mail.\n\n—\nKontabb · Contabilidade Borges`,
-      html: this.buildDecimoTerceiroHtml({
+      text: `Olá, ${clientName}\n\n${sujeito} referente à competência ${competencia} está disponível na área de RH do portal.\n\nResumo:\n• Competência: ${competencia}\n• Total de funcionários: ${totalFuncionarios}\n• Total líquido: R$ ${this.formatCurrency(totalLiquido)}\n\nAcesse o portal para consultar: ${this.portalUrl}/cliente\n\nAviso: Nunca enviamos documentos em anexo por e-mail.\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.buildFolhaComplementarHtml({
         titulo,
-        introducao: segunda
-          ? 'A 2ª parcela do 13º salário está disponível para consulta na área de RH do portal.'
-          : 'O adiantamento do 13º salário está disponível para consulta na área de RH do portal.',
+        introducao: `${sujeito} está disponível para consulta na área de RH do portal.`,
         clientName,
         competencia,
         totalFuncionarios,
@@ -1183,7 +1192,7 @@ export class MailService {
     return this.layout.wrap(bodyContent);
   }
 
-  private buildDecimoTerceiroHtml(params: {
+  private buildFolhaComplementarHtml(params: {
     titulo: string;
     introducao: string;
     clientName: string;
