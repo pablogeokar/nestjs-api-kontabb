@@ -232,6 +232,13 @@
       "when": 1797256221216,
       "tag": "0032_folhas_tipo_decimo_terceiro_2",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797261661313,
+      "tag": "0033_guias_periodo_13o_salario",
+      "breakpoints": true
     }
   ]
 }
