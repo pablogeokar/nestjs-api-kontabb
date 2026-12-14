@@ -468,22 +468,36 @@ export class MailService {
   }
 
   /**
-   * Send notification when a 13th-salary advance (adiantamento do 13º salário)
-   * is uploaded via the RH module. Multi-employee like the monthly payroll.
+   * Send notification when a 13th-salary document (adiantamento / 1ª parcela or
+   * 2ª parcela) is uploaded via the RH module. Multi-employee like the monthly
+   * payroll.
    */
-  async sendAdiantamento13NotificationEmail(params: {
+  async sendDecimoTerceiroNotificationEmail(params: {
+    tipo: 'ADIANTAMENTO_13' | 'DECIMO_TERCEIRO_2';
     to: string | string[];
     clientName: string;
     competencia: string;
     totalFuncionarios: number;
     totalLiquido: string;
   }): Promise<boolean> {
-    const { to, clientName, competencia, totalFuncionarios, totalLiquido } =
-      params;
-
+    const {
+      tipo,
+      to,
+      clientName,
+      competencia,
+      totalFuncionarios,
+      totalLiquido,
+    } = params;
+    const segunda = tipo === 'DECIMO_TERCEIRO_2';
+    const titulo = segunda
+      ? '2ª parcela do 13º Salário'
+      : 'Adiantamento do 13º Salário';
+    const operation = segunda
+      ? 'decimo_terceiro_2_notification'
+      : 'adiantamento13_notification';
     if (!this.apiToken) {
       this.logger.warn('mailtrap_not_configured', {
-        operation: 'adiantamento13_notification',
+        operation,
         result: 'skipped',
       });
       return false;
@@ -498,9 +512,13 @@ export class MailService {
     const payload = {
       from: { email: this.senderEmail, name: this.senderName },
       to: recipients,
-      subject: `Adiantamento do 13º Salário disponível · Competência ${competencia}`,
-      text: `Olá, ${clientName}\n\nO adiantamento do 13º salário referente à competência ${competencia} está disponível na área de RH do portal.\n\nResumo:\n• Competência: ${competencia}\n• Total de funcionários: ${totalFuncionarios}\n• Total líquido: R$ ${this.formatCurrency(totalLiquido)}\n\nAcesse o portal para consultar: ${this.portalUrl}/cliente\n\nAviso: Nunca enviamos documentos em anexo por e-mail.\n\n—\nKontabb · Contabilidade Borges`,
-      html: this.buildAdiantamento13Html({
+      subject: `${titulo} disponível · Competência ${competencia}`,
+      text: `Olá, ${clientName}\n\n${segunda ? 'A 2ª parcela do 13º salário' : 'O adiantamento do 13º salário'} referente à competência ${competencia} está disponível na área de RH do portal.\n\nResumo:\n• Competência: ${competencia}\n• Total de funcionários: ${totalFuncionarios}\n• Total líquido: R$ ${this.formatCurrency(totalLiquido)}\n\nAcesse o portal para consultar: ${this.portalUrl}/cliente\n\nAviso: Nunca enviamos documentos em anexo por e-mail.\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.buildDecimoTerceiroHtml({
+        titulo,
+        introducao: segunda
+          ? 'A 2ª parcela do 13º salário está disponível para consulta na área de RH do portal.'
+          : 'O adiantamento do 13º salário está disponível para consulta na área de RH do portal.',
         clientName,
         competencia,
         totalFuncionarios,
@@ -508,7 +526,7 @@ export class MailService {
       }),
     };
 
-    return this.sendEmail(payload, 'adiantamento13_notification');
+    return this.sendEmail(payload, operation);
   }
 
   async sendFeriasNotificationEmail(params: {
@@ -866,33 +884,33 @@ export class MailService {
 
       <p style="margin:28px 0 0;font-size:18px;font-weight:700;color:#0B1F3A;">Conheça o painel</p>
       ${feature({
-      title: 'Acesso à área do cliente',
-      description:
-        'Entre com seu identificador e senha para acompanhar todas as informações da sua empresa.',
-      image: 'login_area_do_cliente.jpg',
-      alt: 'Tela de login da área do cliente Kontabb',
-    })}
+        title: 'Acesso à área do cliente',
+        description:
+          'Entre com seu identificador e senha para acompanhar todas as informações da sua empresa.',
+        image: 'login_area_do_cliente.jpg',
+        alt: 'Tela de login da área do cliente Kontabb',
+      })}
       ${feature({
-      title: 'Obrigações',
-      description:
-        'Consulte as obrigações disponíveis, seus vencimentos e os documentos necessários para cada competência.',
-      image: 'painel_do_cliente_obrigacoes.jpg',
-      alt: 'Painel de obrigações do cliente Kontabb',
-    })}
+        title: 'Obrigações',
+        description:
+          'Consulte as obrigações disponíveis, seus vencimentos e os documentos necessários para cada competência.',
+        image: 'painel_do_cliente_obrigacoes.jpg',
+        alt: 'Painel de obrigações do cliente Kontabb',
+      })}
       ${feature({
-      title: 'Folhas de pagamento',
-      description:
-        'Acesse as folhas de pagamento e os documentos relacionados à sua equipe sempre que precisar.',
-      image: 'painel_do_cliente_folhas_de_pagamento.jpg',
-      alt: 'Painel de folhas de pagamento do cliente Kontabb',
-    })}
+        title: 'Folhas de pagamento',
+        description:
+          'Acesse as folhas de pagamento e os documentos relacionados à sua equipe sempre que precisar.',
+        image: 'painel_do_cliente_folhas_de_pagamento.jpg',
+        alt: 'Painel de folhas de pagamento do cliente Kontabb',
+      })}
       ${feature({
-      title: 'Quitação de obrigações',
-      description:
-        'Informe pagamentos pelo painel para manter o acompanhamento das suas obrigações atualizado.',
-      image: 'modal_quitar_pagamento.jpg',
-      alt: 'Modal para informar a quitação de uma obrigação no Kontabb',
-    })}
+        title: 'Quitação de obrigações',
+        description:
+          'Informe pagamentos pelo painel para manter o acompanhamento das suas obrigações atualizado.',
+        image: 'modal_quitar_pagamento.jpg',
+        alt: 'Modal para informar a quitação de uma obrigação no Kontabb',
+      })}
 
       <p style="margin:32px 0;text-align:center;">
         <a href="${esc(panelUrl)}" style="display:inline-block;background:#1456A3;color:#fff;padding:14px 36px;border-radius:8px;text-decoration:none;font-weight:600;">Acessar o painel</a>
@@ -982,19 +1000,19 @@ export class MailService {
 
       <p style="margin:28px 0 0;font-size:18px;font-weight:700;color:#0B1F3A;">Como informar o pagamento</p>
       ${feature({
-      title: 'Localize a obrigação no painel',
-      description:
-        'Na listagem de obrigações do seu painel, identifique as que estão com status vencido.',
-      image: 'painel_do_cliente_listagem_obrigacoes.jpg',
-      alt: 'Listagem de obrigações no painel do cliente Kontabb',
-    })}
+        title: 'Localize a obrigação no painel',
+        description:
+          'Na listagem de obrigações do seu painel, identifique as que estão com status vencido.',
+        image: 'painel_do_cliente_listagem_obrigacoes.jpg',
+        alt: 'Listagem de obrigações no painel do cliente Kontabb',
+      })}
       ${feature({
-      title: 'Informe a quitação',
-      description:
-        'Use a opção de quitar para registrar que o pagamento foi realizado.',
-      image: 'modal_quitar_pagamento.jpg',
-      alt: 'Modal para informar a quitação de uma obrigação no Kontabb',
-    })}
+        title: 'Informe a quitação',
+        description:
+          'Use a opção de quitar para registrar que o pagamento foi realizado.',
+        image: 'modal_quitar_pagamento.jpg',
+        alt: 'Modal para informar a quitação de uma obrigação no Kontabb',
+      })}
 
       <p style="margin:32px 0;text-align:center;">
         <a href="${esc(panelUrl)}" style="display:inline-block;background:#1456A3;color:#fff;padding:14px 36px;border-radius:8px;text-decoration:none;font-weight:600;">Acessar o painel</a>
@@ -1165,21 +1183,30 @@ export class MailService {
     return this.layout.wrap(bodyContent);
   }
 
-  private buildAdiantamento13Html(params: {
+  private buildDecimoTerceiroHtml(params: {
+    titulo: string;
+    introducao: string;
     clientName: string;
     competencia: string;
     totalFuncionarios: number;
     totalLiquido: string;
   }): string {
-    const { clientName, competencia, totalFuncionarios, totalLiquido } = params;
+    const {
+      titulo,
+      introducao,
+      clientName,
+      competencia,
+      totalFuncionarios,
+      totalLiquido,
+    } = params;
     const esc = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
     const bodyContent = `
       <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Olá, ${esc(clientName)}</p>
-      <p style="color:#5F6B7A;line-height:1.6;">O adiantamento do 13º salário está disponível para consulta na área de RH do portal.</p>
+      <p style="color:#5F6B7A;line-height:1.6;">${esc(introducao)}</p>
       <table width="100%" style="background:#f5f7fa;border:1px solid #e8ecf2;border-radius:12px;margin:20px 0;"><tr><td style="padding:24px;">
-        <span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Adiantamento do 13º Salário</span><br>
+        <span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">${esc(titulo)}</span><br>
         <span style="font-size:16px;font-weight:700;color:#0B1F3A;">Competência ${esc(competencia)}</span>
         <table width="100%" style="margin-top:16px;"><tr>
           <td width="50%"><span style="font-size:11px;font-weight:600;text-transform:uppercase;color:#8896A6;">Funcionários</span><br><span style="font-size:15px;font-weight:600;color:#0B1F3A;">${totalFuncionarios}</span></td>

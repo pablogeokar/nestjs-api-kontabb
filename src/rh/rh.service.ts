@@ -18,6 +18,9 @@ import type { DadosFerias } from '../common/pdf-extraction-ferias';
 import type { PaginationParams } from '../common/types';
 import { normalizeCnpjIdentifier } from '../common/cnpj-identifier';
 
+/** Tipos de folha de 13º salário: 1ª parcela (adiantamento) e 2ª parcela. */
+export type TipoDecimoTerceiro = 'ADIANTAMENTO_13' | 'DECIMO_TERCEIRO_2';
+
 @Injectable()
 export class RhService {
   constructor(
@@ -211,8 +214,9 @@ export class RhService {
     }
   }
 
-  // ─── Process 13th-salary advance (Adiantamento do 13º) upload ───
-  async processarAdiantamento13(input: {
+  // ─── Process 13th-salary documents (1ª parcela / 2ª parcela) upload ───
+  async processarDecimoTerceiro(input: {
+    tipo: TipoDecimoTerceiro;
     dados: DadosFolhaPagamento;
     clienteId: string;
     r2Key: string;
@@ -220,14 +224,14 @@ export class RhService {
     actorUserId: string;
     requestId?: string;
   }): Promise<{ ok: boolean; folhaId?: string; code?: string }> {
-    const { dados, clienteId, r2Key, fileName, actorUserId } = input;
+    const { tipo, dados, clienteId, r2Key, fileName, actorUserId } = input;
 
     const codigos = dados.funcionarios.map((func) => func.codigoFuncionario);
     if (
       dados.totalFuncionarios !== dados.funcionarios.length ||
       new Set(codigos).size !== codigos.length
     ) {
-      this.logger.warn('rh_adiantamento13_inconsistent_employee_count', {
+      this.logger.warn('rh_decimo_terceiro_inconsistent_employee_count', {
         requestId: input.requestId,
         clienteId,
         totalInformado: dados.totalFuncionarios,
@@ -302,7 +306,7 @@ export class RhService {
             total_irrf, total_salario_familia, uploadado_por
           ) VALUES (
             ${folhaId}::uuid, ${clienteId}::uuid, ${r2Key}, ${fileName},
-            'ADIANTAMENTO_13', ${dados.competencia}, ${dados.periodoInicio}::date,
+            ${tipo}, ${dados.competencia}, ${dados.periodoInicio}::date,
             ${dados.periodoFim}::date, ${dados.totalBruto}::numeric,
             ${dados.totalDescontos}::numeric, ${dados.totalLiquido}::numeric,
             ${dados.totalFuncionarios}, ${dados.totalInss}::numeric,
@@ -356,12 +360,12 @@ export class RhService {
             ator_user_id, acao, entidade_tipo, entidade_id, dados
           )
           SELECT
-            ${actorUserId}, 'ADIANTAMENTO_13_UPLOADADO', 'FOLHA_PAGAMENTO',
+            ${actorUserId}, ${`${tipo}_UPLOADADO`}::text, 'FOLHA_PAGAMENTO',
             folha.id::text,
             jsonb_build_object(
               'clienteId', folha.cliente_id::text,
               'competencia', ${dados.competencia}::text,
-              'tipo', 'ADIANTAMENTO_13',
+              'tipo', ${tipo}::text,
               'totalFuncionarios', ${dados.totalFuncionarios}::integer
             )
           FROM inserted_folha folha
@@ -380,17 +384,17 @@ export class RhService {
         !persisted?.inserted ||
         Number(persisted.item_count) !== dados.totalFuncionarios
       ) {
-        throw new Error('ADIANTAMENTO_13_INSERT_INCOMPLETE');
+        throw new Error(`${tipo}_INSERT_INCOMPLETE`);
       }
 
       return { ok: true, folhaId };
     } catch (error) {
-      this.logger.error('rh_processar_adiantamento13_failed', error, {
+      this.logger.error('rh_processar_decimo_terceiro_failed', error, {
         requestId: input.requestId,
         clienteId,
       });
       if (this.isUniqueViolation(error)) {
-        return { ok: false, code: 'ADIANTAMENTO_13_DUPLICADO' };
+        return { ok: false, code: 'DECIMO_TERCEIRO_DUPLICADO' };
       }
       return { ok: false, code: 'DATABASE_FAILED' };
     }
@@ -583,15 +587,19 @@ export class RhService {
     return result[0] ?? null;
   }
 
-  // ─── Check duplicate adiantamento 13 ───
-  async checkDuplicateAdiantamento13(clienteId: string, competencia: string) {
+  // ─── Check duplicate 13º (adiantamento / 2ª parcela) ───
+  async checkDuplicateDecimoTerceiro(
+    clienteId: string,
+    competencia: string,
+    tipo: TipoDecimoTerceiro,
+  ) {
     const result = await this.database.db
       .select({ id: folhasPagamento.id })
       .from(folhasPagamento)
       .where(
         and(
           eq(folhasPagamento.clienteId, clienteId),
-          eq(folhasPagamento.tipo, 'ADIANTAMENTO_13'),
+          eq(folhasPagamento.tipo, tipo),
           eq(folhasPagamento.competencia, competencia),
         ),
       )

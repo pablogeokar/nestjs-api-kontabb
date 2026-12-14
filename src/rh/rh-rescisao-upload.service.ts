@@ -20,7 +20,12 @@ export interface RhFileResult {
   cnpj?: string;
   competencia?: string;
   totalFuncionarios?: number;
-  tipo?: 'FOLHA_MENSAL' | 'FERIAS' | 'ADIANTAMENTO_13' | 'RESCISAO';
+  tipo?:
+    | 'FOLHA_MENSAL'
+    | 'FERIAS'
+    | 'ADIANTAMENTO_13'
+    | 'DECIMO_TERCEIRO_2'
+    | 'RESCISAO';
   funcionarioNome?: string;
   documentoTipo?: RescisaoDocumentoTipo;
 }

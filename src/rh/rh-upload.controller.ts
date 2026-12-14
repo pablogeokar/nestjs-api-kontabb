@@ -23,7 +23,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { RhService } from './rh.service';
+import { RhService, type TipoDecimoTerceiro } from './rh.service';
 import { RhRescisaoService } from './rh-rescisao.service';
 import {
   RhRescisaoUploadService,
@@ -41,8 +41,10 @@ import { hasValidFileSignature } from '../common/file-validation';
 import { extractPdfText } from '../common/pdf-extraction';
 import {
   extractDadosAdiantamento13,
+  extractDadosSegundaParcela13,
   extractDadosFolhaPagamento,
   isAdiantamento13,
+  isSegundaParcela13,
 } from '../common/pdf-extraction-rh';
 import {
   extractDadosFerias,
@@ -316,7 +318,16 @@ export class RhUploadController {
     }
 
     if (isAdiantamento13(text)) {
-      return this.processAdiantamento13File(file, text, ctx);
+      return this.processDecimoTerceiroFile(file, text, ctx, 'ADIANTAMENTO_13');
+    }
+
+    if (isSegundaParcela13(text)) {
+      return this.processDecimoTerceiroFile(
+        file,
+        text,
+        ctx,
+        'DECIMO_TERCEIRO_2',
+      );
     }
 
     return this.processFolhaFile(file, text, ctx);
@@ -446,20 +457,32 @@ export class RhUploadController {
     };
   }
 
-  private async processAdiantamento13File(
+  private async processDecimoTerceiroFile(
     file: Express.Multer.File,
     text: string,
     ctx: { requestId: string; actorUserId: string },
+    tipo: TipoDecimoTerceiro,
   ): Promise<RhFileResult> {
-    // Parse 13th-salary advance data (same structure as monthly payroll)
-    const dados = extractDadosAdiantamento13(text);
+    const segundaParcela = tipo === 'DECIMO_TERCEIRO_2';
+    const nomeDocumento = segundaParcela
+      ? '2ª parcela do 13º salário'
+      : 'adiantamento do 13º salário';
+    const nomeDuplicado = segundaParcela
+      ? '2ª parcela do 13º duplicada'
+      : 'Adiantamento do 13º duplicado';
+    const prefixoArquivo = segundaParcela
+      ? 'decimo-terceiro-2'
+      : 'adiantamento13';
+    // Parse 13th-salary data (same structure as monthly payroll)
+    const dados = segundaParcela
+      ? extractDadosSegundaParcela13(text)
+      : extractDadosAdiantamento13(text);
     if (!dados) {
       return {
         fileName: file.originalname,
         success: false,
-        message:
-          'O arquivo foi identificado como adiantamento do 13º salário, mas não foi possível extrair os dados necessários.',
-        tipo: 'ADIANTAMENTO_13',
+        message: `O arquivo foi identificado como ${nomeDocumento}, mas não foi possível extrair os dados necessários.`,
+        tipo,
       };
     }
 
@@ -472,30 +495,31 @@ export class RhUploadController {
         success: false,
         message: `Cliente com CNPJ ${dados.cnpj} não encontrado.`,
         cnpj: dados.cnpj,
-        tipo: 'ADIANTAMENTO_13',
+        tipo,
       };
     }
 
     // Check duplicate
-    const existing = await this.rhService.checkDuplicateAdiantamento13(
+    const existing = await this.rhService.checkDuplicateDecimoTerceiro(
       client.id,
       dados.competencia,
+      tipo,
     );
     if (existing) {
       return {
         fileName: file.originalname,
         success: false,
-        message: `Adiantamento do 13º duplicado: já existe um registro para a competência ${dados.competencia} deste cliente.`,
+        message: `${nomeDuplicado}: já existe um registro para a competência ${dados.competencia} deste cliente.`,
         cnpj: dados.cnpj,
         competencia: dados.competencia,
-        tipo: 'ADIANTAMENTO_13',
+        tipo,
       };
     }
 
     // Upload to R2
     const folhaUuid = crypto.randomUUID();
     const [month, year] = dados.competencia.split('/');
-    const r2Key = `rh/${cnpj}/${year}/${month}/adiantamento13-${folhaUuid}.pdf`;
+    const r2Key = `rh/${cnpj}/${year}/${month}/${prefixoArquivo}-${folhaUuid}.pdf`;
 
     try {
       await this.storage.upload(
@@ -504,19 +528,20 @@ export class RhUploadController {
         'application/pdf',
       );
     } catch (error) {
-      this.logger.error('rh_adiantamento13_upload_storage_failed', error, {
+      this.logger.error('rh_decimo_terceiro_upload_storage_failed', error, {
         requestId: ctx.requestId,
       });
       return {
         fileName: file.originalname,
         success: false,
         message: 'Falha ao armazenar o arquivo. Tente novamente.',
-        tipo: 'ADIANTAMENTO_13',
+        tipo,
       };
     }
 
     // Process
-    const result = await this.rhService.processarAdiantamento13({
+    const result = await this.rhService.processarDecimoTerceiro({
+      tipo,
       dados,
       clienteId: client.id,
       r2Key,
@@ -529,15 +554,15 @@ export class RhUploadController {
       // Cleanup R2 on failure
       await this.storage.delete(r2Key).catch(() => {});
       const message =
-        result.code === 'ADIANTAMENTO_13_DUPLICADO'
-          ? `Adiantamento do 13º duplicado: já existe um registro para a competência ${dados.competencia}.`
-          : 'Falha ao processar o adiantamento do 13º salário. Tente novamente.';
+        result.code === 'DECIMO_TERCEIRO_DUPLICADO'
+          ? `${nomeDuplicado}: já existe um registro para a competência ${dados.competencia}.`
+          : `Falha ao processar a ${nomeDocumento}. Tente novamente.`;
       return {
         fileName: file.originalname,
         success: false,
         message,
         cnpj: dados.cnpj,
-        tipo: 'ADIANTAMENTO_13',
+        tipo,
       };
     }
 
@@ -545,7 +570,8 @@ export class RhUploadController {
     // Suspended clients do not receive any e-mail notifications.
     if (!client.suspenso && client.emails && client.emails.length > 0) {
       this.mail
-        .sendAdiantamento13NotificationEmail({
+        .sendDecimoTerceiroNotificationEmail({
+          tipo,
           to: client.emails,
           clientName: client.razaoSocial,
           competencia: dados.competencia,
@@ -554,7 +580,7 @@ export class RhUploadController {
         })
         .catch((err) => {
           this.logger.error(
-            'rh_adiantamento13_email_notification_failed',
+            'rh_decimo_terceiro_email_notification_failed',
             err,
             {
               requestId: ctx.requestId,
@@ -567,11 +593,11 @@ export class RhUploadController {
     return {
       fileName: file.originalname,
       success: true,
-      message: 'Adiantamento do 13º salário processado com sucesso.',
+      message: `${segundaParcela ? '2ª parcela do 13º salário processada' : 'Adiantamento do 13º salário processado'} com sucesso.`,
       cnpj: dados.cnpj,
       competencia: dados.competencia,
       totalFuncionarios: dados.totalFuncionarios,
-      tipo: 'ADIANTAMENTO_13',
+      tipo,
     };
   }
 
