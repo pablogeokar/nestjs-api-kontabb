@@ -87,7 +87,24 @@ function normalizeMes(mes: string): string {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
+/**
+ * Guia de INSS/DARF do 13º salário: o "Período de Apuração" traz apenas o ano
+ * ("2026") e a observação/composição indica "13º salário". A competência do 13º
+ * é `13/AAAA`, o que também evita colisão com a guia mensal de dezembro.
+ */
+function extractCompetencia13(text: string): string | null {
+  if (!/Receitas\s+Federais/i.test(text)) return null;
+  if (!/\b13\s*[ºo°]?\s*sal[aá]rio/i.test(text)) return null;
+  const ano =
+    text.match(/\bPA:\s*(20\d{2})\b/i)?.[1] ??
+    text.match(/Raz[aã]o\s+Social\s+(20\d{2})\s+\d{2}\/\d{2}\/20\d{2}/i)?.[1] ??
+    text.match(/Per[ií]odo\s+de\s+Apura[cç][aã]o\s+(20\d{2})\b/i)?.[1];
+  return ano ? `13/${ano}` : null;
+}
+
 function extractPeriodo(text: string): string | null {
+  const competencia13 = extractCompetencia13(text);
+  if (competencia13) return competencia13;
   // FGTS Digital (GFD): the competency (MM/YYYY) appears in the "Composição do
   // Documento" block, glued to the value columns right before "N Total Geral".
   // It must be read before the generic rules, otherwise the due date (dd/mm/yyyy)

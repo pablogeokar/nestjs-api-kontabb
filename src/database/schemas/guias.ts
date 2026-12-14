@@ -63,7 +63,7 @@ export const guias = pgTable(
     ),
     check(
       'chk_guias_periodo',
-      sql`${table.periodo} ~ '^(0[1-9]|1[0-2])/[0-9]{4}$'`,
+      sql`${table.periodo} ~ '^(0[1-9]|1[0-3])/[0-9]{4}$'`,
     ),
     check('chk_guias_arquivo_key', sql`btrim(${table.arquivoKey}) <> ''`),
     check('chk_guias_arquivo_nome', sql`btrim(${table.arquivoNome}) <> ''`),
