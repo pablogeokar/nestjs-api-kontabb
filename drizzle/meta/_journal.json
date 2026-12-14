@@ -225,6 +225,13 @@
       "when": 1797193290179,
       "tag": "0031_bent_misty_knight",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797256221216,
+      "tag": "0032_folhas_tipo_decimo_terceiro_2",
+      "breakpoints": true
     }
   ]
 }

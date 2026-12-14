@@ -25,6 +25,7 @@ const RH = [
   { codigo: 'FERIAS', label: 'Férias' },
   { codigo: 'RESCISAO', label: 'Rescisão' },
   { codigo: 'ADIANTAMENTO_13', label: 'Adiantamento do 13º' },
+  { codigo: 'DECIMO_TERCEIRO_2', label: '2ª parcela do 13º' },
 ];
 
 export const CATALOGO_OBRIGACOES = [

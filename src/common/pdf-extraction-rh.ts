@@ -77,7 +77,13 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function classificarRubrica(codigo: string): 'PROVENTO' | 'DESCONTO' {
+function classificarRubrica(
+  codigo: string,
+  descricao = '',
+): 'PROVENTO' | 'DESCONTO' {
+  // Rubricas de encargos do 13º (ex.: "899 INSS 13o. Salário") ficam fora das
+  // faixas numéricas de desconto; a descrição as identifica.
+  if (/^(INSS|IRRF)\b/i.test(descricao.trim())) return 'DESCONTO';
   const num = parseInt(codigo, 10);
   // Common discount ranges in Brazilian payroll systems:
   // 600-699: Loan deductions, transportation vouchers, etc.
@@ -112,6 +118,30 @@ export function extractDadosAdiantamento13(
   text: string,
 ): DadosFolhaPagamento | null {
   return extractDadosFolhaComMarcador(text, 'FOLHA DE ADIANTAMENTO DE 13º');
+}
+
+const MARCADOR_SEGUNDA_PARCELA_13 = 'FOLHA DE DÉCIMO TERCEIRO 2ª PARCELA';
+
+/**
+ * Detects whether the document is the 2nd installment of the 13th salary
+ * ("Folha de Décimo Terceiro 2ª Parcela").
+ */
+export function isSegundaParcela13(text: string): boolean {
+  return text.normalize('NFC').includes(MARCADOR_SEGUNDA_PARCELA_13);
+}
+
+/**
+ * Parses a "Folha de Décimo Terceiro 2ª Parcela" document. Same layout as the
+ * monthly payroll; differences are the title marker, the "Base IRRF 13º" label
+ * and the INSS 13º deduction (rubrica 899).
+ */
+export function extractDadosSegundaParcela13(
+  text: string,
+): DadosFolhaPagamento | null {
+  return extractDadosFolhaComMarcador(
+    text.normalize('NFC'),
+    MARCADOR_SEGUNDA_PARCELA_13,
+  );
 }
 
 function extractDadosFolhaComMarcador(
@@ -160,7 +190,7 @@ function extractDadosFolhaComMarcador(
   // Page headers look like: "00013MERCADINHO...Empresa : End. : Ref.: (...) DD/MM/YYYY DD/MM/YYYYa Dpto : Página : NNNNN Código Nome Ref. Sal. Contratual Adicionais Descontos Líquido TODOS Recibo FOLHA DE PAGAMENTO XXXXXXXXXXXXXX CNPJ/CEI:"
   // Keep only the first occurrence, remove subsequent ones.
   const pageHeaderPattern = new RegExp(
-    `\\d{5}[A-ZÁÉÍÓÚÃÕÂÊÎÔÛÇÀÈÌÒÙa-záéíóúãõâêîôûçàèìòù\\s.,]+?Empresa\\s*:.*?${escapeRegExp(
+    `\\d{5}[A-ZÁÉÍÓÚÃÕÂÊÎÔÛÇÀÈÌÒÙa-záéíóúãõâêîôûçàèìòù\\s.,&]+?Empresa\\s*:.*?${escapeRegExp(
       marcador,
     )}\\s+(?:[0-9A-Z]{12}\\d{2}|[0-9A-Z]{2}\\.[0-9A-Z]{3}\\.[0-9A-Z]{3}\\/[0-9A-Z]{4}-\\d{2})\\s*CNPJ\\/CEI:\\s*`,
     'gi',
@@ -346,7 +376,7 @@ function parseEmployeeBlock(block: string): DadosFuncionarioFolha | null {
 
   // Extract Base IRRF
   const baseIrrfMatch = block.match(
-    /Base\s+IRRF\s+Folha:\s*([\d]{1,3}(?:\.\d{3})*,\d{2})/,
+    /Base\s+IRRF\s+(?:Folha|13[º°o]\.?):\s*([\d]{1,3}(?:\.\d{3})*,\d{2})/i,
   );
   const baseIrrf = baseIrrfMatch ? parseBRL(baseIrrfMatch[1]) : null;
   const valorIrrf: number | null = null;
@@ -468,7 +498,7 @@ function extractRubricas(block: string): RubricaFolha[] {
       codigo,
       descricao,
       referencia,
-      tipo: classificarRubrica(codigo),
+      tipo: classificarRubrica(codigo, descricao),
       valor,
     });
   }
