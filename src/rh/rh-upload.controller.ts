@@ -23,7 +23,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { RhService, type TipoDecimoTerceiro } from './rh.service';
+import { RhService, type TipoFolhaComplementar } from './rh.service';
 import { RhRescisaoService } from './rh-rescisao.service';
 import {
   RhRescisaoUploadService,
@@ -41,9 +41,11 @@ import { hasValidFileSignature } from '../common/file-validation';
 import { extractPdfText } from '../common/pdf-extraction';
 import {
   extractDadosAdiantamento13,
+  extractDadosAdiantamentoSalarial,
   extractDadosSegundaParcela13,
   extractDadosFolhaPagamento,
   isAdiantamento13,
+  isAdiantamentoSalarial,
   isSegundaParcela13,
 } from '../common/pdf-extraction-rh';
 import {
@@ -58,6 +60,39 @@ import {
 import { sanitizeFileName } from '../common/file-validation';
 import type { CurrentUser as CurrentUserType } from '../common/types';
 import { normalizeCnpjIdentifier } from '../common/cnpj-identifier';
+
+const FOLHA_COMPLEMENTAR_CONFIG: Record<
+  TipoFolhaComplementar,
+  {
+    nomeDocumento: string;
+    nomeDuplicado: string;
+    prefixoArquivo: string;
+    sucesso: string;
+    extrair: (text: string) => ReturnType<typeof extractDadosAdiantamento13>;
+  }
+> = {
+  ADIANTAMENTO_13: {
+    nomeDocumento: 'adiantamento do 13º salário',
+    nomeDuplicado: 'Adiantamento do 13º duplicado',
+    prefixoArquivo: 'adiantamento13',
+    sucesso: 'Adiantamento do 13º salário processado',
+    extrair: extractDadosAdiantamento13,
+  },
+  DECIMO_TERCEIRO_2: {
+    nomeDocumento: '2ª parcela do 13º salário',
+    nomeDuplicado: '2ª parcela do 13º duplicada',
+    prefixoArquivo: 'decimo-terceiro-2',
+    sucesso: '2ª parcela do 13º salário processada',
+    extrair: extractDadosSegundaParcela13,
+  },
+  ADIANTAMENTO_SALARIAL: {
+    nomeDocumento: 'adiantamento salarial',
+    nomeDuplicado: 'Adiantamento salarial duplicado',
+    prefixoArquivo: 'adiantamento-salarial',
+    sucesso: 'Adiantamento salarial processado',
+    extrair: extractDadosAdiantamentoSalarial,
+  },
+};
 
 @ApiTags('RH (Admin)')
 @ApiBearerAuth('session-token')
@@ -318,11 +353,25 @@ export class RhUploadController {
     }
 
     if (isAdiantamento13(text)) {
-      return this.processDecimoTerceiroFile(file, text, ctx, 'ADIANTAMENTO_13');
+      return this.processFolhaComplementarFile(
+        file,
+        text,
+        ctx,
+        'ADIANTAMENTO_13',
+      );
+    }
+
+    if (isAdiantamentoSalarial(text)) {
+      return this.processFolhaComplementarFile(
+        file,
+        text,
+        ctx,
+        'ADIANTAMENTO_SALARIAL',
+      );
     }
 
     if (isSegundaParcela13(text)) {
-      return this.processDecimoTerceiroFile(
+      return this.processFolhaComplementarFile(
         file,
         text,
         ctx,
@@ -457,26 +506,16 @@ export class RhUploadController {
     };
   }
 
-  private async processDecimoTerceiroFile(
+  private async processFolhaComplementarFile(
     file: Express.Multer.File,
     text: string,
     ctx: { requestId: string; actorUserId: string },
-    tipo: TipoDecimoTerceiro,
+    tipo: TipoFolhaComplementar,
   ): Promise<RhFileResult> {
-    const segundaParcela = tipo === 'DECIMO_TERCEIRO_2';
-    const nomeDocumento = segundaParcela
-      ? '2ª parcela do 13º salário'
-      : 'adiantamento do 13º salário';
-    const nomeDuplicado = segundaParcela
-      ? '2ª parcela do 13º duplicada'
-      : 'Adiantamento do 13º duplicado';
-    const prefixoArquivo = segundaParcela
-      ? 'decimo-terceiro-2'
-      : 'adiantamento13';
-    // Parse 13th-salary data (same structure as monthly payroll)
-    const dados = segundaParcela
-      ? extractDadosSegundaParcela13(text)
-      : extractDadosAdiantamento13(text);
+    const config = FOLHA_COMPLEMENTAR_CONFIG[tipo];
+    const { nomeDocumento, nomeDuplicado, prefixoArquivo } = config;
+    // Same structure as the monthly payroll; only the title marker differs.
+    const dados = config.extrair(text);
     if (!dados) {
       return {
         fileName: file.originalname,
@@ -500,7 +539,7 @@ export class RhUploadController {
     }
 
     // Check duplicate
-    const existing = await this.rhService.checkDuplicateDecimoTerceiro(
+    const existing = await this.rhService.checkDuplicateFolhaComplementar(
       client.id,
       dados.competencia,
       tipo,
@@ -528,7 +567,7 @@ export class RhUploadController {
         'application/pdf',
       );
     } catch (error) {
-      this.logger.error('rh_decimo_terceiro_upload_storage_failed', error, {
+      this.logger.error('rh_folha_complementar_upload_storage_failed', error, {
         requestId: ctx.requestId,
       });
       return {
@@ -540,7 +579,7 @@ export class RhUploadController {
     }
 
     // Process
-    const result = await this.rhService.processarDecimoTerceiro({
+    const result = await this.rhService.processarFolhaComplementar({
       tipo,
       dados,
       clienteId: client.id,
@@ -554,7 +593,7 @@ export class RhUploadController {
       // Cleanup R2 on failure
       await this.storage.delete(r2Key).catch(() => {});
       const message =
-        result.code === 'DECIMO_TERCEIRO_DUPLICADO'
+        result.code === 'FOLHA_COMPLEMENTAR_DUPLICADA'
           ? `${nomeDuplicado}: já existe um registro para a competência ${dados.competencia}.`
           : `Falha ao processar a ${nomeDocumento}. Tente novamente.`;
       return {
@@ -570,7 +609,7 @@ export class RhUploadController {
     // Suspended clients do not receive any e-mail notifications.
     if (!client.suspenso && client.emails && client.emails.length > 0) {
       this.mail
-        .sendDecimoTerceiroNotificationEmail({
+        .sendFolhaComplementarNotificationEmail({
           tipo,
           to: client.emails,
           clientName: client.razaoSocial,
@@ -580,7 +619,7 @@ export class RhUploadController {
         })
         .catch((err) => {
           this.logger.error(
-            'rh_decimo_terceiro_email_notification_failed',
+            'rh_folha_complementar_email_notification_failed',
             err,
             {
               requestId: ctx.requestId,
@@ -593,7 +632,7 @@ export class RhUploadController {
     return {
       fileName: file.originalname,
       success: true,
-      message: `${segundaParcela ? '2ª parcela do 13º salário processada' : 'Adiantamento do 13º salário processado'} com sucesso.`,
+      message: `${config.sucesso} com sucesso.`,
       cnpj: dados.cnpj,
       competencia: dados.competencia,
       totalFuncionarios: dados.totalFuncionarios,

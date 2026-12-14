@@ -87,7 +87,7 @@ export const folhasPagamento = pgTable(
     ),
     check(
       'chk_folhas_tipo',
-      sql`${table.tipo} IN ('FOLHA_MENSAL', 'FERIAS', 'ADIANTAMENTO_13', 'DECIMO_TERCEIRO_2', 'RESCISAO')`,
+      sql`${table.tipo} IN ('FOLHA_MENSAL', 'FERIAS', 'ADIANTAMENTO_13', 'DECIMO_TERCEIRO_2', 'ADIANTAMENTO_SALARIAL', 'RESCISAO')`,
     ),
     check(
       'chk_folhas_totais',

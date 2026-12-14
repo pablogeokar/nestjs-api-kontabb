@@ -26,6 +26,7 @@ const RH = [
   { codigo: 'RESCISAO', label: 'Rescisão' },
   { codigo: 'ADIANTAMENTO_13', label: 'Adiantamento do 13º' },
   { codigo: 'DECIMO_TERCEIRO_2', label: '2ª parcela do 13º' },
+  { codigo: 'ADIANTAMENTO_SALARIAL', label: 'Adiantamento salarial' },
 ];
 
 export const CATALOGO_OBRIGACOES = [
