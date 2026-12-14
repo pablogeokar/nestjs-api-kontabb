@@ -24,7 +24,7 @@ import { createHmac, randomBytes } from 'crypto';
 import type { Request, Response } from 'express';
 import { AuthService, type AuthorizedRequest } from './auth.service';
 import { ExtensionAccess } from './extension-access.decorator';
-import { isStaffRole } from './session-policy';
+import { respostaLogin } from './resposta-login';
 import { StaffCookies } from './staff-cookies';
 import { ProtecaoContaService } from './protecao-conta.service';
 import { StaffLoginService } from './staff-login.service';
@@ -99,7 +99,7 @@ export class AuthController {
     const etapa = await this.staffLogin.etapaDeLogin(result.id, result.role);
     if (etapa) {
       res.setHeader('Cache-Control', 'no-store');
-      if (etapa === 'TOTP' && isStaffRole(result.role)) {
+      if (etapa === 'TOTP') {
         const login = await this.staffLogin.entrarComNavegador(
           result.id,
           req,
@@ -112,11 +112,7 @@ export class AuthController {
             userId: login.usuario.id,
             role: login.usuario.role,
           });
-          return {
-            status: login.status,
-            user: login.usuario,
-            session: { expiraEm: login.sessao.expiraEm.toISOString() },
-          };
+          return respostaLogin(login, this.clientesService);
         }
       }
       const desafio = await this.staffLogin.iniciarLogin(result.id, etapa, req);
@@ -124,6 +120,8 @@ export class AuthController {
       return {
         status: 'AUTENTICACAO_PENDENTE' as const,
         etapa: desafio.etapa,
+        ...(result.role === 'CLIENTE' &&
+          etapa === 'TOTP' && { permitirRecuperacao: true }),
         expiraEm: desafio.expiraEm.toISOString(),
       };
     }

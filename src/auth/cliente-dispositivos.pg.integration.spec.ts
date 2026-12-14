@@ -237,7 +237,7 @@ suite('dispositivos e sessão de CLIENTE no PostgreSQL', () => {
   const ctx = (navegadorSecreto: string | null = null): ContextoCliente => ({
     ip: '127.0.0.1',
     userAgent: 'jest-cliente',
-    navegadorSecreto,
+    segredoDoNavegador: () => navegadorSecreto,
   });
 
   async function verificarComo(
@@ -285,6 +285,41 @@ suite('dispositivos e sessão de CLIENTE no PostgreSQL', () => {
   const respostaDe = (e: HttpException) => e.getResponse() as { code?: string };
 
   // ───────────── casos ─────────────
+  it('login por senha só reconhece um cadastro vigente do próprio cliente', async () => {
+    const cliente = await criarClienteProtegido();
+    const outro = await criarClienteProtegido();
+    const entrar = (segredo: string | null) =>
+      login.entrarComNavegador(cliente.userId, ORIGEM, ctx(segredo));
+
+    expect(await entrar(null)).toBeNull();
+    expect(await entrar(outro.navegador.segredo)).toBeNull();
+    const resultado = await entrar(cliente.navegador.segredo);
+    expect(resultado?.status).toBe('AUTENTICADO');
+    if (resultado) segredos.push(resultado.sessao.token);
+    const sessoes = await database.db
+      .select({
+        tipo: session.tipo,
+        mfa: session.mfaConfirmadoEm,
+        navegador: session.navegadorId,
+      })
+      .from(session)
+      .where(eq(session.userId, cliente.userId));
+    expect(sessoes).toEqual([
+      { tipo: 'WEB_CLIENTE', mfa: null, navegador: cliente.navegador.id },
+    ]);
+
+    await database.db
+      .update(navegadoresAutorizados)
+      .set({ expiraEm: new Date(Date.now() - 60_000) })
+      .where(eq(navegadoresAutorizados.id, cliente.navegador.id));
+    expect(await entrar(cliente.navegador.segredo)).toBeNull();
+    await database.db
+      .update(navegadoresAutorizados)
+      .set({ expiraEm: null, revogadoEm: new Date() })
+      .where(eq(navegadoresAutorizados.id, cliente.navegador.id));
+    expect(await entrar(cliente.navegador.segredo)).toBeNull();
+  });
+
   it('cliente protegido com navegador conhecido entra com sessão WEB_CLIENTE por cookie', async () => {
     const c = await criarClienteProtegido();
     const r = autenticado(

@@ -295,7 +295,7 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
   const ctx = (navegadorSecreto: string | null = null): ContextoCliente => ({
     ip: '127.0.0.1',
     userAgent: 'jest',
-    navegadorSecreto,
+    segredoDoNavegador: () => navegadorSecreto,
   });
 
   async function erro(p: Promise<unknown>): Promise<string> {

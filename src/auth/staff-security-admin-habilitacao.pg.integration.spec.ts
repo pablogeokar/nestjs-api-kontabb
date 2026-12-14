@@ -184,7 +184,7 @@ suite('habilitação presencial do staff pelo painel (PostgreSQL)', () => {
   const ctx = (): ContextoCliente => ({
     ip: '127.0.0.1',
     userAgent: 'jest-habilitacao',
-    navegadorSecreto: null,
+    segredoDoNavegador: () => null,
   });
 
   async function erroDe(promessa: Promise<unknown>): Promise<HttpException> {

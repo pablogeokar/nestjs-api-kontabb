@@ -87,8 +87,26 @@ const MENSAGEM_NAVEGADOR = 'Navegador não autorizado.';
 export const HTTP_METHODS_SEGUROS = ['GET', 'HEAD', 'OPTIONS'] as const;
 
 /** Nome do cookie do navegador: prefixo __Host- só em produção (Secure). */
-export function deviceCookieName(isProduction: boolean): string {
-  return isProduction ? '__Host-kontabb-device' : 'kontabb-device';
+export function deviceCookieName(
+  isProduction: boolean,
+  userId?: string,
+): string {
+  const base = isProduction ? '__Host-kontabb-device' : 'kontabb-device';
+  return userId ? `${base}-${sha256Hex(userId).slice(0, 32)}` : base;
+}
+
+/** O id sempre vem da senha, desafio ou sessão validados pelo servidor.
+ * O cookie anterior continua aceito até a migração no próximo login.
+ * A consulta do navegador também exige que ele pertença ao titular. */
+export function deviceSecretFor(
+  cookies: Record<string, unknown>,
+  isProduction: boolean,
+  userId: string,
+): string | null {
+  const value =
+    cookies[deviceCookieName(isProduction, userId)] ??
+    cookies[deviceCookieName(isProduction)];
+  return typeof value === 'string' && value ? value : null;
 }
 
 export function isStaffRole(role: string): role is 'ADMIN' | 'COLABORADOR' {

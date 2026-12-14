@@ -77,7 +77,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
     expect(JSON.stringify(info.mock.calls)).not.toContain('segredo-do-desafio');
   });
 
-  it.each(['ADMIN', 'COLABORADOR'])(
+  it.each(['ADMIN', 'COLABORADOR', 'CLIENTE'])(
     '%s conhecido recebe sessão sem expor segredos ou emitir desafio',
     async (role) => {
       const usuario = { id: 'u1', name: 'Staff', email: body.email, role };
@@ -90,10 +90,15 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
         sessao: { token: 'privado', expiraEm },
         navegador: { segredo: 'privado', expiraEm: null },
       };
+      isFirstLogin.mockResolvedValue(true);
+      isClientSuspended.mockResolvedValue(true);
       entrarComNavegador.mockResolvedValueOnce(login);
       expect(await controller.login(body, request, res as never)).toEqual({
         status: 'AUTENTICADO',
-        user: usuario,
+        user:
+          role === 'CLIENTE'
+            ? { ...usuario, primeiroLogin: true, suspenso: true }
+            : usuario,
         session: { expiraEm: expiraEm.toISOString() },
       });
       expect(definirLogin).toHaveBeenCalledWith(res, login);
@@ -157,10 +162,13 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
       expect(result).toEqual({
         status: 'AUTENTICACAO_PENDENTE',
         etapa,
+        ...(etapa === 'TOTP' && { permitirRecuperacao: true }),
         expiraEm: expiraEm.toISOString(),
       });
       expect(createSession).not.toHaveBeenCalled();
-      expect(entrarComNavegador).not.toHaveBeenCalled();
+      expect(entrarComNavegador).toHaveBeenCalledTimes(
+        etapa === 'TOTP' ? 1 : 0,
+      );
       expect(iniciarLogin).toHaveBeenCalledWith('c2', etapa, request);
       expect(JSON.stringify(result)).not.toContain('token');
     },

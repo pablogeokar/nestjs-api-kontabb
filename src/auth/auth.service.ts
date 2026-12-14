@@ -21,7 +21,7 @@ import type { SessionCredential } from './session-token.service';
 import { StaffDevicePolicyConfig } from './staff-device-policy.config';
 import { StaffSecurityService } from './staff-security.service';
 import {
-  deviceCookieName,
+  deviceSecretFor,
   evaluateSession,
   HTTP_METHODS_SEGUROS,
   isRequestOriginAllowed,
@@ -103,12 +103,13 @@ export class AuthService {
     }
     const row = await this.findSessionRow(credential.token);
     const cookies = (request.cookies ?? {}) as Record<string, unknown>;
-    const device = cookies[deviceCookieName(this.isProduction)];
     const decision = evaluateSession(row, {
       now: new Date(),
       transport: credential.transport,
       ambiguous: credential.ambiguous,
-      deviceSecret: typeof device === 'string' && device ? device : null,
+      deviceSecret: row
+        ? deviceSecretFor(cookies, this.isProduction, row.userId)
+        : null,
       enforced: row ? this.devicePolicy.isEnforced(row.userId) : false,
       clienteProtecaoHabilitada: this.devicePolicy.clienteProtecaoHabilitada,
     });

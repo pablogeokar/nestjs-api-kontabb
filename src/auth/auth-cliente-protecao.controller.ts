@@ -29,7 +29,6 @@ import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
 import { StaffAvisosService } from './staff-avisos.service';
 import { StaffCookies } from './staff-cookies';
 import { erroHttp } from './staff-errors';
-import type { ContextoCliente } from './staff-login.service';
 import { TrustedOriginGuard, TrustedOriginOnly } from './trusted-origin.guard';
 
 function semCache(res: Response): void {
@@ -149,17 +148,11 @@ export class AuthClienteProtecaoController {
     const r = await this.protecao.confirmar(
       this.cookies.ler(req, this.cookies.nomePreauth),
       body,
-      this.contexto(req),
+      this.cookies.contexto(req),
     );
     // Cookies só depois do commit (o serviço já terminou a transação).
     this.cookies.limparPreauth(res);
-    this.cookies.limparSolicitacao(res);
-    this.cookies.definirNavegador(
-      res,
-      r.navegador.segredo,
-      r.navegador.expiraEm,
-    );
-    this.cookies.definirSessao(res, r.sessao.token, r.sessao.expiraEm);
+    this.cookies.definirLogin(res, r);
     const id = r.usuario.id;
     return {
       status: r.status,
@@ -269,14 +262,5 @@ export class AuthClienteProtecaoController {
     if (!(decision?.ok && decision.session.tipo === 'WEB_CLIENTE')) {
       throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
     }
-  }
-
-  private contexto(req: Request): ContextoCliente {
-    const userAgent = req.headers['user-agent'];
-    return {
-      ip: req.ip ?? req.socket?.remoteAddress ?? null,
-      userAgent: typeof userAgent === 'string' ? userAgent : null,
-      navegadorSecreto: this.cookies.ler(req, this.cookies.nomeNavegador),
-    };
   }
 }

@@ -59,8 +59,8 @@ const RECUPERACAO_LIMITE = 5;
 export interface ContextoCliente {
   ip: string | null;
   userAgent: string | null;
-  /** Segredo do cookie de navegador apresentado, se houver. */
-  navegadorSecreto: string | null;
+  /** Somente após identificar o titular da sessão ou do desafio. */
+  segredoDoNavegador: (userId: string) => string | null;
 }
 
 export interface UsuarioStaff {
@@ -169,14 +169,15 @@ export class StaffLoginService {
     req: Pick<Request, 'headers'>,
     ctx: ContextoCliente,
   ): Promise<ResultadoAutenticado | null> {
-    const segredo = ctx.navegadorSecreto;
+    const segredo = ctx.segredoDoNavegador(userId);
     if (!segredo) return null;
     this.exigirOrigemConfiavel(req);
     return this.database.db.transaction(async (tx) => {
       const seg = await this.security.travar(tx, userId);
       if (!seg?.totpAtivadoEm || !seg.totpSegredoCifrado) return null;
       const usuario = await this.carregarUsuarioPiloto(tx, userId);
-      if (!isStaffRole(usuario.role)) throw DESAFIO_INVALIDO();
+      if (!isStaffRole(usuario.role) && usuario.role !== 'CLIENTE')
+        throw DESAFIO_INVALIDO();
       const navegador = await this.navegadores.buscarConhecido(
         tx,
         userId,
@@ -408,14 +409,7 @@ export class StaffLoginService {
         throw DESAFIO_INVALIDO();
       }
       if (dados.codigoRecuperacao && usuario.role === 'CLIENTE') {
-        const conhecido = ctx.navegadorSecreto
-          ? await this.navegadores.buscarConhecido(
-              tx,
-              usuario.id,
-              usuario.role,
-              ctx.navegadorSecreto,
-            )
-          : null;
+        const conhecido = await this.navegadorConhecido(tx, usuario, ctx);
         // Navegador já confiável: o código de recuperação não é gasto.
         if (!conhecido) {
           return this.concluirComRecuperacao(
@@ -722,6 +716,22 @@ export class StaffLoginService {
     }
   }
 
+  private async navegadorConhecido(
+    tx: DbTransaction,
+    usuario: UsuarioStaff,
+    ctx: ContextoCliente,
+  ) {
+    const segredo = ctx.segredoDoNavegador(usuario.id);
+    if (!segredo) return null;
+    const navegador = await this.navegadores.buscarConhecido(
+      tx,
+      usuario.id,
+      usuario.role,
+      segredo,
+    );
+    return navegador ? { ...navegador, segredo } : null;
+  }
+
   /** Navegador desconhecido exige confirmação explícita antes de gastar o TOTP. */
   private async exigirConfirmacaoDeNavegador(
     tx: DbTransaction,
@@ -730,14 +740,7 @@ export class StaffLoginService {
     ctx: ContextoCliente,
   ): Promise<void> {
     if (dados.confirmarNavegador === true) return;
-    const conhecido = ctx.navegadorSecreto
-      ? await this.navegadores.buscarConhecido(
-          tx,
-          usuario.id,
-          usuario.role,
-          ctx.navegadorSecreto,
-        )
-      : null;
+    const conhecido = await this.navegadorConhecido(tx, usuario, ctx);
     if (!conhecido) {
       throw erroHttp(
         400,
@@ -759,27 +762,9 @@ export class StaffLoginService {
     ctx: ContextoCliente,
     efeitos: Efeitos,
   ): Promise<ResultadoLogin> {
-    if (ctx.navegadorSecreto) {
-      const conhecido = await this.navegadores.buscarConhecido(
-        tx,
-        usuario.id,
-        usuario.role,
-        ctx.navegadorSecreto,
-      );
-      if (conhecido) {
-        return this.emitirSessao(
-          tx,
-          usuario,
-          versao,
-          {
-            id: conhecido.id,
-            segredo: ctx.navegadorSecreto,
-            expiraEm: conhecido.expiraEm,
-          },
-          ctx,
-          new Date(),
-        );
-      }
+    const conhecido = await this.navegadorConhecido(tx, usuario, ctx);
+    if (conhecido) {
+      return this.emitirSessao(tx, usuario, versao, conhecido, ctx, new Date());
     }
     const nome = this.nomeDoNavegador(dados.nomeNavegador);
     const temConvite =

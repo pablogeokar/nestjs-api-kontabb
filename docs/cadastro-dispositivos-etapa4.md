@@ -26,11 +26,18 @@ Nenhum comando ou resposta abaixo deve ser copiado para chat, ticket ou log com 
 
 ## 2. Operação
 
-### Login da equipe em navegador cadastrado
+### Login em navegador cadastrado
 
-Após validar a senha de ADMIN ou COLABORADOR com autenticador ativo, `POST /api/auth/login` confere o cookie de navegador da própria conta. Com cadastro vigente, retorna `AUTENTICADO`, emite a sessão `WEB_STAFF` vinculada ao navegador e atualiza o último login. A sessão começa com `mfa_confirmado_em` nulo. Ações que exigem confirmação recente continuam pedindo o código. Sair encerra a sessão e mantém o cadastro do navegador.
+Após validar a senha de ADMIN, COLABORADOR ou CLIENTE com proteção e autenticador ativos, `POST /api/auth/login` confere o cookie de navegador da própria conta. Com cadastro vigente, retorna `AUTENTICADO`, emite a sessão `WEB_STAFF` ou `WEB_CLIENTE` vinculada ao navegador e atualiza o último login. A sessão começa com `mfa_confirmado_em` nulo. Ações que exigem confirmação recente continuam pedindo o código. Sair encerra a sessão e mantém o cadastro do navegador.
 
-Sem o cookie correspondente, inclusive após revogação ou vencimento, o login passa pela etapa `TOTP` e pelo fluxo de aprovação de navegador. A ativação inicial, o login de CLIENTE e a extensão mantêm seus fluxos anteriores.
+Cada conta tem um cookie de navegador próprio, com sufixo derivado do identificador do usuário. Alternar entre contas no mesmo perfil do navegador preserva os cadastros. Se o cookie específico estiver ausente, a API ainda aceita o cookie antigo após validar o vínculo com a conta. No próximo login reconhecido, grava o cookie específico. Se o cookie antigo já foi sobrescrito, é necessário autorizar o navegador uma vez.
+
+Sem o cookie correspondente, inclusive após revogação ou vencimento, o login passa pela etapa `TOTP` e pelo fluxo de aprovação de navegador. A ativação inicial e a extensão mantêm seus fluxos anteriores. Para CLIENTE, o login preserva os indicadores de primeiro acesso e suspensão.
+
+Na etapa `TOTP` de CLIENTE, a API inclui `permitirRecuperacao: true`. Tanto o modal do site quanto a página de login oferecem dois caminhos.
+
+- **Solicitar aprovação** mostra um código de verificação. Mantenha a janela aberta e, em outro navegador cadastrado na mesma conta, acesse **Perfil → Segurança da conta → Solicitações de navegador → Aprovar**. Digite o código exibido e confirme com o autenticador quando solicitado. A janela original conclui o login automaticamente.
+- **Usar código de recuperação** permite cadastrar o navegador com um dos códigos de uso único guardados na ativação e o código atual do autenticador. Sem outro navegador autorizado e sem códigos de recuperação, procure o escritório para validar a identidade e reiniciar a proteção.
 
 ### 2.1 Habilitar a segurança de um staff (presencial)
 `POST /api/admin/usuarios/:id/habilitar-seguranca` (sem corpo). Exige sessão web de ADMIN com TOTP confirmado nos últimos 5 minutos e origem confiável. COLABORADOR recebe `403 SEM_PERMISSAO`; sem TOTP recente, `403 MFA_RECENTE_NECESSARIO`.
@@ -73,7 +80,7 @@ Todo navegador cadastrado (primeiro, convite, aprovação, ativação de cliente
 
 ## 3. Inventário de consumidores (D1): Bearer e `x-auth-response-token`
 O único emissor do token cru é `AuthController.login` (devolve o token quando há `Authorization` ou `x-auth-response-token: 1`). Conferido: nenhum consumidor em `web/` (o login usa só cookie), nenhum em `extensao/` (login e pareamento são só de staff), `scripts/` só tem Bearer de staff, de extensão e de teste próprio, `CronController` usa `CRON_SECRET` fora do `AuthGuard`, e o portal do colaborador (`/rh/colaborador`) tem token próprio, fora do `AuthService`.
-Decisão: conta CLIENTE com proteção ativa ou em empresa obrigatória **nunca** recebe token cru (o login devolve `AUTENTICACAO_PENDENTE`), a sessão `WEB_CLIENTE` só vale por cookie (Bearer = 401) e a sessão `LEGADA` dessa conta responde `401 SESSAO_LEGADA_NAO_PERMITIDA`. Nenhuma integração é preservada porque não há consumidor aprovado. CLIENTE sem proteção e fora de empresa obrigatória mantém o contrato atual, inclusive `x-auth-response-token` (dívida registrada).
+Decisão: conta CLIENTE com proteção ativa ou em empresa obrigatória **nunca** recebe token cru (o login devolve `AUTENTICACAO_PENDENTE` ou `AUTENTICADO` com cookie de sessão), a sessão `WEB_CLIENTE` só vale por cookie (Bearer = 401) e a sessão `LEGADA` dessa conta responde `401 SESSAO_LEGADA_NAO_PERMITIDA`. Nenhuma integração é preservada porque não há consumidor aprovado. CLIENTE sem proteção e fora de empresa obrigatória mantém o contrato atual, inclusive `x-auth-response-token` (dívida registrada).
 Fora do escopo: `/rh/colaborador`, prévia de cliente (o `AuthGuard` valida a sessão do staff antes do `x-client-preview-id`), `completeFirstLogin` do cliente (troca de senha do primeiro login permanece; a ativação ocorre antes dele, então não há outras sessões a invalidar) e a extensão.
 
 ## 4. Conferência (somente leitura)

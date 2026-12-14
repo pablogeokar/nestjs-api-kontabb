@@ -293,7 +293,7 @@ suite(
     const ctx = (navegadorSecreto: string | null = null): ContextoCliente => ({
       ip: '127.0.0.1',
       userAgent: 'jest-protecao',
-      navegadorSecreto,
+      segredoDoNavegador: () => navegadorSecreto,
     });
 
     async function erroDe(promessa: Promise<unknown>): Promise<HttpException> {

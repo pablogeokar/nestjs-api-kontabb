@@ -1,5 +1,6 @@
 import {
   deviceCookieName,
+  deviceSecretFor,
   evaluateSession,
   isRequestOriginAllowed,
   type PolicyDecision,
@@ -385,6 +386,31 @@ describe('deviceCookieName', () => {
   it('usa o prefixo __Host- só em produção', () => {
     expect(deviceCookieName(true)).toBe('__Host-kontabb-device');
     expect(deviceCookieName(false)).toBe('kontabb-device');
+  });
+
+  it.each([true, false])(
+    'isola os cadastros por conta (produção %s)',
+    (prod) => {
+      const admin = deviceCookieName(prod, 'admin');
+      const cliente = deviceCookieName(prod, 'cliente');
+      expect(admin).toMatch(
+        prod ? /^__Host-kontabb-device-/ : /^kontabb-device-/,
+      );
+      const cookies = { [admin]: 'a', [cliente]: 'c' };
+      expect(deviceSecretFor(cookies, prod, 'admin')).toBe('a');
+      expect(deviceSecretFor(cookies, prod, 'cliente')).toBe('c');
+      expect(deviceSecretFor(cookies, prod, 'outra')).toBeNull();
+    },
+  );
+
+  it('só consulta o cookie antigo na ausência de um cadastro específico', () => {
+    const cookies = {
+      [deviceCookieName(false)]: 'antigo',
+      [deviceCookieName(false, 'cliente')]: 'novo',
+    };
+    expect(deviceSecretFor(cookies, false, 'admin')).toBe('antigo');
+    expect(deviceSecretFor(cookies, false, 'cliente')).toBe('novo');
+    expect(deviceSecretFor(cookies, true, 'cliente')).toBeNull();
   });
 });
 
