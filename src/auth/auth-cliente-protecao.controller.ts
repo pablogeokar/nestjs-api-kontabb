@@ -214,10 +214,10 @@ export class AuthClienteProtecaoController {
     };
   }
 
+  // A sessão WEB_CLIENTE valida o navegador do titular. O código vincula o pedido.
   @Post('solicitacoes-navegador/:id/aprovar')
   @UseGuards(AuthGuard)
   @Roles('CLIENTE')
-  @RequireRecentMfa()
   @TrustedOriginOnly()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Aprovar a própria solicitação de navegador' })

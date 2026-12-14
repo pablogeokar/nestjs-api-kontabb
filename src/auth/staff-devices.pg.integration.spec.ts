@@ -695,6 +695,22 @@ suite('navegadores confiáveis de staff no PostgreSQL', () => {
       await ocuparMarco();
     });
 
+    it.each(['ADMIN', 'COLABORADOR'] as const)(
+      '%s não pode usar a solicitação de cliente sem aplicativo',
+      async (role) => {
+        const id = await criarUsuario(role);
+        await ativarTotp(id);
+        const d = await desafio(id);
+        expect(
+          await erro(
+            login.solicitarNavegadorCliente(d.segredo, undefined, ctx()),
+          ),
+        ).toBe('DESAFIO_INVALIDO');
+        expect(await solicitacoes.listarDoTitular(id)).toHaveLength(0);
+        expect(await contarSessoes(id)).toBe(0);
+      },
+    );
+
     it('aprovar e recusar a mesma solicitação em paralelo: uma decisão só', async () => {
       const admin = await criarUsuario();
       const colab = await criarUsuario('COLABORADOR');

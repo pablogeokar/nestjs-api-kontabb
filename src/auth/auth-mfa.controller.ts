@@ -17,6 +17,7 @@ import {
   ConfirmarAtivacaoDto,
   IniciarAtivacaoDto,
   ReautenticarDto,
+  SolicitarNavegadorClienteDto,
   VerificarMfaDto,
 } from './auth.dto';
 import { ClientesService } from '../clientes/clientes.service';
@@ -94,6 +95,26 @@ export class AuthMfaController {
     const resultado = await this.staffLogin.verificar(
       this.cookies.ler(req, this.cookies.nomePreauth),
       body,
+      this.cookies.contexto(req),
+    );
+    return this.responder(res, resultado);
+  }
+
+  @Post('cliente/solicitacoes-navegador')
+  @TrustedOriginOnly()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Pedir aprovação em outro navegador do cliente após a senha',
+  })
+  async solicitarNavegadorCliente(
+    @Body() body: SolicitarNavegadorClienteDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    semCache(res);
+    const resultado = await this.staffLogin.solicitarNavegadorCliente(
+      this.cookies.ler(req, this.cookies.nomePreauth),
+      body.nomeNavegador,
       this.cookies.contexto(req),
     );
     return this.responder(res, resultado);

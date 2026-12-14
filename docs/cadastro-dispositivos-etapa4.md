@@ -32,11 +32,11 @@ Após validar a senha de ADMIN, COLABORADOR ou CLIENTE com proteção e autentic
 
 Cada conta tem um cookie de navegador próprio, com sufixo derivado do identificador do usuário. Alternar entre contas no mesmo perfil do navegador preserva os cadastros. Se o cookie específico estiver ausente, a API ainda aceita o cookie antigo após validar o vínculo com a conta. No próximo login reconhecido, grava o cookie específico. Se o cookie antigo já foi sobrescrito, é necessário autorizar o navegador uma vez.
 
-Sem o cookie correspondente, inclusive após revogação ou vencimento, o login passa pela etapa `TOTP` e pelo fluxo de aprovação de navegador. A ativação inicial e a extensão mantêm seus fluxos anteriores. Para CLIENTE, o login preserva os indicadores de primeiro acesso e suspensão.
+Sem cadastro vigente, a API retorna a etapa `TOTP`. Para ADMIN e COLABORADOR, o aplicativo continua obrigatório nessa etapa. A ativação inicial e a extensão mantêm seus fluxos anteriores. Para CLIENTE, o login preserva os indicadores de primeiro acesso e suspensão.
 
 Na etapa `TOTP` de CLIENTE, a API inclui `permitirRecuperacao: true`. Tanto o modal do site quanto a página de login oferecem dois caminhos.
 
-- **Solicitar aprovação** mostra um código de verificação. Mantenha a janela aberta e, em outro navegador cadastrado na mesma conta, acesse **Perfil → Segurança da conta → Solicitações de navegador → Aprovar**. Digite o código exibido e confirme com o autenticador quando solicitado. A janela original conclui o login automaticamente.
+- **Solicitar aprovação** funciona sem o aplicativo nos dois navegadores. Após a senha, `POST /api/auth/cliente/solicitacoes-navegador` consome o desafio de login e devolve apenas o pedido pendente com um código de verificação de oito caracteres e a validade. Mantenha a janela aberta e, em outro navegador cadastrado na mesma conta, acesse **Perfil → Segurança da conta → Solicitações de navegador → Aprovar**. Clique em **Atualizar solicitações** se necessário. Confira o pedido e digite o código exibido na janela original. A aprovação exige a sessão `WEB_CLIENTE` vinculada ao navegador do titular. A janela original conclui o login automaticamente. Nenhuma das duas sessões ganha confirmação recente do autenticador com essa operação.
 - **Usar código de recuperação** permite cadastrar o navegador com um dos códigos de uso único guardados na ativação e o código atual do autenticador. Sem outro navegador autorizado e sem códigos de recuperação, procure o escritório para validar a identidade e reiniciar a proteção.
 
 ### 2.1 Habilitar a segurança de um staff (presencial)

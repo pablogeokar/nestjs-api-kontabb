@@ -353,16 +353,45 @@ suite('dispositivos e sessão de CLIENTE no PostgreSQL', () => {
     expect(semCookie.ok).toBe(false);
   });
 
+  it('pedido sem aplicativo exige desafio de login válido e navegador desconhecido', async () => {
+    const c = await criarClienteProtegido();
+    const ativacao = await login.iniciarLogin(
+      c.userId,
+      'ATIVACAO_CLIENTE',
+      ORIGEM,
+    );
+    const senha = await login.iniciarLogin(c.userId, 'TOTP', ORIGEM);
+    for (const tentativa of [
+      () => login.solicitarNavegadorCliente(null, undefined, ctx()),
+      () => login.solicitarNavegadorCliente(ativacao.segredo, undefined, ctx()),
+      () =>
+        login.solicitarNavegadorCliente(
+          senha.segredo,
+          undefined,
+          ctx(c.navegador.segredo),
+        ),
+    ]) {
+      expect(respostaDe(await erroDe(tentativa())).code).toBe(
+        'DESAFIO_INVALIDO',
+      );
+    }
+    expect(await solicitacoes.listarDoTitular(c.userId)).toHaveLength(0);
+  });
+
   it('navegador novo gera solicitação sem avisar ADMIN e o próprio cliente aprova e conclui', async () => {
     const c = await criarClienteProtegido();
     const admin = await criarUsuario('ADMIN');
     const avisosAntes = avisosSeguranca.length;
-    const resultado = await verificarComo(c.userId, c.totpSegredo, null, {
-      confirmarNavegador: true,
-    });
-    if (resultado.status !== 'SOLICITACAO_PENDENTE') {
-      throw new Error('Esperava SOLICITACAO_PENDENTE.');
-    }
+    const desafio = await login.iniciarLogin(c.userId, 'TOTP', ORIGEM);
+    const solicitar = () =>
+      login.solicitarNavegadorCliente(desafio.segredo, 'Novo', ctx());
+    const resultado = await solicitar();
+    expect(resultado.status).toBe('SOLICITACAO_PENDENTE');
+    expect(respostaDe(await erroDe(solicitar())).code).toBe('DESAFIO_INVALIDO');
+    const pendente = await erroDe(
+      login.concluirSolicitacao(resultado.segredoSolicitacao, undefined, ctx()),
+    );
+    expect(respostaDe(pendente).code).toBe('SOLICITACAO_PENDENTE');
     segredos.push(resultado.segredoSolicitacao, resultado.codigoVerificacao);
     const [sol] = await database.db
       .select({ id: solicitacoesNavegador.id })
@@ -383,6 +412,10 @@ suite('dispositivos e sessão de CLIENTE no PostgreSQL', () => {
       }),
     );
     expect(respostaDe(erroOutro).code).toBe('SOLICITACAO_INDISPONIVEL');
+    const invalido = await erroDe(
+      solicitacoes.aprovar(c.userId, sol.id, '0000-0000', { titular: true }),
+    );
+    expect(respostaDe(invalido).code).toBe('CODIGO_INVALIDO');
     // O titular aprova com o código de verificação e conclui pelo cookie.
     const aprovada = await solicitacoes.aprovar(
       c.userId,

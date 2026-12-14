@@ -2,10 +2,12 @@ import 'reflect-metadata';
 import { UsuariosController } from '../usuarios/usuarios.controller';
 import { AuthAdminClienteSegurancaController } from './auth-admin-cliente-seguranca.controller';
 import { AuthClienteProtecaoController } from './auth-cliente-protecao.controller';
+import { AuthMfaController } from './auth-mfa.controller';
 import { TRUSTED_ORIGIN_KEY, TrustedOriginGuard } from './trusted-origin.guard';
 
 type Classe = { prototype: object };
 const rotas: Array<[Classe, string]> = [
+  [AuthMfaController, 'solicitarNavegadorCliente'],
   [AuthClienteProtecaoController, 'abrir'],
   [AuthClienteProtecaoController, 'codigo'],
   [AuthClienteProtecaoController, 'iniciar'],

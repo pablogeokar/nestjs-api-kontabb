@@ -60,6 +60,14 @@ export class ConfirmarAtivacaoDto {
   @IsBoolean()
   confirmarNavegador: boolean;
 }
+export class SolicitarNavegadorClienteDto {
+  @ApiPropertyOptional({ description: 'Nome do navegador (até 80 caracteres)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  nomeNavegador?: string;
+}
+
 export class VerificarMfaDto {
   @ApiProperty({ description: 'Código de 6 dígitos do autenticador' })
   @IsString()

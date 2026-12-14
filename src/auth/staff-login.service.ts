@@ -371,6 +371,43 @@ export class StaffLoginService {
     return resultado;
   }
 
+  /** Após a senha, só cria um pedido. A sessão depende da aprovação do titular. */
+  async solicitarNavegadorCliente(
+    preauth: string | null,
+    nomeNavegador: string | undefined,
+    ctx: ContextoCliente,
+  ): Promise<ResultadoSolicitacaoPendente> {
+    const desafio = await this.carregarDesafio(preauth);
+    // LOGIN_STAFF é o desafio pós-senha compartilhado com clientes já protegidos.
+    if (desafio.finalidade !== 'LOGIN_STAFF') throw DESAFIO_INVALIDO();
+    await this.limitar(desafio.userId, 'cliente-solicitar-navegador');
+    await this.contarTentativa(desafio.id);
+    return this.database.db.transaction(async (tx) => {
+      const seg = await this.security.travar(tx, desafio.userId);
+      if (
+        !seg?.totpAtivadoEm ||
+        !seg.totpSegredoCifrado ||
+        seg.versaoSeguranca !== desafio.versaoSeguranca
+      ) {
+        throw DESAFIO_INVALIDO();
+      }
+      const usuario = await this.carregarUsuarioPiloto(tx, desafio.userId);
+      if (
+        usuario.role !== 'CLIENTE' ||
+        (await this.navegadorConhecido(tx, usuario, ctx)) ||
+        !(await this.desafios.consumir(tx, desafio.id))
+      ) {
+        throw DESAFIO_INVALIDO();
+      }
+      return this.criarSolicitacao(
+        tx,
+        usuario.id,
+        this.nomeDoNavegador(nomeNavegador),
+        ctx,
+      );
+    });
+  }
+
   async verificar(
     preauth: string | null,
     dados: { codigo: string } & OpcoesNavegador,
@@ -822,14 +859,23 @@ export class StaffLoginService {
         );
       }
     }
+    // CLIENTE aprova o próprio navegador: ADMIN não é avisado.
+    efeitos.admins = isStaffRole(usuario.role);
+    return this.criarSolicitacao(tx, usuario.id, nome, ctx);
+  }
+
+  private async criarSolicitacao(
+    tx: DbTransaction,
+    userId: string,
+    nome: string,
+    ctx: ContextoCliente,
+  ): Promise<ResultadoSolicitacaoPendente> {
     const solicitacao = await this.solicitacoes.criar(tx, {
-      userId: usuario.id,
+      userId,
       nome,
       ip: ctx.ip,
       userAgent: ctx.userAgent,
     });
-    // CLIENTE aprova o próprio navegador: ADMIN não é avisado.
-    efeitos.admins = isStaffRole(usuario.role);
     return {
       status: 'SOLICITACAO_PENDENTE',
       expiraEm: solicitacao.expiraEm,
