@@ -27,6 +27,15 @@ export const desafiosAutenticacao = pgTable(
     tentativas: integer('tentativas').notNull().default(0),
     expiraEm: timestamp('expira_em').notNull(),
     consumidoEm: timestamp('consumido_em'),
+    // Código de verificação por e-mail (ativação de CLIENTE); só o hash é salvo.
+    codigoEmailHash: text('codigo_email_hash'),
+    codigoEmailExpiraEm: timestamp('codigo_email_expira_em'),
+    codigoEmailTentativas: integer('codigo_email_tentativas')
+      .notNull()
+      .default(0),
+    codigoEmailEnviadoEm: timestamp('codigo_email_enviado_em'),
+    codigoEmailValidadoEm: timestamp('codigo_email_validado_em'),
+    codigoEmailConsumidoEm: timestamp('codigo_email_consumido_em'),
     criadoEm: timestamp('criado_em').notNull().defaultNow(),
   },
   (table) => [
@@ -38,7 +47,7 @@ export const desafiosAutenticacao = pgTable(
     index('idx_desafios_autenticacao_user').on(table.userId),
     check(
       'chk_desafios_autenticacao_finalidade',
-      sql`${table.finalidade} IN ('LOGIN_STAFF')`,
+      sql`${table.finalidade} IN ('LOGIN_STAFF', 'ATIVACAO_CLIENTE')`,
     ),
     check(
       'chk_desafios_autenticacao_tentativas',

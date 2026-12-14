@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { convitesSeguranca } from '../database/schema';
-import { sha256Hex } from './security-tokens';
+import { normalizeInvite, sha256Hex } from './security-tokens';
 import type { DbTransaction } from './staff-security.service';
 
 export type FinalidadeConvite = 'ATIVACAO_TOTP' | 'CADASTRO_NAVEGADOR';
@@ -24,7 +24,7 @@ export class ConvitesSegurancaService {
   ) {
     return and(
       eq(convitesSeguranca.userId, userId),
-      eq(convitesSeguranca.segredoHash, sha256Hex(convite)),
+      eq(convitesSeguranca.segredoHash, sha256Hex(normalizeInvite(convite))),
       inArray(convitesSeguranca.finalidade, [...finalidades]),
       isNull(convitesSeguranca.consumidoEm),
       gt(convitesSeguranca.expiraEm, new Date()),

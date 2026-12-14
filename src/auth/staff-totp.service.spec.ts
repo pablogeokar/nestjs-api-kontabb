@@ -133,4 +133,24 @@ describe('StaffDevicePolicyConfig', () => {
     expect(policy.isPilot('b')).toBe(true);
     expect(policy.isPilot('d')).toBe(false);
   });
+  it('isEnforced: padrão desligado, flag ampla e união com a lista', () => {
+    const cfg = (env: Record<string, string | undefined>) =>
+      new StaffDevicePolicyConfig({
+        get: (key: string) => env[key],
+      } as unknown as ConfigService);
+    expect(cfg({}).isEnforced('a')).toBe(false);
+    expect(cfg({ STAFF_DEVICE_ENFORCE_ALL: 'false' }).isEnforced('a')).toBe(
+      false,
+    );
+    expect(cfg({ STAFF_DEVICE_ENFORCE_ALL: 'TRUE' }).isEnforced('a')).toBe(
+      false,
+    );
+    expect(cfg({ STAFF_DEVICE_ENFORCE_ALL: 'true' }).isEnforced('a')).toBe(
+      true,
+    );
+    const uniao = cfg({ STAFF_DEVICE_PILOT_USER_IDS: 'b' });
+    expect(uniao.isEnforced('b')).toBe(true);
+    expect(uniao.isEnforced('a')).toBe(false);
+    expect(uniao.isPilot('a')).toBe(false);
+  });
 });

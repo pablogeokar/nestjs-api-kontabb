@@ -1,3 +1,4 @@
+import { respostaLogin } from './resposta-login';
 import {
   Body,
   Controller,
@@ -16,18 +17,15 @@ import {
   ConfirmarAtivacaoDto,
   IniciarAtivacaoDto,
   ReautenticarDto,
+  SolicitarNavegadorClienteDto,
   VerificarMfaDto,
 } from './auth.dto';
+import { ClientesService } from '../clientes/clientes.service';
 import { AuthGuard } from './auth.guard';
 import type { AuthorizedRequest } from './auth.service';
-import { StaffOnly } from './roles.decorator';
+import { AnyRole } from './roles.decorator';
 import { StaffCookies } from './staff-cookies';
-import {
-  StaffLoginService,
-  type ContextoCliente,
-  type ResultadoAutenticado,
-  type ResultadoLogin,
-} from './staff-login.service';
+import { StaffLoginService, type ResultadoLogin } from './staff-login.service';
 import { TrustedOriginGuard, TrustedOriginOnly } from './trusted-origin.guard';
 
 function semCache(res: Response): void {
@@ -41,6 +39,7 @@ export class AuthMfaController {
   constructor(
     private readonly staffLogin: StaffLoginService,
     private readonly cookies: StaffCookies,
+    private readonly clientesService: ClientesService,
   ) {}
 
   @Post('mfa/ativacao/iniciar')
@@ -78,7 +77,7 @@ export class AuthMfaController {
     const resultado = await this.staffLogin.confirmarAtivacao(
       this.cookies.ler(req, this.cookies.nomePreauth),
       body,
-      this.contexto(req),
+      this.cookies.contexto(req),
     );
     return this.responder(res, resultado);
   }
@@ -96,7 +95,27 @@ export class AuthMfaController {
     const resultado = await this.staffLogin.verificar(
       this.cookies.ler(req, this.cookies.nomePreauth),
       body,
-      this.contexto(req),
+      this.cookies.contexto(req),
+    );
+    return this.responder(res, resultado);
+  }
+
+  @Post('cliente/solicitacoes-navegador')
+  @TrustedOriginOnly()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Pedir aprovação em outro navegador do cliente após a senha',
+  })
+  async solicitarNavegadorCliente(
+    @Body() body: SolicitarNavegadorClienteDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    semCache(res);
+    const resultado = await this.staffLogin.solicitarNavegadorCliente(
+      this.cookies.ler(req, this.cookies.nomePreauth),
+      body.nomeNavegador,
+      this.cookies.contexto(req),
     );
     return this.responder(res, resultado);
   }
@@ -118,14 +137,14 @@ export class AuthMfaController {
     const resultado = await this.staffLogin.concluirSolicitacao(
       this.cookies.ler(req, this.cookies.nomeSolicitacao),
       body.conviteVerificacao,
-      this.contexto(req),
+      this.cookies.contexto(req),
     );
     return this.responder(res, resultado);
   }
 
   @Post('mfa/reautenticar')
   @UseGuards(AuthGuard)
-  @StaffOnly()
+  @AnyRole()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reautenticar a sessão web com o autenticador' })
   async reautenticar(
@@ -135,7 +154,12 @@ export class AuthMfaController {
   ) {
     semCache(res);
     const decision = req.authDecision;
-    if (!decision?.ok || decision.session.tipo !== 'WEB_STAFF' || !req.user) {
+    if (
+      !decision?.ok ||
+      (decision.session.tipo !== 'WEB_STAFF' &&
+        decision.session.tipo !== 'WEB_CLIENTE') ||
+      !req.user
+    ) {
       throw new ForbiddenException({
         code: 'SEM_PERMISSAO',
         message: 'Sem permissão.',
@@ -148,17 +172,8 @@ export class AuthMfaController {
     return { mfaConfirmadoEm: resultado.mfaConfirmadoEm.toISOString() };
   }
 
-  private contexto(req: Request): ContextoCliente {
-    const userAgent = req.headers['user-agent'];
-    return {
-      ip: req.ip ?? req.socket?.remoteAddress ?? null,
-      userAgent: typeof userAgent === 'string' ? userAgent : null,
-      navegadorSecreto: this.cookies.ler(req, this.cookies.nomeNavegador),
-    };
-  }
-
   /** Cookies só depois do commit (o serviço já terminou a transação). */
-  private responder(res: Response, resultado: ResultadoLogin) {
+  private async responder(res: Response, resultado: ResultadoLogin) {
     this.cookies.limparPreauth(res);
     if (resultado.status === 'SOLICITACAO_PENDENTE') {
       this.cookies.definirSolicitacao(
@@ -172,30 +187,7 @@ export class AuthMfaController {
         codigoVerificacao: resultado.codigoVerificacao,
       };
     }
-    return this.responderAutenticado(res, resultado);
-  }
-
-  private responderAutenticado(res: Response, resultado: ResultadoAutenticado) {
-    this.cookies.limparSolicitacao(res);
-    this.cookies.definirNavegador(
-      res,
-      resultado.navegador.segredo,
-      resultado.navegador.expiraEm,
-    );
-    this.cookies.definirSessao(
-      res,
-      resultado.sessao.token,
-      resultado.sessao.expiraEm,
-    );
-    return {
-      status: resultado.status,
-      user: {
-        id: resultado.usuario.id,
-        name: resultado.usuario.name,
-        email: resultado.usuario.email,
-        role: resultado.usuario.role,
-      },
-      session: { expiraEm: resultado.sessao.expiraEm.toISOString() },
-    };
+    this.cookies.definirLogin(res, resultado);
+    return respostaLogin(resultado, this.clientesService);
   }
 }

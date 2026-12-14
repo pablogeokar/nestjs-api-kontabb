@@ -1,6 +1,11 @@
 #!/usr/bin/env node
+import { resolve } from 'node:path';
 import { userInfo } from 'node:os';
 import { NestFactory } from '@nestjs/core';
+import {
+  gravarConviteEmArquivo,
+  validarSaidaDoConvite,
+} from '../src/auth/convite-saida-arquivo';
 import { StaffSecurityAdminService } from '../src/auth/staff-security-admin.service';
 import { StaffSecurityModule } from '../src/auth/staff-security.module';
 
@@ -16,11 +21,12 @@ interface Options {
   validadeMinutos?: number;
   expectDatabase?: string;
   expectHost?: string;
+  saidaArquivo?: string;
 }
 
 const USO = `Uso:
-  seguranca-staff.ts emitir-convite --email <staff> --tipo ativacao|navegador --executor "<nome>" --justificativa "<texto>" --confirmo-identidade [--validade-minutos 30] [--execute --expect-database <banco> --expect-host <host>]
-  seguranca-staff.ts recuperar-autenticador --email <staff> --executor "<nome>" --justificativa "<texto>" --confirmo-identidade [--validade-minutos 30] [--execute --expect-database <banco> --expect-host <host>]
+  seguranca-staff.ts emitir-convite --email <staff> --tipo ativacao|navegador --executor "<nome>" --justificativa "<texto>" --confirmo-identidade [--validade-minutos 30] [--saida-arquivo <caminho absoluto>] [--execute --expect-database <banco> --expect-host <host>]
+  seguranca-staff.ts recuperar-autenticador --email <staff> --executor "<nome>" --justificativa "<texto>" --confirmo-identidade [--validade-minutos 30] [--saida-arquivo <caminho absoluto>] [--execute --expect-database <banco> --expect-host <host>]
 Sem --execute o comando só simula e não grava nada.`;
 
 function parseOptions(argv: string[]): Options {
@@ -60,6 +66,7 @@ function parseOptions(argv: string[]): Options {
       options.validadeMinutos = Number(value);
     } else if (arg === '--expect-database') options.expectDatabase = value;
     else if (arg === '--expect-host') options.expectHost = value;
+    else if (arg === '--saida-arquivo') options.saidaArquivo = value;
     else throw new Error(`Argumento inválido: ${arg}.`);
   }
   return options;
@@ -76,6 +83,9 @@ async function main() {
     );
   if (options.subcomando === 'emitir-convite' && !options.tipo)
     throw new Error('Falta --tipo ativacao|navegador.');
+  // Falha antes de emitir: o convite só existe depois do commit.
+  if (options.saidaArquivo)
+    validarSaidaDoConvite(options.saidaArquivo, resolve(__dirname, '..'));
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error('DATABASE_URL não configurada.');
   const host = new URL(databaseUrl).hostname;
@@ -120,6 +130,17 @@ async function main() {
     if (resultado.simulado) {
       process.stdout.write(
         `MODO SIMULAÇÃO: nada foi gravado. Usuário ${resultado.userId}, finalidade ${resultado.finalidade}, validade até ${resultado.expiraEm.toISOString()}. Para aplicar, repita com --execute --expect-database <banco> --expect-host <host>.\n`,
+      );
+      return;
+    }
+    if (options.saidaArquivo && resultado.convite) {
+      const caminho = gravarConviteEmArquivo(
+        options.saidaArquivo,
+        resultado.convite,
+        resolve(__dirname, '..'),
+      );
+      process.stdout.write(
+        `Convite ${resultado.conviteId} (${resultado.finalidade}) emitido para o usuário ${resultado.userId}; expira em ${resultado.expiraEm.toISOString()}. Gravado em ${caminho} (modo 0600). Repasse ao titular por canal separado do e-mail e apague o arquivo depois.\n`,
       );
       return;
     }

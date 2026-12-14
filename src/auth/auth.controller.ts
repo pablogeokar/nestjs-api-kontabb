@@ -24,8 +24,9 @@ import { createHmac, randomBytes } from 'crypto';
 import type { Request, Response } from 'express';
 import { AuthService, type AuthorizedRequest } from './auth.service';
 import { ExtensionAccess } from './extension-access.decorator';
+import { respostaLogin } from './resposta-login';
 import { StaffCookies } from './staff-cookies';
-import { StaffDevicePolicyConfig } from './staff-device-policy.config';
+import { ProtecaoContaService } from './protecao-conta.service';
 import { StaffLoginService } from './staff-login.service';
 import { ChangePasswordDto, LoginDto } from './auth.dto';
 import { AuthGuard } from './auth.guard';
@@ -52,7 +53,7 @@ export class AuthController {
     private readonly logger: AppLogger,
     private readonly mailService: MailService,
     private readonly clientesService: ClientesService,
-    private readonly devicePolicy: StaffDevicePolicyConfig,
+    private readonly protecao: ProtecaoContaService,
     private readonly staffLogin: StaffLoginService,
     private readonly staffCookies: StaffCookies,
   ) {
@@ -95,15 +96,32 @@ export class AuthController {
       throw new UnauthorizedException('Credenciais inválidas.');
     }
 
-    // Staff do piloto: só entra por desafio (TOTP + navegador). Sem sessão, sem
-    // usuário e sem token cru na resposta; os demais seguem o fluxo abaixo.
-    if (this.staffLogin.exigeDesafio(result.id, result.role)) {
-      const desafio = await this.staffLogin.iniciarLogin(result.id, req);
-      this.staffCookies.definirPreauth(res, desafio.segredo, desafio.expiraEm);
+    const etapa = await this.staffLogin.etapaDeLogin(result.id, result.role);
+    if (etapa) {
       res.setHeader('Cache-Control', 'no-store');
+      if (etapa === 'TOTP') {
+        const login = await this.staffLogin.entrarComNavegador(
+          result.id,
+          req,
+          this.staffCookies.contexto(req),
+        );
+        if (login) {
+          this.staffCookies.limparPreauth(res);
+          this.staffCookies.definirLogin(res, login);
+          this.logger.info('user_login', {
+            userId: login.usuario.id,
+            role: login.usuario.role,
+          });
+          return respostaLogin(login, this.clientesService);
+        }
+      }
+      const desafio = await this.staffLogin.iniciarLogin(result.id, etapa, req);
+      this.staffCookies.definirPreauth(res, desafio.segredo, desafio.expiraEm);
       return {
         status: 'AUTENTICACAO_PENDENTE' as const,
         etapa: desafio.etapa,
+        ...(result.role === 'CLIENTE' &&
+          etapa === 'TOTP' && { permitirRecuperacao: true }),
         expiraEm: desafio.expiraEm.toISOString(),
       };
     }
@@ -199,7 +217,7 @@ export class AuthController {
       throw new ForbiddenException('Perfil não autorizado para a extensão.');
     }
     // Contas do piloto usam o pareamento pelo painel, nunca a senha na extensão.
-    if (this.devicePolicy.isPilot(result.id)) {
+    if (await this.protecao.contaStaffExigida(result.id, result.role)) {
       throw new ForbiddenException({
         code: 'LOGIN_EXTENSAO_NAO_PERMITIDO',
         message: 'Esta conta deve autorizar a extensão pelo painel.',

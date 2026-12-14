@@ -645,17 +645,17 @@ Coluna "Marcas": `@ExtensionAccess` (única autorização de sessão `EXTENSAO`)
 
 ## 2. Consumidores de Bearer
 
-O Bearer é aceito pela política só para sessão do tipo `EXTENSAO`, e só nas 5 rotas com `@ExtensionAccess`. Token `WEB_STAFF` em Bearer é recusado (401). Sessões `LEGADA` seguem aceitas por Bearer ou cookie para quem está fora da lista piloto.
+O Bearer é aceito pela política só para sessão do tipo `EXTENSAO`, e só nas 5 rotas com `@ExtensionAccess`. Token `WEB_STAFF` em Bearer é recusado (401). Sessões `LEGADA` seguem aceitas por Bearer ou cookie para quem está fora da exigência (lista piloto ou `STAFF_DEVICE_ENFORCE_ALL`, ver [guia da Etapa 3](cadastro-dispositivos-etapa3.md)).
 
 | Consumidor | Uso | Observação |
 | --- | --- | --- |
-| `extensao/popup.js:171` | `Authorization: Bearer ${session.token}` com o token de `POST /api/auth/extension/login` (sessão Bearer de 1 h) | Etapa 2 troca o login por senha pelo pareamento a partir de uma sessão web; `extension/login` já devolve 403 `LOGIN_EXTENSAO_NAO_PERMITIDO` para conta do piloto. |
+| `extensao/popup.js:171` | `Authorization: Bearer ${session.token}` com o token de `POST /api/auth/extension/login` (sessão Bearer de 1 h) | Etapa 2 troca o login por senha pelo pareamento a partir de uma sessão web; `extension/login` já devolve 403 `LOGIN_EXTENSAO_NAO_PERMITIDO` para conta sob a exigência (piloto ou `STAFF_DEVICE_ENFORCE_ALL`). A Etapa 3 mantém a rota para contas fora da exigência e para rollback. |
 | `CronController` (`src/cron/cron.controller.ts`) | `Authorization: Bearer <CRON_SECRET>` nas 5 rotas `/api/cron/*` | Credencial própria, sem sessão e fora do `AuthGuard`. Não muda. |
 | `web/tests/e2e/simples-beneficios.spec.ts` | `Bearer COLABORADOR`/`CLIENTE`/`ADMIN` | Tokens falsos de mock do Playwright, sem chamada real à API. |
 | Swagger (`src/main.ts`, esquema `session-token`) | `addBearerAuth` fora de produção; controllers marcam `@ApiBearerAuth('session-token')` | Só documentação. |
 | Testes da API | `session-token.spec.ts`, `session-policy.spec.ts`, `auth.guard.spec.ts`, `extension-login.spec.ts`, `staff-devices.pg.integration.spec.ts`, `scripts/test-simples-beneficios-api.ts` | Sessões e tokens sintéticos. |
 
-Conferência por grep em `web/` (`lib`, `app`, `components`, `hooks`, `server`, `scripts`, `tests`, `proxy.ts`, `next.config.ts`) e `extensao/`: nenhuma ocorrência de `x-auth-response-token`. O cabeçalho só existe no `AuthController` e continua para contas fora do piloto; a remoção do token cru é da Etapa 3. O `web/` autentica por cookie (`better-auth.session_token`), sem Bearer.
+Conferência por grep em `web/` (`lib`, `app`, `components`, `hooks`, `server`, `scripts`, `tests`, `proxy.ts`, `next.config.ts`) e `extensao/`: nenhuma ocorrência de `x-auth-response-token`. O cabeçalho só existe no `AuthController` e continua para contas fora da exigência; a Etapa 3 não o remove (contrato de CLIENTE e de Bearer de servidor) e o registra como dívida ([guia da Etapa 3](cadastro-dispositivos-etapa3.md)). O `web/` autentica por cookie (`better-auth.session_token`), sem Bearer.
 
 ## 3. Decisões e parâmetros
 
@@ -693,6 +693,7 @@ pnpm seguranca:staff recuperar-autenticador --email pessoa@kontabb.com.br \
 
 `--validade-minutos` vai de 1 a 1440 (padrão 30). O convite (`kvc_...`) aparece **uma única vez** na saída padrão: repasse por canal separado do e-mail e não o copie para chat, ticket ou log. No banco fica só o sha256, e nada disso vai para log, auditoria, URL ou e-mail. Emitir um convite novo da mesma finalidade invalida o anterior.
 
+`--saida-arquivo <caminho absoluto>` (opcional, só com `--execute`) grava o convite em arquivo novo com modo `0600` em vez da saída padrão; a saída padrão mostra só o id do convite e o caminho. O caminho precisa ser absoluto, estar numa pasta existente fora do repositório e não existir ainda (nunca sobrescreve). A validação acontece antes de emitir o convite. Repasse o conteúdo por canal separado e apague o arquivo depois. Sem a opção, o comportamento anterior (stdout, uma vez) continua. Atenção: `pnpm seguranca:staff` carrega `--env-file=.env`; confira que o `DATABASE_URL` resultante é o do banco pretendido.
 `recuperar-autenticador`, numa única transação: apaga o TOTP e o contador, incrementa a versão de segurança, apaga todas as sessões da conta, revoga os navegadores, cancela solicitações pendentes ou aprovadas, apaga desafios pendentes, invalida convites abertos, emite um convite de ativação e audita `RECUPERACAO_OPERACIONAL`. Depois do commit, avisa o titular por e-mail (melhor esforço, texto fixo). O marco do primeiro cadastro não é tocado. O titular entra com a senha, usa o convite para ativar um novo autenticador e, como não há navegador confiável, segue para solicitação (ou, sendo ADMIN, usa um convite de navegador).
 
 Auditoria (`eventos_auditoria`, ator nulo): `CONVITE_SEGURANCA_EMITIDO` e `RECUPERACAO_OPERACIONAL` com `operador`, `finalidade`, `conviteId` e `justificativa`. O painel só exibe `operador` e `conviteId`.
@@ -700,18 +701,16 @@ Auditoria (`eventos_auditoria`, ator nulo): `CONVITE_SEGURANCA_EMITIDO` e `RECUP
 ## 5. Pendências
 
 ### Etapa 2 (web e extensão)
-
-- Estado pendente (`AUTENTICACAO_PENDENTE`, `SOLICITACAO_PENDENTE`) no `web/lib/auth-client.ts` e telas de TOTP, ativação com QR, solicitação e código de verificação.
-- Perfil → Segurança: navegadores, revogação, reautenticação com TOTP, aprovação de solicitações por ADMIN.
-- Pareamento da extensão: `externally_connectable` e resgate com PKCE S256 que emite a sessão `EXTENSAO` (a API só tem o tipo, a validação e a lista das 5 rotas; hoje testada com sessões inseridas no banco).
-- Conferir o `Origin` dos chamadores de `web/lib/api.ts` (chamadas de servidor não enviam `Origin` nem `Sec-Fetch-Site`).
-- Renomear o cookie de sessão para `__Host-` (exige mudança coordenada em `web/`).
-- Testes Playwright dos fluxos novos e teste com Chrome com a extensão realmente instalada.
-- Aplicar `@TrustedOriginOnly` em qualquer endpoint novo de pareamento.
-
+Concluída em `cadastro-dispositivos-etapa2.md` (validação com o Chrome real da equipe ainda pendente, ver `.agents/tasks/cadastro-dispositivos-etapa2/relatorio.md`):
+- Concluído: estado pendente (`AUTENTICACAO_PENDENTE`, `SOLICITACAO_PENDENTE`) em `web/lib/auth-client.ts`, com telas de TOTP, ativação com QR, solicitação e código de verificação.
+- Concluído: Perfil → Segurança (navegadores, revogação, reautenticação com TOTP, aprovação de solicitações por ADMIN).
+- Concluído: pareamento da extensão (API, página `/admin/autorizar-extensao`, `externally_connectable`, `onMessageExternal`), com `@TrustedOriginOnly` no endpoint de autorização.
+- Concluído: testes Playwright dos fluxos novos (API simulada e pilha real).
+- Pendente: teste com o Chrome com a extensão realmente instalada.
+- Pendente: conferir o `Origin` dos chamadores de `web/lib/api.ts` (chamadas de servidor não enviam `Origin` nem `Sec-Fetch-Site`).
+- Pendente (movido para a Etapa 3): renomear o cookie de sessão para `__Host-` (exige mudança coordenada em `web/`).
 ### Etapa 3 (ativação geral)
-
-- Medir consultas da política e latência p50/p95 de `authorizeRequest`.
-- Ativar para toda a equipe (preencher `STAFF_DEVICE_PILOT_USER_IDS` por etapas, definir `STAFF_TOTP_ENCRYPTION_KEY` nos ambientes).
-- Remover o login legado de staff, o token cru (`x-auth-response-token`) e `POST /auth/extension/login`.
-- Guia de implantação e de rollback.
+Entregue em [guia da Etapa 3](cadastro-dispositivos-etapa3.md) (mecanismo `STAFF_DEVICE_ENFORCE_ALL`, scripts de medição, guia de implantação e rollback). Nada foi ativado; a ativação é decisão do usuário.
+- Medição: scripts e números locais entregues; a medição em homologação continua pendente.
+- Ativação: por `STAFF_DEVICE_PILOT_USER_IDS` em etapas e, por último, `STAFF_DEVICE_ENFORCE_ALL=true`, conforme o guia.
+- Mudou em relação ao plano original desta seção: o login legado de staff, o token cru (`x-auth-response-token`) e `POST /auth/extension/login` **não** são removidos; ficam inativos para quem está sob a exigência e continuam para CLIENTE, para contas fora da exigência e para rollback.

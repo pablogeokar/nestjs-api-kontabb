@@ -11,8 +11,11 @@ import {
   Patch,
   Post,
   Query,
+  Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -22,6 +25,9 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { PrimeiroAdminService } from '../auth/primeiro-admin.service';
+import { StaffCookies } from '../auth/staff-cookies';
+import { AtivacaoInicialDto } from './usuarios.dto';
 import { UsuariosService } from './usuarios.service';
 import {
   ChangePasswordDto,
@@ -29,6 +35,14 @@ import {
   UpdateUsuarioDto,
 } from './usuarios.dto';
 import { AuthGuard } from '../auth/auth.guard';
+import type { AuthorizedRequest } from '../auth/auth.service';
+import { RequireRecentMfa } from '../auth/recent-mfa.decorator';
+import { StaffSecurityAdminService } from '../auth/staff-security-admin.service';
+import { erroHttp } from '../auth/staff-errors';
+import {
+  TrustedOriginGuard,
+  TrustedOriginOnly,
+} from '../auth/trusted-origin.guard';
 import { AdminOnly } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AppLogger } from '../common/logger.service';
@@ -41,13 +55,21 @@ import type { CurrentUser as CurrentUserType } from '../common/types';
 @ApiTags('Usuários')
 @ApiBearerAuth('session-token')
 @Controller('admin/usuarios')
-@UseGuards(AuthGuard)
+@UseGuards(TrustedOriginGuard, AuthGuard)
 @AdminOnly()
 export class UsuariosController {
   constructor(
+    private readonly primeiroAdmin: PrimeiroAdminService,
+    private readonly cookies: StaffCookies,
     private readonly usuariosService: UsuariosService,
     private readonly logger: AppLogger,
+    private readonly staffSecurityAdmin: StaffSecurityAdminService,
   ) {}
+
+  private podeConvidarStaff(req: AuthorizedRequest): boolean {
+    const decision = req.authDecision;
+    return !!decision?.ok && decision.session.tipo === 'WEB_STAFF';
+  }
 
   @Get()
   @ApiOperation({
@@ -83,6 +105,7 @@ export class UsuariosController {
   @ApiResponse({ status: 401, description: 'Não autorizado.' })
   @ApiResponse({ status: 403, description: 'Sem permissão (apenas admin).' })
   async list(
+    @Req() req: AuthorizedRequest,
     @Query()
     query: {
       page?: string;
@@ -97,7 +120,36 @@ export class UsuariosController {
       search: query.search?.trim() || '',
       pagination,
     });
-    return buildPaginatedResponse(result.data, result.total, pagination);
+    return {
+      ...buildPaginatedResponse(result.data, result.total, pagination),
+      // A confirmação recente continua sendo verificada ao emitir o convite.
+      podeConvidarStaff: this.podeConvidarStaff(req),
+      podeAtivarPrimeiroAdmin:
+        !this.podeConvidarStaff(req) && (await this.primeiroAdmin.disponivel()),
+    };
+  }
+
+  @Post('primeiro-admin/enviar')
+  @TrustedOriginOnly()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Enviar instruções de ativação ao primeiro administrador',
+  })
+  async enviarAtivacaoInicial(
+    @Req() req: AuthorizedRequest,
+    @Body() body: AtivacaoInicialDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (
+      !req.authDecision?.ok ||
+      req.authDecision.session.tipo !== 'LEGADA' ||
+      !req.user
+    )
+      throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
+    res.setHeader('Cache-Control', 'no-store');
+    const desafio = await this.primeiroAdmin.enviar(req.user, body.senha);
+    this.cookies.definirPreauth(res, desafio.segredo, desafio.expiraEm);
+    return { expiraEm: desafio.expiraEm.toISOString() };
   }
 
   @Post()
@@ -227,5 +279,31 @@ export class UsuariosController {
     });
     if (!updated) throw new NotFoundException('Usuário não encontrado.');
     return { success: true, message: 'Senha atualizada com sucesso.' };
+  }
+
+  @Post(':id/habilitar-seguranca')
+  @RequireRecentMfa()
+  @TrustedOriginOnly()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Habilitar a segurança da conta (presencial)',
+    description:
+      'Marca a conta como sob a exigência de autenticador e navegador e devolve, uma única vez, um convite curto de 15 minutos para a pessoa ativar na própria máquina. Exige sessão web de ADMIN com MFA recente.',
+  })
+  @ApiParam({ name: 'id', type: String, description: 'ID do usuário' })
+  @ApiResponse({ status: 200, description: 'Convite emitido.' })
+  @ApiResponse({ status: 409, description: 'A conta já tem autenticador.' })
+  async habilitarSeguranca(
+    @Param('id') id: string,
+    @Req() req: AuthorizedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (!this.podeConvidarStaff(req)) {
+      throw erroHttp(403, 'SEM_PERMISSAO', 'Sem permissão.');
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    const { convite, expiraEm } =
+      await this.staffSecurityAdmin.habilitarPresencial(req.user!.id, id);
+    return { convite, expiraEm: expiraEm.toISOString() };
   }
 }

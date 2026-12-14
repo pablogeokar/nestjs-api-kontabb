@@ -42,7 +42,10 @@ pnpm start:prod
 
 | Método | Rota                        | Descrição                                       |
 | ------ | --------------------------- | ----------------------------------------------- |
-| POST   | `/api/auth/login`           | Login (email + senha) — retorna sessão e cookie |
+| POST   | `/api/auth/login`           | Login com senha. Retorna sessão ou desafio pendente |
+| POST | `/api/auth/cliente/solicitacoes-navegador` | Cliente solicita aprovação após validar a senha |
+| POST | `/api/auth/cliente/solicitacoes-navegador/:id/aprovar` | Titular confirma o código no navegador cadastrado |
+| POST | `/api/auth/solicitacoes-navegador/concluir` | Navegador solicitante conclui o login após aprovação |
 | POST   | `/api/auth/logout`          | Logout — invalida sessão e limpa cookie         |
 | GET    | `/api/auth/session`         | Obter sessão atual (validação de cookie)        |
 | POST   | `/api/auth/change-password` | Alterar senha (autenticado)                     |

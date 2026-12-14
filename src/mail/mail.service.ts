@@ -248,7 +248,7 @@ export class MailService {
       from: { email: this.senderEmail, name: this.senderName },
       to: [{ email: to }],
       subject: 'Redefinição de Senha — Kontabb',
-      text: `Olá,\n\nRecebemos uma solicitação para redefinir sua senha no Kontabb.\n\nClique no link abaixo para criar uma nova senha:\n${resetLink}\n\nEste link expira em 1 hora.\n\nSe você não solicitou essa alteração, ignore este e-mail.\n\n—\nKontabb · Contabilidade Borges`,
+      text: `Olá,\n\nRecebemos uma solicitação para redefinir sua senha na Kontabb.\n\nClique no link abaixo para criar uma nova senha:\n${resetLink}\n\nEste link expira em 1 hora.\n\nSe você não solicitou essa alteração, ignore este e-mail.\n\n—\nKontabb · Contabilidade Borges`,
       html: this.layout.wrap(bodyContent),
     };
 
@@ -279,7 +279,7 @@ export class MailService {
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const bodyContent = `
       <p style="font-size:20px;font-weight:700;color:#0B1F3A;">${esc(params.assunto)}</p>
-      <p style="color:#5F6B7A;line-height:1.6;">${esc(params.texto)}</p>
+      <p style="color:#5F6B7A;line-height:1.6;">${esc(params.texto).replace(/\n/g, '<br>')}</p>
       <p style="color:#8896A6;font-size:13px;">Se você não reconhece esta atividade, avise um administrador do Kontabb imediatamente.</p>
     `;
     const payload = {
@@ -290,6 +290,138 @@ export class MailService {
       html: this.layout.wrap(bodyContent),
     };
     return this.sendEmail(payload, 'security_notice');
+  }
+
+  /**
+   * Aviso ao titular de que um navegador foi cadastrado, com o link "não fui
+   * eu". O token vai só no fragmento do link (nunca chega a servidor, log ou
+   * Referer) e nunca é registrado em log. Melhor esforço.
+   */
+  async sendNovoNavegadorEmail(params: {
+    to: string;
+    nomeNavegador: string;
+    quando: Date;
+    ip: string | null;
+    userAgent: string | null;
+    token: string;
+  }): Promise<boolean> {
+    const to = params.to.trim();
+    if (!to) return false;
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'novo_navegador',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const esc = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const base = this.portalUrl.replace(/\/+$/, '');
+    const link = `${base}/nao-fui-eu#t=${encodeURIComponent(params.token)}`;
+    const quando = params.quando.toISOString().replace('T', ' ').slice(0, 19);
+    const detalhes = [
+      `Navegador: ${params.nomeNavegador}`,
+      `Data (UTC): ${quando}`,
+      `Endereço IP: ${params.ip ?? 'não informado'}`,
+      `Aparelho: ${params.userAgent?.slice(0, 200) ?? 'não informado'}`,
+    ];
+    const aviso =
+      'Um novo navegador foi cadastrado como confiável na sua conta no Kontabb.';
+    const bodyContent = `
+      <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Novo navegador cadastrado</p>
+      <p style="color:#5F6B7A;line-height:1.6;">${esc(aviso)}</p>
+      <ul style="color:#5F6B7A;line-height:1.6;">${detalhes
+        .map((linha) => `<li>${esc(linha)}</li>`)
+        .join('')}</ul>
+      <p style="color:#5F6B7A;line-height:1.6;">Se foi você, nada precisa ser feito. Se não foi você, <a href="${esc(link)}">clique aqui para a página "não fui eu"</a>.</p>
+    `;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: [{ email: to }],
+      subject: 'Novo navegador cadastrado — Kontabb',
+      text: `${aviso}\n\n${detalhes.join('\n')}\n\nSe foi você, nada precisa ser feito. Se não foi você, abra o link e confirme: ${link}\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.layout.wrap(bodyContent),
+    };
+    return this.sendEmail(payload, 'novo_navegador');
+  }
+
+  /**
+   * Código de verificação da ativação da proteção de CLIENTE. O código vai só
+   * no corpo do e-mail e nunca é registrado em log. Melhor esforço.
+   */
+  async sendCodigoVerificacaoEmail(params: {
+    to: string;
+    codigo: string;
+    validadeMinutos: number;
+  }): Promise<boolean> {
+    const to = params.to.trim();
+    if (!to) return false;
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'codigo_verificacao',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const aviso = `Use o código abaixo para confirmar a proteção da sua conta no sistema Kontabb. Ele vale por ${params.validadeMinutos} minutos e só pode ser usado uma vez.`;
+    const bodyContent = `
+      <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Código de verificação</p>
+      <p style="color:#5F6B7A;line-height:1.6;">${esc(aviso)}</p>
+      <p style="font-size:28px;font-weight:700;letter-spacing:4px;color:#0B1F3A;">${esc(params.codigo)}</p>
+      <p style="color:#8896A6;font-size:13px;">Se você não pediu este código, ignore este e-mail e avise o escritório.</p>
+    `;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: [{ email: to }],
+      subject: 'Código de verificação — Kontabb',
+      text: `${aviso}\n\nCódigo: ${params.codigo}\n\nSe você não pediu este código, ignore este e-mail e avise o escritório.\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.layout.wrap(bodyContent),
+    };
+    return this.sendEmail(payload, 'codigo_verificacao');
+  }
+
+  /**
+   * Instruções para o usuário da empresa que passou a exigir a proteção da
+   * conta. Texto fixo e link para o login, sem código nem token. Melhor esforço.
+   */
+  async sendInstrucoesProtecaoEmail(params: { to: string }): Promise<boolean> {
+    const to = params.to.trim();
+    if (!to) return false;
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'instrucoes_protecao',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const esc = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const link = `${this.portalUrl.replace(/\/+$/, '')}/login`;
+    const aviso =
+      'O escritório passou a exigir a proteção extra da sua conta no sistema Kontabb. No próximo acesso, o sistema vai pedir a confirmação por código enviado a este e-mail e a configuração de um aplicativo autenticador. Guarde os códigos de recuperação que serão exibidos ao final.';
+    const bodyContent = `
+      <p style="font-size:20px;font-weight:700;color:#0B1F3A;">Proteção extra da sua conta</p>
+      <p style="color:#5F6B7A;line-height:1.6;">${esc(aviso)}</p>
+      <p style="color:#5F6B7A;line-height:1.6;"><a href="${esc(link)}">Acessar o Kontabb</a></p>
+    `;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: [{ email: to }],
+      subject: 'Proteção extra da sua conta — Kontabb',
+      text: `${aviso}\n\nAcesse: ${link}\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.layout.wrap(bodyContent),
+    };
+    return this.sendEmail(payload, 'instrucoes_protecao');
   }
 
   /**
@@ -734,33 +866,33 @@ export class MailService {
 
       <p style="margin:28px 0 0;font-size:18px;font-weight:700;color:#0B1F3A;">Conheça o painel</p>
       ${feature({
-        title: 'Acesso à área do cliente',
-        description:
-          'Entre com seu identificador e senha para acompanhar todas as informações da sua empresa.',
-        image: 'login_area_do_cliente.jpg',
-        alt: 'Tela de login da área do cliente Kontabb',
-      })}
+      title: 'Acesso à área do cliente',
+      description:
+        'Entre com seu identificador e senha para acompanhar todas as informações da sua empresa.',
+      image: 'login_area_do_cliente.jpg',
+      alt: 'Tela de login da área do cliente Kontabb',
+    })}
       ${feature({
-        title: 'Obrigações',
-        description:
-          'Consulte as obrigações disponíveis, seus vencimentos e os documentos necessários para cada competência.',
-        image: 'painel_do_cliente_obrigacoes.jpg',
-        alt: 'Painel de obrigações do cliente Kontabb',
-      })}
+      title: 'Obrigações',
+      description:
+        'Consulte as obrigações disponíveis, seus vencimentos e os documentos necessários para cada competência.',
+      image: 'painel_do_cliente_obrigacoes.jpg',
+      alt: 'Painel de obrigações do cliente Kontabb',
+    })}
       ${feature({
-        title: 'Folhas de pagamento',
-        description:
-          'Acesse as folhas de pagamento e os documentos relacionados à sua equipe sempre que precisar.',
-        image: 'painel_do_cliente_folhas_de_pagamento.jpg',
-        alt: 'Painel de folhas de pagamento do cliente Kontabb',
-      })}
+      title: 'Folhas de pagamento',
+      description:
+        'Acesse as folhas de pagamento e os documentos relacionados à sua equipe sempre que precisar.',
+      image: 'painel_do_cliente_folhas_de_pagamento.jpg',
+      alt: 'Painel de folhas de pagamento do cliente Kontabb',
+    })}
       ${feature({
-        title: 'Quitação de obrigações',
-        description:
-          'Informe pagamentos pelo painel para manter o acompanhamento das suas obrigações atualizado.',
-        image: 'modal_quitar_pagamento.jpg',
-        alt: 'Modal para informar a quitação de uma obrigação no Kontabb',
-      })}
+      title: 'Quitação de obrigações',
+      description:
+        'Informe pagamentos pelo painel para manter o acompanhamento das suas obrigações atualizado.',
+      image: 'modal_quitar_pagamento.jpg',
+      alt: 'Modal para informar a quitação de uma obrigação no Kontabb',
+    })}
 
       <p style="margin:32px 0;text-align:center;">
         <a href="${esc(panelUrl)}" style="display:inline-block;background:#1456A3;color:#fff;padding:14px 36px;border-radius:8px;text-decoration:none;font-weight:600;">Acessar o painel</a>
@@ -850,19 +982,19 @@ export class MailService {
 
       <p style="margin:28px 0 0;font-size:18px;font-weight:700;color:#0B1F3A;">Como informar o pagamento</p>
       ${feature({
-        title: 'Localize a obrigação no painel',
-        description:
-          'Na listagem de obrigações do seu painel, identifique as que estão com status vencido.',
-        image: 'painel_do_cliente_listagem_obrigacoes.jpg',
-        alt: 'Listagem de obrigações no painel do cliente Kontabb',
-      })}
+      title: 'Localize a obrigação no painel',
+      description:
+        'Na listagem de obrigações do seu painel, identifique as que estão com status vencido.',
+      image: 'painel_do_cliente_listagem_obrigacoes.jpg',
+      alt: 'Listagem de obrigações no painel do cliente Kontabb',
+    })}
       ${feature({
-        title: 'Informe a quitação',
-        description:
-          'Use a opção de quitar para registrar que o pagamento foi realizado.',
-        image: 'modal_quitar_pagamento.jpg',
-        alt: 'Modal para informar a quitação de uma obrigação no Kontabb',
-      })}
+      title: 'Informe a quitação',
+      description:
+        'Use a opção de quitar para registrar que o pagamento foi realizado.',
+      image: 'modal_quitar_pagamento.jpg',
+      alt: 'Modal para informar a quitação de uma obrigação no Kontabb',
+    })}
 
       <p style="margin:32px 0;text-align:center;">
         <a href="${esc(panelUrl)}" style="display:inline-block;background:#1456A3;color:#fff;padding:14px 36px;border-radius:8px;text-decoration:none;font-weight:600;">Acessar o painel</a>

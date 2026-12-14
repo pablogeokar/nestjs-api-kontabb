@@ -207,6 +207,72 @@ describe('environment validation', () => {
       },
     );
 
+    it('aceita STAFF_EXTENSION_IDS ausente, vazia ou com IDs válidos', () => {
+      const a = 'a'.repeat(32);
+      const b = 'p'.repeat(32);
+      expect(validate(base).STAFF_EXTENSION_IDS).toBeUndefined();
+      expect(
+        validate({ ...base, STAFF_EXTENSION_IDS: '' }).STAFF_EXTENSION_IDS,
+      ).toBe('');
+      expect(
+        validate({ ...base, STAFF_EXTENSION_IDS: `${a}, ${b}` })
+          .STAFF_EXTENSION_IDS,
+      ).toBe(`${a}, ${b}`);
+    });
+    it.each([
+      'abc',
+      `${'a'.repeat(31)}q`,
+      `${'a'.repeat(32)},`,
+      `${'a'.repeat(32)};${'b'.repeat(32)}`,
+      'A'.repeat(32),
+    ])('recusa STAFF_EXTENSION_IDS malformada: %s', (ids) => {
+      expect(() => validate({ ...base, STAFF_EXTENSION_IDS: ids })).toThrow(
+        'STAFF_EXTENSION_IDS',
+      );
+    });
+    it('aceita STAFF_DEVICE_ENFORCE_ALL ausente ou false sem chave TOTP', () => {
+      expect(validate(base).STAFF_DEVICE_ENFORCE_ALL).toBeUndefined();
+      expect(
+        validate({ ...base, STAFF_DEVICE_ENFORCE_ALL: 'false' })
+          .STAFF_DEVICE_ENFORCE_ALL,
+      ).toBe('false');
+    });
+
+    it.each(['TRUE', '1', 'sim', ''])(
+      'recusa STAFF_DEVICE_ENFORCE_ALL inválida: %p',
+      (valor) => {
+        expect(() =>
+          validate({ ...base, STAFF_DEVICE_ENFORCE_ALL: valor }),
+        ).toThrow('STAFF_DEVICE_ENFORCE_ALL');
+      },
+    );
+
+    it("recusa STAFF_DEVICE_ENFORCE_ALL='true' sem chave TOTP", () => {
+      expect(() =>
+        validate({ ...base, STAFF_DEVICE_ENFORCE_ALL: 'true' }),
+      ).toThrow('STAFF_TOTP_ENCRYPTION_KEY');
+    });
+
+    it("aceita STAFF_DEVICE_ENFORCE_ALL='true' com chave TOTP própria", () => {
+      expect(
+        validate({
+          ...base,
+          STAFF_DEVICE_ENFORCE_ALL: 'true',
+          STAFF_TOTP_ENCRYPTION_KEY: totpKey,
+        }).STAFF_DEVICE_ENFORCE_ALL,
+      ).toBe('true');
+    });
+
+    it("recusa chave TOTP igual ao segredo com ENFORCE_ALL='true'", () => {
+      expect(() =>
+        validate({
+          ...base,
+          STAFF_DEVICE_ENFORCE_ALL: 'true',
+          STAFF_TOTP_ENCRYPTION_KEY: base.BETTER_AUTH_SECRET,
+        }),
+      ).toThrow('diferente de BETTER_AUTH_SECRET');
+    });
+
     it('exige a chave TOTP quando há ID piloto', () => {
       expect(() =>
         validate({ ...base, STAFF_DEVICE_PILOT_USER_IDS: 'user_1' }),
@@ -239,4 +305,25 @@ describe('environment validation', () => {
       ).toThrow('CERTIFICATE_ENCRYPTION_KEY');
     });
   });
+
+  it.each([1, 100000, '250'])('accepts THROTTLE_LIMIT_PER_MINUTE=%p', (v) => {
+    const result = validate({
+      ...baseConfig,
+      BETTER_AUTH_SECRET: 'canonical-secret-with-at-least-32-chars',
+      THROTTLE_LIMIT_PER_MINUTE: v,
+    });
+    expect(result.THROTTLE_LIMIT_PER_MINUTE).toBe(Number(v));
+  });
+  it.each(['0', '-1', 'abc', '100001', '1.5'])(
+    'rejects THROTTLE_LIMIT_PER_MINUTE=%p',
+    (v) => {
+      expect(() =>
+        validate({
+          ...baseConfig,
+          BETTER_AUTH_SECRET: 'canonical-secret-with-at-least-32-chars',
+          THROTTLE_LIMIT_PER_MINUTE: v,
+        }),
+      ).toThrow('THROTTLE_LIMIT_PER_MINUTE');
+    },
+  );
 });

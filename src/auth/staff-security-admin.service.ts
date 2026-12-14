@@ -11,7 +11,12 @@ import {
   usuariosSeguranca,
 } from '../database/schema';
 import { MailService } from '../mail/mail.service';
-import { generateToken, sha256Hex } from './security-tokens';
+import {
+  generateInviteCode,
+  generateToken,
+  sha256Hex,
+} from './security-tokens';
+import { erroHttp } from './staff-errors';
 import { auditarSeguranca } from './staff-audit';
 import { isStaffRole } from './session-policy';
 import {
@@ -23,6 +28,9 @@ export type FinalidadeConviteAdmin = 'ATIVACAO_TOTP' | 'CADASTRO_NAVEGADOR';
 
 export const VALIDADE_PADRAO_MINUTOS = 30;
 export const VALIDADE_MAXIMA_MINUTOS = 24 * 60;
+/** Convite curto do painel (habilitação presencial). */
+export const HABILITACAO_VALIDADE_MS = 15 * 60_000;
+export const HABILITACAO_JUSTIFICATIVA = 'HABILITACAO_PRESENCIAL';
 
 export class StaffSecurityAdminError extends Error {
   constructor(
@@ -39,6 +47,8 @@ export interface PedidoOperacao {
   justificativa: string;
   /** Simulação valida tudo e não grava nada. */
   simular: boolean;
+  /** ADMIN que age pelo painel; o comando operacional deixa nulo. */
+  atorUserId?: string | null;
 }
 
 export interface PedidoConvite extends PedidoOperacao {
@@ -139,6 +149,7 @@ export class StaffSecurityAdminService {
     expiraEm: Date,
     operador: string,
     justificativa: string,
+    convite = `kvc_${generateToken()}`,
   ): Promise<{ conviteId: string; convite: string }> {
     // Invalida o convite anterior da mesma finalidade.
     await tx
@@ -151,7 +162,6 @@ export class StaffSecurityAdminService {
           isNull(convitesSeguranca.consumidoEm),
         ),
       );
-    const convite = `kvc_${generateToken()}`;
     const [row] = await tx
       .insert(convitesSeguranca)
       .values({
@@ -201,7 +211,7 @@ export class StaffSecurityAdminService {
         justificativa,
       );
       await auditarSeguranca(tx, {
-        atorUserId: null,
+        atorUserId: pedido.atorUserId ?? null,
         acao: 'CONVITE_SEGURANCA_EMITIDO',
         entidadeTipo: 'usuario',
         entidadeId: titular.id,
@@ -239,6 +249,77 @@ export class StaffSecurityAdminService {
         finalidade: resultado.finalidade,
       });
     return resultado;
+  }
+
+  /**
+   * Habilitação presencial pelo painel (D8): marca a conta sob a exigência
+   * (`protecao_exigida_em`, vale na requisição seguinte, sem reiniciar) e emite
+   * um convite curto de ativação. O segredo TOTP nasce na máquina da pessoa:
+   * o ADMIN só recebe o convite, uma única vez.
+   */
+  async habilitarPresencial(
+    atorUserId: string,
+    alvoUserId: string,
+  ): Promise<{ convite: string; expiraEm: Date }> {
+    if (atorUserId === alvoUserId) {
+      throw erroHttp(
+        400,
+        'HABILITACAO_PROPRIA',
+        'Não é possível habilitar a própria conta por aqui.',
+      );
+    }
+    const operador = `admin:${atorUserId}`;
+    const resultado = await this.database.db.transaction(async (tx) => {
+      const [alvo] = await tx
+        .select({ id: user.id, role: user.role })
+        .from(user)
+        .where(eq(user.id, alvoUserId))
+        .limit(1);
+      if (!alvo || !isStaffRole(alvo.role)) {
+        throw erroHttp(
+          404,
+          'USUARIO_NAO_ELEGIVEL',
+          'Usuário inexistente ou que não é da equipe (ADMIN/COLABORADOR).',
+        );
+      }
+      const estado = await this.security.travar(tx, alvo.id);
+      if (estado?.totpAtivadoEm) {
+        throw erroHttp(
+          409,
+          'SEGURANCA_JA_ATIVA',
+          'Esta conta já tem o autenticador ativo.',
+        );
+      }
+      await tx
+        .update(usuariosSeguranca)
+        .set({
+          protecaoExigidaEm: sql`coalesce(${usuariosSeguranca.protecaoExigidaEm}, now())`,
+        })
+        .where(eq(usuariosSeguranca.userId, alvo.id));
+      const expiraEm = new Date(Date.now() + HABILITACAO_VALIDADE_MS);
+      const { conviteId, convite } = await this.gravarConvite(
+        tx,
+        alvo.id,
+        'ATIVACAO_TOTP',
+        expiraEm,
+        operador,
+        HABILITACAO_JUSTIFICATIVA,
+        generateInviteCode(),
+      );
+      await auditarSeguranca(tx, {
+        atorUserId,
+        acao: 'HABILITACAO_STAFF_EMITIDA',
+        entidadeTipo: 'usuario',
+        entidadeId: alvo.id,
+        dados: { operador, finalidade: 'ATIVACAO_TOTP', conviteId },
+      });
+      return { convite, expiraEm, conviteId };
+    });
+    this.logger.info('staff_habilitacao_emitida', {
+      userId: alvoUserId,
+      conviteId: resultado.conviteId,
+    });
+    return { convite: resultado.convite, expiraEm: resultado.expiraEm };
   }
 
   async recuperarAutenticador(
@@ -319,7 +400,7 @@ export class StaffSecurityAdminService {
           justificativa,
         );
         await auditarSeguranca(tx, {
-          atorUserId: null,
+          atorUserId: pedido.atorUserId ?? null,
           acao: 'RECUPERACAO_OPERACIONAL',
           entidadeTipo: 'usuario',
           entidadeId: titular.id,

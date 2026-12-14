@@ -1,6 +1,8 @@
 import {
+  generateInviteCode,
   generateShortCode,
   generateToken,
+  normalizeInvite,
   normalizeShortCode,
   safeEqual,
   sha256Hex,
@@ -39,5 +41,17 @@ describe('security-tokens', () => {
     expect(normalizeShortCode(' abcd efgh ')).toBe('ABCD-EFGH');
     expect(normalizeShortCode('abcd-efgh')).toBe('ABCD-EFGH');
     expect(normalizeShortCode('abc')).toBe('ABC');
+  });
+
+  it('gera o convite curto XXXXX-XXXXX e normaliza a digitação', () => {
+    const convite = generateInviteCode();
+    expect(convite).toMatch(/^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+    expect(
+      normalizeInvite(` ${convite.toLowerCase().replace('-', ' ')} `),
+    ).toBe(convite);
+    expect(normalizeInvite('abcde-fghjk')).toBe('ABCDE-FGHJK');
+  });
+  it('não altera convites kvc_ do comando operacional', () => {
+    expect(normalizeInvite('kvc_AbC-dEf_123')).toBe('kvc_AbC-dEf_123');
   });
 });

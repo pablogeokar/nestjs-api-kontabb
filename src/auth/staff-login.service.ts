@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Request } from 'express';
 import QRCode from 'qrcode';
@@ -9,6 +9,7 @@ import { RateLimitService } from '../common/rate-limit.service';
 import { buildTrustedOrigins } from '../common/trusted-origins';
 import { DatabaseService } from '../database/database.service';
 import {
+  convitesSeguranca,
   session,
   solicitacoesNavegador,
   user,
@@ -17,6 +18,14 @@ import {
 import { ConvitesSegurancaService } from './convites-seguranca.service';
 import { DesafiosAutenticacaoService } from './desafios-autenticacao.service';
 import { NavegadoresService } from './navegadores.service';
+import {
+  ProtecaoContaService,
+  type EtapaLogin,
+} from './protecao-conta.service';
+import {
+  consumirCodigoRecuperacao,
+  normalizarCodigoRecuperacao,
+} from './codigos-recuperacao';
 import { generateToken, sha256Hex } from './security-tokens';
 import { isRequestOriginAllowed, isStaffRole } from './session-policy';
 import { SolicitacoesNavegadorService } from './solicitacoes-navegador.service';
@@ -31,17 +40,27 @@ import {
   StaffSecurityService,
   type DbTransaction,
 } from './staff-security.service';
+import {
+  indisponivel,
+  OPERADOR_INICIAL,
+  prepararPrimeiroAdmin,
+  primeiroAdminDisponivel,
+  vinculoInicial,
+} from './primeiro-admin';
 import { StaffTotpService } from './staff-totp.service';
 
 export const SESSAO_STAFF_TTL_MS = 8 * 60 * 60 * 1000;
+/** Mesma validade da sessão atual do CLIENTE (7 dias). */
+export const SESSAO_CLIENTE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MFA_LIMITE = 10;
 const MFA_JANELA_MS = 15 * 60 * 1000;
+const RECUPERACAO_LIMITE = 5;
 
 export interface ContextoCliente {
   ip: string | null;
   userAgent: string | null;
-  /** Segredo do cookie de navegador apresentado, se houver. */
-  navegadorSecreto: string | null;
+  /** Somente após identificar o titular da sessão ou do desafio. */
+  segredoDoNavegador: (userId: string) => string | null;
 }
 
 export interface UsuarioStaff {
@@ -68,8 +87,17 @@ export interface ResultadoSolicitacaoPendente {
 export type ResultadoLogin =
   ResultadoAutenticado | ResultadoSolicitacaoPendente;
 
+interface NovoNavegadorAviso {
+  nomeNavegador: string;
+  quando: Date;
+  ip: string | null;
+  userAgent: string | null;
+  token: string;
+}
 interface Efeitos {
   titular: TipoAvisoTitular[];
+  /** Navegadores criados no fluxo: e-mail com o link "não fui eu". */
+  navegadores: NovoNavegadorAviso[];
   admins: boolean;
 }
 
@@ -80,6 +108,8 @@ export interface OpcoesNavegador {
   conviteNavegador?: string;
   /** Convite de ativação já consumido neste mesmo passo. */
   conviteAtivacaoConsumido?: boolean;
+  /** Código de recuperação do CLIENTE (só em navegador desconhecido). */
+  codigoRecuperacao?: string;
 }
 
 const DESAFIO_INVALIDO = () =>
@@ -114,6 +144,7 @@ export class StaffLoginService {
     private readonly rateLimit: RateLimitService,
     private readonly logger: AppLogger,
     private readonly avisos: StaffAvisosService,
+    private readonly protecao: ProtecaoContaService,
   ) {
     this.trustedOrigins = buildTrustedOrigins({
       appUrl: config.get<string>('APP_URL') ?? '',
@@ -121,9 +152,9 @@ export class StaffLoginService {
     });
   }
 
-  /** Staff do piloto só entra por desafio. */
-  exigeDesafio(userId: string, role: string): boolean {
-    return isStaffRole(role) && this.devicePolicy.isPilot(userId);
+  /** Etapa de login por desafio da conta (`null` = fluxo atual sem desafio). */
+  etapaDeLogin(userId: string, role: string): Promise<EtapaLogin | null> {
+    return this.protecao.etapaDeLogin(userId, role);
   }
 
   exigirOrigemConfiavel(request: Pick<Request, 'headers'>): void {
@@ -132,27 +163,62 @@ export class StaffLoginService {
     }
   }
 
+  /** Só após validar a senha. Reconhecer o navegador não confirma MFA recente. */
+  async entrarComNavegador(
+    userId: string,
+    req: Pick<Request, 'headers'>,
+    ctx: ContextoCliente,
+  ): Promise<ResultadoAutenticado | null> {
+    const segredo = ctx.segredoDoNavegador(userId);
+    if (!segredo) return null;
+    this.exigirOrigemConfiavel(req);
+    return this.database.db.transaction(async (tx) => {
+      const seg = await this.security.travar(tx, userId);
+      if (!seg?.totpAtivadoEm || !seg.totpSegredoCifrado) return null;
+      const usuario = await this.carregarUsuarioPiloto(tx, userId);
+      if (!isStaffRole(usuario.role) && usuario.role !== 'CLIENTE')
+        throw DESAFIO_INVALIDO();
+      const navegador = await this.navegadores.buscarConhecido(
+        tx,
+        userId,
+        usuario.role,
+        segredo,
+      );
+      if (!navegador) return null;
+      return this.emitirSessao(
+        tx,
+        usuario,
+        seg.versaoSeguranca,
+        { ...navegador, segredo },
+        ctx,
+        null,
+      );
+    });
+  }
+
   /** Pós-senha: cria o desafio de 5 minutos. Sem sessão, sem usuário. */
   async iniciarLogin(
     userId: string,
+    etapa: EtapaLogin,
     request: Pick<Request, 'headers'>,
   ): Promise<{
-    etapa: 'ATIVACAO_TOTP' | 'TOTP';
+    etapa: EtapaLogin;
     segredo: string;
     expiraEm: Date;
   }> {
     this.exigirOrigemConfiavel(request);
     const [seg] = await this.database.db
-      .select({
-        versao: usuariosSeguranca.versaoSeguranca,
-        totp: usuariosSeguranca.totpSegredoCifrado,
-      })
+      .select({ versao: usuariosSeguranca.versaoSeguranca })
       .from(usuariosSeguranca)
       .where(eq(usuariosSeguranca.userId, userId))
       .limit(1);
-    const desafio = await this.desafios.criar(userId, seg?.versao ?? 1);
+    const desafio = await this.desafios.criar(
+      userId,
+      seg?.versao ?? 1,
+      etapa === 'ATIVACAO_CLIENTE' ? 'ATIVACAO_CLIENTE' : 'LOGIN_STAFF',
+    );
     return {
-      etapa: seg?.totp ? 'TOTP' : 'ATIVACAO_TOTP',
+      etapa,
       segredo: desafio.segredo,
       expiraEm: desafio.expiraEm,
     };
@@ -178,7 +244,7 @@ export class StaffLoginService {
       .limit(1);
     if (
       !dados ||
-      !this.exigeDesafio(desafio.userId, dados.role) ||
+      desafio.finalidade !== 'LOGIN_STAFF' ||
       (dados.versao ?? 1) !== desafio.versaoSeguranca
     ) {
       throw DESAFIO_INVALIDO();
@@ -190,6 +256,26 @@ export class StaffLoginService {
       convite,
     );
     if (!valido) throw CONVITE_INVALIDO();
+    const [inicial] = await this.database.db
+      .select({ vinculo: convitesSeguranca.justificativa })
+      .from(convitesSeguranca)
+      .where(
+        and(
+          eq(convitesSeguranca.id, valido.id),
+          eq(convitesSeguranca.operador, OPERADOR_INICIAL),
+        ),
+      );
+    if (inicial) {
+      if (
+        dados.role !== 'ADMIN' ||
+        inicial.vinculo !== vinculoInicial(desafio.id, dados.email) ||
+        !(await primeiroAdminDisponivel(this.database.db))
+      )
+        throw DESAFIO_INVALIDO();
+    } else if (
+      !(await this.protecao.contaStaffExigida(desafio.userId, dados.role))
+    )
+      throw DESAFIO_INVALIDO();
     const segredo = this.totp.gerarSegredo();
     const vinculado = await this.desafios.definirAtivacao(desafio.id, {
       segredoTotpPendenteCifrado: this.totp.cifrarSegredo(
@@ -211,13 +297,15 @@ export class StaffLoginService {
     const desafio = await this.carregarDesafio(preauth);
     await this.limitar(desafio.userId, 'mfa-conta');
     await this.contarTentativa(desafio.id);
-    const efeitos: Efeitos = { titular: [], admins: false };
+    const efeitos: Efeitos = { titular: [], navegadores: [], admins: false };
     const resultado = await this.database.db.transaction(async (tx) => {
       const seg = await this.security.travar(tx, desafio.userId);
+      const inicial = await prepararPrimeiroAdmin(tx, desafio);
       const usuario = await this.carregarUsuarioPiloto(tx, desafio.userId);
       if (!seg || seg.versaoSeguranca !== desafio.versaoSeguranca) {
         throw DESAFIO_INVALIDO();
       }
+      if (!isStaffRole(usuario.role)) throw DESAFIO_INVALIDO();
       if (seg.totpSegredoCifrado) throw ETAPA_TOTP_ATIVO();
       if (!desafio.segredoTotpPendenteCifrado || !desafio.conviteId) {
         throw erroHttp(
@@ -268,7 +356,7 @@ export class StaffLoginService {
         dados: { finalidade: 'ATIVACAO_TOTP' },
       });
       efeitos.titular.push('TOTP_ATIVADO');
-      return this.concluirAutenticacao(
+      const login = await this.concluirAutenticacao(
         tx,
         usuario,
         seg.versaoSeguranca,
@@ -276,9 +364,48 @@ export class StaffLoginService {
         ctx,
         efeitos,
       );
+      if (inicial && login.status !== 'AUTENTICADO') throw indisponivel();
+      return login;
     });
     this.dispararEfeitos(desafio.userId, efeitos, resultado);
     return resultado;
+  }
+
+  /** Após a senha, só cria um pedido. A sessão depende da aprovação do titular. */
+  async solicitarNavegadorCliente(
+    preauth: string | null,
+    nomeNavegador: string | undefined,
+    ctx: ContextoCliente,
+  ): Promise<ResultadoSolicitacaoPendente> {
+    const desafio = await this.carregarDesafio(preauth);
+    // LOGIN_STAFF é o desafio pós-senha compartilhado com clientes já protegidos.
+    if (desafio.finalidade !== 'LOGIN_STAFF') throw DESAFIO_INVALIDO();
+    await this.limitar(desafio.userId, 'cliente-solicitar-navegador');
+    await this.contarTentativa(desafio.id);
+    return this.database.db.transaction(async (tx) => {
+      const seg = await this.security.travar(tx, desafio.userId);
+      if (
+        !seg?.totpAtivadoEm ||
+        !seg.totpSegredoCifrado ||
+        seg.versaoSeguranca !== desafio.versaoSeguranca
+      ) {
+        throw DESAFIO_INVALIDO();
+      }
+      const usuario = await this.carregarUsuarioPiloto(tx, desafio.userId);
+      if (
+        usuario.role !== 'CLIENTE' ||
+        (await this.navegadorConhecido(tx, usuario, ctx)) ||
+        !(await this.desafios.consumir(tx, desafio.id))
+      ) {
+        throw DESAFIO_INVALIDO();
+      }
+      return this.criarSolicitacao(
+        tx,
+        usuario.id,
+        this.nomeDoNavegador(nomeNavegador),
+        ctx,
+      );
+    });
   }
 
   async verificar(
@@ -288,8 +415,16 @@ export class StaffLoginService {
   ): Promise<ResultadoLogin> {
     const desafio = await this.carregarDesafio(preauth);
     await this.limitar(desafio.userId, 'mfa-conta');
+    if (dados.codigoRecuperacao) {
+      // Persistente por conta: sobrevive à abertura de novos desafios.
+      await this.rateLimit.consume({
+        key: `cliente-recuperacao:${desafio.userId}`,
+        limit: RECUPERACAO_LIMITE,
+        windowMs: MFA_JANELA_MS,
+      });
+    }
     await this.contarTentativa(desafio.id);
-    const efeitos: Efeitos = { titular: [], admins: false };
+    const efeitos: Efeitos = { titular: [], navegadores: [], admins: false };
     const resultado = await this.database.db.transaction(async (tx) => {
       const seg = await this.security.travar(tx, desafio.userId);
       const usuario = await this.carregarUsuarioPiloto(tx, desafio.userId);
@@ -309,6 +444,20 @@ export class StaffLoginService {
       );
       if (!(await this.desafios.consumir(tx, desafio.id))) {
         throw DESAFIO_INVALIDO();
+      }
+      if (dados.codigoRecuperacao && usuario.role === 'CLIENTE') {
+        const conhecido = await this.navegadorConhecido(tx, usuario, ctx);
+        // Navegador já confiável: o código de recuperação não é gasto.
+        if (!conhecido) {
+          return this.concluirComRecuperacao(
+            tx,
+            usuario,
+            seg.versaoSeguranca,
+            dados,
+            ctx,
+            efeitos,
+          );
+        }
       }
       return this.concluirAutenticacao(
         tx,
@@ -341,7 +490,7 @@ export class StaffLoginService {
           and(
             eq(session.id, ator.sessionId),
             eq(session.userId, ator.userId),
-            eq(session.tipo, 'WEB_STAFF'),
+            inArray(session.tipo, ['WEB_STAFF', 'WEB_CLIENTE']),
             eq(session.versaoSeguranca, seg.versaoSeguranca),
             gt(session.expiresAt, new Date()),
           ),
@@ -386,7 +535,7 @@ export class StaffLoginService {
     if (!segredo) throw SOLICITACAO_INVALIDA();
     const base = await this.solicitacoes.buscarPorSegredo(segredo);
     if (!base) throw SOLICITACAO_INVALIDA();
-    const efeitos: Efeitos = { titular: [], admins: false };
+    const efeitos: Efeitos = { titular: [], navegadores: [], admins: false };
     const resultado = await this.database.db.transaction(async (tx) => {
       // Ordem de travas: linha de segurança do titular, depois a solicitação.
       const seg = await this.security.travar(tx, base.userId);
@@ -486,6 +635,13 @@ export class StaffLoginService {
         atorUserId: usuario.id,
         solicitacaoId: sol.id,
       });
+      efeitos.navegadores.push({
+        nomeNavegador: sol.nome,
+        quando: agora,
+        ip: ctx.ip,
+        userAgent: ctx.userAgent,
+        token: navegador.naoFuiEuToken,
+      });
       await tx
         .update(solicitacoesNavegador)
         .set({ navegadorId: navegador.id })
@@ -502,7 +658,6 @@ export class StaffLoginService {
           status: 'APROVADA',
         },
       });
-      efeitos.titular.push('NAVEGADOR_CADASTRADO');
       return this.emitirSessao(
         tx,
         usuario,
@@ -554,7 +709,10 @@ export class StaffLoginService {
       .from(user)
       .where(eq(user.id, userId))
       .limit(1);
-    if (!usuario || !this.exigeDesafio(usuario.id, usuario.role)) {
+    if (
+      !usuario ||
+      !(await this.protecao.etapaDeLogin(usuario.id, usuario.role, tx))
+    ) {
       throw DESAFIO_INVALIDO();
     }
     return usuario;
@@ -565,7 +723,7 @@ export class StaffLoginService {
    * `UPDATE ... WHERE ultimo IS NULL OR ultimo < contador`: o mesmo intervalo
    * não vale duas vezes, mesmo em confirmações paralelas.
    */
-  private async verificarEConsumirTotp(
+  async verificarEConsumirTotp(
     tx: DbTransaction,
     userId: string,
     segredoCifrado: string,
@@ -595,6 +753,22 @@ export class StaffLoginService {
     }
   }
 
+  private async navegadorConhecido(
+    tx: DbTransaction,
+    usuario: UsuarioStaff,
+    ctx: ContextoCliente,
+  ) {
+    const segredo = ctx.segredoDoNavegador(usuario.id);
+    if (!segredo) return null;
+    const navegador = await this.navegadores.buscarConhecido(
+      tx,
+      usuario.id,
+      usuario.role,
+      segredo,
+    );
+    return navegador ? { ...navegador, segredo } : null;
+  }
+
   /** Navegador desconhecido exige confirmação explícita antes de gastar o TOTP. */
   private async exigirConfirmacaoDeNavegador(
     tx: DbTransaction,
@@ -603,14 +777,7 @@ export class StaffLoginService {
     ctx: ContextoCliente,
   ): Promise<void> {
     if (dados.confirmarNavegador === true) return;
-    const conhecido = ctx.navegadorSecreto
-      ? await this.navegadores.buscarConhecido(
-          tx,
-          usuario.id,
-          usuario.role,
-          ctx.navegadorSecreto,
-        )
-      : null;
+    const conhecido = await this.navegadorConhecido(tx, usuario, ctx);
     if (!conhecido) {
       throw erroHttp(
         400,
@@ -632,31 +799,14 @@ export class StaffLoginService {
     ctx: ContextoCliente,
     efeitos: Efeitos,
   ): Promise<ResultadoLogin> {
-    if (ctx.navegadorSecreto) {
-      const conhecido = await this.navegadores.buscarConhecido(
-        tx,
-        usuario.id,
-        usuario.role,
-        ctx.navegadorSecreto,
-      );
-      if (conhecido) {
-        return this.emitirSessao(
-          tx,
-          usuario,
-          versao,
-          {
-            id: conhecido.id,
-            segredo: ctx.navegadorSecreto,
-            expiraEm: conhecido.expiraEm,
-          },
-          ctx,
-          new Date(),
-        );
-      }
+    const conhecido = await this.navegadorConhecido(tx, usuario, ctx);
+    if (conhecido) {
+      return this.emitirSessao(tx, usuario, versao, conhecido, ctx, new Date());
     }
     const nome = this.nomeDoNavegador(dados.nomeNavegador);
     const temConvite =
-      dados.conviteAtivacaoConsumido === true || !!dados.conviteNavegador;
+      isStaffRole(usuario.role) &&
+      (dados.conviteAtivacaoConsumido === true || !!dados.conviteNavegador);
     if (temConvite && dados.confirmarNavegador === true) {
       let conviteId: string | null = null;
       if (!dados.conviteAtivacaoConsumido && dados.conviteNavegador) {
@@ -692,7 +842,13 @@ export class StaffLoginService {
           criadoVia: 'PRIMEIRO',
           atorUserId: usuario.id,
         });
-        efeitos.titular.push('NAVEGADOR_CADASTRADO');
+        efeitos.navegadores.push({
+          nomeNavegador: nome,
+          quando: new Date(),
+          ip: ctx.ip,
+          userAgent: ctx.userAgent,
+          token: navegador.naoFuiEuToken,
+        });
         return this.emitirSessao(
           tx,
           usuario,
@@ -703,13 +859,23 @@ export class StaffLoginService {
         );
       }
     }
+    // CLIENTE aprova o próprio navegador: ADMIN não é avisado.
+    efeitos.admins = isStaffRole(usuario.role);
+    return this.criarSolicitacao(tx, usuario.id, nome, ctx);
+  }
+
+  private async criarSolicitacao(
+    tx: DbTransaction,
+    userId: string,
+    nome: string,
+    ctx: ContextoCliente,
+  ): Promise<ResultadoSolicitacaoPendente> {
     const solicitacao = await this.solicitacoes.criar(tx, {
-      userId: usuario.id,
+      userId,
       nome,
       ip: ctx.ip,
       userAgent: ctx.userAgent,
     });
-    efeitos.admins = true;
     return {
       status: 'SOLICITACAO_PENDENTE',
       expiraEm: solicitacao.expiraEm,
@@ -718,7 +884,68 @@ export class StaffLoginService {
     };
   }
 
-  private async emitirSessao(
+  /**
+   * Código de recuperação em navegador desconhecido (D5): consome o código por
+   * UPDATE condicional (uso único, também em paralelo), cria o navegador
+   * `RECUPERACAO` e emite a sessão. O TOTP já foi consumido na mesma transação.
+   */
+  private async concluirComRecuperacao(
+    tx: DbTransaction,
+    usuario: UsuarioStaff,
+    versao: number,
+    dados: OpcoesNavegador,
+    ctx: ContextoCliente,
+    efeitos: Efeitos,
+  ): Promise<ResultadoLogin> {
+    if (
+      !(await consumirCodigoRecuperacao(
+        tx,
+        usuario.id,
+        normalizarCodigoRecuperacao(dados.codigoRecuperacao ?? ''),
+      ))
+    ) {
+      throw erroHttp(
+        401,
+        'CODIGO_RECUPERACAO_INVALIDO',
+        'Código de recuperação inválido.',
+      );
+    }
+    const nome = this.nomeDoNavegador(dados.nomeNavegador);
+    const segredo = generateToken();
+    const navegador = await this.navegadores.criar(tx, {
+      userId: usuario.id,
+      role: usuario.role,
+      nome,
+      segredoHash: sha256Hex(segredo),
+      criadoVia: 'RECUPERACAO',
+      atorUserId: usuario.id,
+    });
+    efeitos.navegadores.push({
+      nomeNavegador: nome,
+      quando: new Date(),
+      ip: ctx.ip,
+      userAgent: ctx.userAgent,
+      token: navegador.naoFuiEuToken,
+    });
+    await auditarSeguranca(tx, {
+      atorUserId: usuario.id,
+      acao: 'CODIGO_RECUPERACAO_USADO',
+      entidadeTipo: 'usuario',
+      entidadeId: usuario.id,
+      dados: { navegadorId: navegador.id },
+    });
+    return this.emitirSessao(
+      tx,
+      usuario,
+      versao,
+      { id: navegador.id, segredo, expiraEm: navegador.expiraEm },
+      ctx,
+      new Date(),
+    );
+  }
+
+  /** Emite a sessão web (WEB_STAFF ou WEB_CLIENTE) dentro da transação do fato. */
+  async emitirSessao(
     tx: DbTransaction,
     usuario: UsuarioStaff,
     versao: number,
@@ -729,10 +956,13 @@ export class StaffLoginService {
   ): Promise<ResultadoAutenticado> {
     const token = generateToken();
     const agora = new Date();
-    const expiraEm = new Date(agora.getTime() + SESSAO_STAFF_TTL_MS);
+    const cliente = usuario.role === 'CLIENTE';
+    const expiraEm = new Date(
+      agora.getTime() + (cliente ? SESSAO_CLIENTE_TTL_MS : SESSAO_STAFF_TTL_MS),
+    );
     await tx.insert(session).values({
       id: randomBytes(16).toString('hex'),
-      tipo: 'WEB_STAFF',
+      tipo: cliente ? 'WEB_CLIENTE' : 'WEB_STAFF',
       tokenHash: sha256Hex(token),
       userId: usuario.id,
       expiresAt: expiraEm,
@@ -770,6 +1000,9 @@ export class StaffLoginService {
       });
     }
     for (const tipo of efeitos.titular) this.avisos.avisarTitular(userId, tipo);
+    for (const aviso of efeitos.navegadores) {
+      this.avisos.avisarNavegadorCadastrado({ userId, ...aviso });
+    }
     if (efeitos.admins) this.avisos.avisarAdminsSolicitacao(userId);
   }
 }

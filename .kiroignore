@@ -1,0 +1,75 @@
+# ==========================================
+# 1. Dependências e Gerenciadores de Pacotes
+# ==========================================
+node_modules/
+.pnpm-store/
+.yarn/
+vendor/
+
+# ==========================================
+# 2. Builds, Compilações e Caches
+# ==========================================
+.next/
+out/
+dist/
+build/
+.turbo/
+.cache/
+.swc/
+*.tsbuildinfo
+
+# ==========================================
+# 3. Segurança e Credenciais
+# ==========================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.cert
+credentials/
+secrets/
+
+# ==========================================
+# 4. Dados Pesados, Bancos Locais e Dumps
+# ==========================================
+*.sql
+*.sqlite
+*.sqlite3
+*.dump
+*.csv
+*.parquet
+data/exports/
+data/imports/
+uploads/
+public/assets/
+
+# ==========================================
+# 5. Logs, Testes e Cobertura
+# ==========================================
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+__snapshots__/
+
+# ==========================================
+# 6. Lockfiles (Opcional - descomente se o agente ler demais)
+# ==========================================
+# package-lock.json
+# pnpm-lock.yaml
+# yarn.lock
+
+# ==========================================
+# 7. Sistema Operacional e Editores
+# ==========================================
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

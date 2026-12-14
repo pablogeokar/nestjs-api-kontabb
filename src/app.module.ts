@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
-import { ThrottlerModule, ThrottlerGuard, seconds } from '@nestjs/throttler';
+import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { buildThrottlerOptions } from './common/throttler.config';
 import { validate } from './config/env.validation';
 import { CommonModule } from './common/common.module';
 import { DatabaseModule } from './database/database.module';
@@ -34,10 +35,12 @@ import { FaturamentoModule } from './fiscal/faturamento.module';
     ConfigModule.forRoot({ isGlobal: true, expandVariables: true, validate }),
     // Rate limiting global por IP. O tracker padrão do ThrottlerGuard usa req.ip;
     // atrás de proxy sem `trust proxy` configurado no Express, req.ip pode refletir
-    // o IP do proxy (ajuste de infra fora do escopo desta tarefa).
-    ThrottlerModule.forRoot([
-      { name: 'default', ttl: seconds(60), limit: 100 },
-    ]),
+    // o IP do proxy (decisão D2 em api/docs/cadastro-dispositivos-etapa3.md).
+    // O limite por minuto vem de THROTTLE_LIMIT_PER_MINUTE (padrão 100).
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: buildThrottlerOptions,
+    }),
     CommonModule,
     DatabaseModule,
     ObrigacoesModule,

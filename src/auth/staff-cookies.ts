@@ -2,7 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'node:crypto';
 import type { Request, Response } from 'express';
-import { deviceCookieName } from './session-policy';
+import type {
+  ContextoCliente,
+  ResultadoAutenticado,
+} from './staff-login.service';
+import { deviceCookieName, deviceSecretFor } from './session-policy';
 
 const DIA_MS = 24 * 60 * 60 * 1000;
 /** Teto prático de cookie persistente nos navegadores (400 dias). */
@@ -33,14 +37,32 @@ export class StaffCookies {
       : 'kontabb-solicitacao';
   }
 
-  get nomeNavegador(): string {
-    return deviceCookieName(this.isProduction);
-  }
-
   ler(request: Request, nome: string): string | null {
     const cookies = (request.cookies ?? {}) as Record<string, unknown>;
     const valor = cookies[nome];
     return typeof valor === 'string' && valor.length > 0 ? valor : null;
+  }
+
+  contexto(req: Request): ContextoCliente {
+    const cookies = (req.cookies ?? {}) as Record<string, unknown>;
+    const userAgent = req.headers['user-agent'];
+    return {
+      ip: req.ip ?? req.socket?.remoteAddress ?? null,
+      userAgent: typeof userAgent === 'string' ? userAgent : null,
+      segredoDoNavegador: (userId) =>
+        deviceSecretFor(cookies, this.isProduction, userId),
+    };
+  }
+
+  definirLogin(res: Response, resultado: ResultadoAutenticado): void {
+    this.limparSolicitacao(res);
+    this.definirNavegador(
+      res,
+      resultado.usuario.id,
+      resultado.navegador.segredo,
+      resultado.navegador.expiraEm,
+    );
+    this.definirSessao(res, resultado.sessao.token, resultado.sessao.expiraEm);
   }
 
   definirPreauth(res: Response, segredo: string, expiraEm: Date): void {
@@ -60,14 +82,20 @@ export class StaffCookies {
   }
 
   /** `expiraEm` nulo (ADMIN) usa o teto de cookie persistente, renovado a cada login. */
-  definirNavegador(
+  private definirNavegador(
     res: Response,
+    userId: string,
     segredo: string,
     expiraEm: Date | null,
   ): void {
     const limite = new Date(Date.now() + MAX_COOKIE_MS);
     const fim = expiraEm && expiraEm < limite ? expiraEm : limite;
-    this.definir(res, this.nomeNavegador, segredo, fim);
+    this.definir(
+      res,
+      deviceCookieName(this.isProduction, userId),
+      segredo,
+      fim,
+    );
   }
 
   definirSessao(res: Response, tokenCru: string, expiraEm: Date): void {
