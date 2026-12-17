@@ -75,6 +75,7 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
         configurable: true,
         value: jest.fn().mockResolvedValue(value),
       });
+    mock('carregarRegrasServicos', new Map());
     mock('buscarClienteSimples', {
       uf: 'BA',
       regimeCompetencia: true,
@@ -1230,6 +1231,9 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
       cstPis: null,
       cstCofins: null,
     };
+    Object.defineProperty(service, 'carregarRegrasServicos', {
+      value: jest.fn().mockResolvedValue(new Map()),
+    });
     Object.defineProperty(service, 'carregarLinhasReceitaPeriodo', {
       value: jest.fn().mockResolvedValue([
         {

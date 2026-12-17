@@ -8,6 +8,7 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -57,7 +58,22 @@ export class RevisaoSimplesDto {
   fundamento!: string;
 }
 
+export class PreferenciaServicoDto {
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  chave!: string;
+
+  @IsIn(['SALVAR', 'REMOVER'])
+  acao!: 'SALVAR' | 'REMOVER';
+}
+
 export class ApurarSimplesDto extends AdminCompetenciaSimplesDto {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => PreferenciaServicoDto)
+  preferenciaServico?: PreferenciaServicoDto;
+
   @IsOptional()
   @IsInt()
   @Min(0)

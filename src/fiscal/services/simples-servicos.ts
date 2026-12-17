@@ -30,36 +30,41 @@ const fator = new Set(
   ).split(' '),
 );
 
+// O catálogo pode correlacionar a NBS ao subitem amplo, embora a
+// atividade do desdobramento nacional seja incompatível com ela.
+function conflitoAtividade(nacional: string, nbs: string) {
+  if (!nacional || !nbs) return false;
+  if (['170201', '170202', '170203'].includes(nacional))
+    return nbs === '114110000';
+  if (['170204', '170205'].includes(nacional)) return nbs.startsWith('11806');
+  if (nacional === '100502') return nbs !== '109051200';
+  if (nacional.startsWith('1001'))
+    return (nacional === '100102') !== ['109061100', '109061200'].includes(nbs);
+  return false;
+}
+
 function regraAtividade(
   item: string,
   nacional: string,
   nbs: string,
   cnae: string,
 ): RegraServico | null {
+  if (conflitoAtividade(nacional, nbs)) return null;
   // Um único subitem municipal pode reunir atividades de anexos distintos.
   if (item === '1702') {
     const traducao = nbs === '114110000';
     const apoio = nbs.startsWith('11806');
-    if (['170201', '170202', '170203'].includes(nacional))
-      return traducao ? null : 'ANEXO_III';
-    if (['170204', '170205'].includes(nacional))
-      return apoio ? null : 'FATOR_R';
+    if (['170201', '170202', '170203'].includes(nacional)) return 'ANEXO_III';
+    if (['170204', '170205'].includes(nacional)) return 'FATOR_R';
     if (traducao) return 'FATOR_R';
     if (apoio) return 'ANEXO_III';
   }
   if (item === '1005') {
-    if (nacional === '100502' && nbs !== '109051200') return null;
     if (['110012100', '110012200'].includes(nbs)) return 'ANEXO_III';
     return nbs ? 'FATOR_R' : null;
   }
-  if (nacional === '100102')
-    return !nbs || ['109061100', '109061200'].includes(nbs)
-      ? 'ANEXO_III'
-      : null;
-  if (item === '1001')
-    return !nacional || ['109061100', '109061200'].includes(nbs)
-      ? null
-      : 'FATOR_R';
+  if (nacional === '100102') return 'ANEXO_III';
+  if (item === '1001') return nacional ? 'FATOR_R' : null;
   if (nacional === '041703') return 'ANEXO_III';
   if (nacional === '070106' || nacional === '071101') return 'ANEXO_IV';
   if (item === '0701')
@@ -98,6 +103,22 @@ function codigo(valor?: string | null) {
   return (valor ?? '').trim().replace(/[.\s/-]/g, '');
 }
 
+const ATIVIDADE_AMBIGUA =
+  'Os códigos não distinguem a atividade com segurança. Confira o serviço contratado.';
+
+export function servicoMemorizavel(
+  dados: ReturnType<typeof classificarServicoSimples>,
+) {
+  // Uma revisão pode esclarecer uma atividade ambígua, mas não corrige
+  // documentos com códigos inválidos ou contraditórios.
+  return (
+    tabelas.possuiItemLc116(dados.item) &&
+    (!dados.alerta ||
+      (dados.alerta === ATIVIDADE_AMBIGUA &&
+        !conflitoAtividade(dados.nacional, dados.nbs)))
+  );
+}
+
 export function classificarServicoSimples(dados: DadosServico) {
   const informado = codigo(dados.itemListaServico);
   const nacional =
@@ -131,9 +152,7 @@ export function classificarServicoSimples(dados: DadosServico) {
   else if (nbs && !tabelas.correlacionaNbs(item, nacional, nbs))
     alerta =
       'A correlação oficial não confirma esta NBS para o serviço. Confira a atividade efetiva.';
-  else if (!sugestao)
-    alerta =
-      'Os códigos não distinguem a atividade com segurança. Confira o serviço contratado.';
+  else if (!sugestao) alerta = ATIVIDADE_AMBIGUA;
   const origem = nacional
     ? nbs
       ? 'Código nacional e NBS'

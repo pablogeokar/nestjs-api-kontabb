@@ -202,6 +202,17 @@ export class NfseTabelasService {
     };
   }
 
+  private itensLc116?: Set<string>;
+
+  possuiItemLc116(item: string) {
+    this.itensLc116 ??= new Set(
+      this.arquivo<ItemListaServico>('lista-servicos-nacional').itens.map(
+        (linha) => linha.item.replace('.', ''),
+      ),
+    );
+    return this.itensLc116.has(item);
+  }
+
   /** Confere também serviços municipais que só informam o subitem da LC 116. */
   correlacionaNbs(item: string, nacional: string, nbs: string) {
     const subitem = `${item.slice(0, 2)}.${item.slice(2)}`;

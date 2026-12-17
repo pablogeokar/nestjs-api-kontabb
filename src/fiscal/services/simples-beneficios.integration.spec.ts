@@ -387,4 +387,190 @@ suite('benefícios do Simples com PostgreSQL isolado', () => {
       response: { code: 'APURACAO_SIMPLES_BASE_ALTERADA' },
     });
   });
+  it('aprende por empresa e serviço, recalcula Fator R e permite substituir ou esquecer a regra', async () => {
+    const empresa = randomUUID();
+    await client`INSERT INTO clientes (id,cnpj,razao_social,uf,regime_tributario,data_abertura_cnpj)
+      VALUES (${empresa},'12345678000276','Empresa Serviços','BA','SIMPLES_NACIONAL','2020-01-01')`;
+    await db.insert(schema.fiscalSimplesHistoricosMensais).values({
+      clienteId: empresa,
+      competencia: '2026-09-01',
+      receitaBruta: '10000.00',
+      folhaSalariosEncargos: '3000.00',
+    });
+    for (const [i, data] of [
+      '2026-10-10',
+      '2026-10-11',
+      '2026-11-12',
+      '2026-12-13',
+    ].entries()) {
+      const valor = i < 2 ? '5000.00' : '700.00';
+      const [doc] = await db
+        .insert(schema.documentosFiscais)
+        .values({
+          clienteId: empresa,
+          chaveAcesso: String(i + 4).repeat(50),
+          nsu: i + 1,
+          tipoDocumento: 'NFSE',
+          modelo: 'NFSE',
+          numeroDocumento: String(i + 1),
+          emitenteCnpjCpf: '12345678000276',
+          destinatarioCnpjCpf: '98765432000110',
+          dataEmissao: new Date(data + 'T12:00:00Z'),
+          dataEmissaoFiscal: data,
+          valorTotal: valor,
+          tipoOperacaoEscriturada: 'SAIDA',
+          tpNfXml: '1',
+          xmlKey: 'grupo-' + i + '.xml',
+        })
+        .returning();
+      await db.insert(schema.documentosFiscaisItens).values({
+        clienteId: empresa,
+        documentoFiscalId: doc.id,
+        numeroItem: 1,
+        codigoProduto: '1702',
+        descricao: 'Serviço municipal',
+        itemListaServico: '1702',
+        cfop: '5933',
+        tipoOperacaoEscriturada: 'SAIDA',
+        unidadeComercial: 'UN',
+        quantidadeComercial: '1',
+        valorUnitarioComercial: valor,
+        valorBrutoProduto: valor,
+        indTotal: '1',
+      });
+    }
+    const motor = new SimplesNacionalService(
+      { db } as never,
+      new SimplesCalculadorService(),
+      {
+        abrir: jest.fn().mockRejectedValue(new Error('Validação concluída')),
+      } as never,
+      null!,
+    );
+    const outubro = { clienteId: empresa, competencia: '2026-10' };
+    const novembro = { ...outubro, competencia: '2026-11' };
+    const previa = await motor.apurar(outubro);
+    const servicos = (memoria: Record<string, unknown>) =>
+      (memoria.classificacao as { servicos: { chave: string }[] }).servicos;
+    const fundamento = 'Contrato do grupo de serviços';
+    const revisoes = servicos(previa.memoria_calculo).map(({ chave }) => ({
+      chave,
+      tratamento: 'FATOR_R' as const,
+      fundamento,
+    }));
+    expect(revisoes).toHaveLength(2);
+    const pedido = {
+      ...outubro,
+      versaoAnterior: previa.versao,
+      revisoes,
+      preferenciaServico: { chave: revisoes[0].chave, acao: 'SALVAR' as const },
+    };
+    await expect(
+      motor.apurar({ ...pedido, revisoes: [] }, actorId),
+    ).rejects.toThrow('NFS-e revisada');
+    const salva = await motor.apurar(pedido, actorId);
+    expect(salva).toMatchObject({
+      fator_r: '0.3000',
+      memoria_calculo: {
+        pendencias: [],
+        classificacao: {
+          servicos: [{ anexo: 'ANEXO_III' }, { anexo: 'ANEXO_III' }],
+        },
+      },
+    });
+    expect(
+      await motor['carregarRegrasServicos'](clienteId, '2026-11-01'),
+    ).toEqual(new Map());
+    expect(
+      await motor['carregarRegrasServicos'](empresa, '2026-10-01'),
+    ).toEqual(new Map());
+    // Um recálculo comum não revoga a decisão nem a reaplica no mês de origem.
+    const refeita = await motor.apurar(outubro);
+    expect(refeita.memoria_calculo.pendencias).toHaveLength(1);
+    const herdada = await motor.obterApuracao(empresa, '2026-11');
+    expect(herdada).toMatchObject({
+      fator_r: '0.1500',
+      memoria_calculo: {
+        pendencias: [],
+        classificacao: {
+          servicos: [
+            {
+              regra: 'FATOR_R',
+              anexo: 'ANEXO_V',
+              revisao: null,
+              regraAprendida: { competenciaOrigem: '2026-10', fundamento },
+            },
+          ],
+        },
+      },
+    });
+    const rascunho = await motor.apurar(novembro);
+    await expect(
+      motor.fechar({
+        ...novembro,
+        actorUserId: actorId,
+        apuracaoId: rascunho.id,
+      }),
+    ).rejects.toThrow('Validação concluída');
+    const chave = servicos(rascunho.memoria_calculo)[0].chave;
+    const ajuste = {
+      ...novembro,
+      revisoes: [
+        {
+          chave,
+          tratamento: 'ANEXO_III' as const,
+          fundamento: 'Decisão para novembro',
+        },
+      ],
+    };
+    const avulsa = await motor.apurar(ajuste, actorId);
+    expect(avulsa.fator_r).toBeNull();
+    const dezembro = () => motor.obterApuracao(empresa, '2026-12');
+    expect(await dezembro()).toMatchObject({
+      memoria_calculo: { classificacao: { servicos: [{ regra: 'FATOR_R' }] } },
+    });
+    const atualizada = await motor.apurar(
+      {
+        ...ajuste,
+        versaoAnterior: avulsa.versao,
+        preferenciaServico: { chave, acao: 'SALVAR' },
+      },
+      actorId,
+    );
+    expect(await dezembro()).toMatchObject({
+      memoria_calculo: {
+        classificacao: {
+          servicos: [
+            {
+              regra: 'ANEXO_III',
+              regraAprendida: { competenciaOrigem: '2026-11' },
+            },
+          ],
+        },
+      },
+    });
+    const periodo = { clienteId: empresa, competencia: '2026-12' };
+    const salvoAntesDaRemocao = await motor.apurar(periodo);
+    await motor.apurar(
+      {
+        ...ajuste,
+        versaoAnterior: atualizada.versao,
+        preferenciaServico: { chave, acao: 'REMOVER' },
+      },
+      actorId,
+    );
+    expect((await dezembro()).id).toBe(salvoAntesDaRemocao.id);
+    await expect(
+      motor.fechar({
+        ...periodo,
+        actorUserId: actorId,
+        apuracaoId: salvoAntesDaRemocao.id,
+      }),
+    ).rejects.toMatchObject({
+      response: { code: 'APURACAO_SIMPLES_BASE_ALTERADA' },
+    });
+    expect(
+      (await motor.apurar(periodo)).memoria_calculo.pendencias,
+    ).toHaveLength(1);
+  });
 });

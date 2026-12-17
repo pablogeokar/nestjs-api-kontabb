@@ -7,7 +7,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
   clientes,
@@ -64,6 +64,11 @@ import type {
 } from '../dto/simples-nacional.dto';
 
 import { classificarServicoSimples } from './simples-servicos';
+import {
+  registrarPreferencia,
+  type PreferenciaServico,
+  type RegraAprendida,
+} from './simples-preferencias-servico';
 import { ConferenciaSimples } from './simples-conferencia';
 import type {
   ApurarSimplesDto,
@@ -499,6 +504,10 @@ export class SimplesNacionalService {
   }
 
   async apurar(input: ApurarSimplesDto, actorUserId?: string) {
+    if (input.preferenciaServico && input.versaoAnterior == null)
+      throw new BadRequestException(
+        'Informe a versão da apuração para alterar a regra do serviço.',
+      );
     if (input.revisoes?.length && !actorUserId)
       throw new BadRequestException('Informe o responsável pela revisão.');
     const calculo = await this.calcular(
@@ -506,6 +515,13 @@ export class SimplesNacionalService {
       input.competencia,
       input.revisoes ?? [],
     );
+    const preferenciaServico = input.preferenciaServico
+      ? registrarPreferencia(
+          input.preferenciaServico,
+          input.competencia,
+          calculo.memoria_calculo.classificacao.servicos,
+        )
+      : undefined;
     const competenciaDate = this.competencia(input.competencia);
     const apuracao = await this.database.db.transaction(
       async (tx) => {
@@ -562,7 +578,10 @@ export class SimplesNacionalService {
             status: 'RASCUNHO',
             corrente: false,
             origens: calculo.origens,
-            memoriaCalculo: calculo.memoria_calculo,
+            memoriaCalculo: {
+              ...calculo.memoria_calculo,
+              ...(preferenciaServico && { preferenciaServico }),
+            },
           })
           .returning();
         if (calculo.itens.length) {
@@ -591,6 +610,9 @@ export class SimplesNacionalService {
             dados: {
               competencia: input.competencia,
               quantidade: input.revisoes.length,
+              ...(input.preferenciaServico && {
+                preferenciaServico: input.preferenciaServico,
+              }),
               versao,
             },
           });
@@ -1936,6 +1958,32 @@ export class SimplesNacionalService {
       );
   }
 
+  private async carregarRegrasServicos(clienteId: string, inicio: string) {
+    // Cada ação expressa pertence à sua versão, mesmo após um recálculo
+    // ou uma revisão avulsa. A remoção anula todas as decisões anteriores.
+    const a = fiscalSimplesApuracoes;
+    const historico = await this.database.db
+      .select({
+        preferencia: sql<PreferenciaServico>`${a.memoriaCalculo} -> 'preferenciaServico'`,
+      })
+      .from(a)
+      .where(
+        and(
+          eq(a.clienteId, clienteId),
+          lt(a.competencia, inicio),
+          sql`${a.memoriaCalculo} ? 'preferenciaServico'`,
+        ),
+      )
+      .orderBy(asc(a.competencia), asc(a.versao));
+    const regras = new Map<string, RegraAprendida>();
+    for (const { preferencia } of historico) {
+      if (preferencia.regra)
+        regras.set(preferencia.identidade, preferencia.regra);
+      else regras.delete(preferencia.identidade);
+    }
+    return regras;
+  }
+
   private async carregarReceitasAtividade(
     clienteId: string,
     inicio: Date,
@@ -1944,16 +1992,20 @@ export class SimplesNacionalService {
     abatimentos?: Map<string, bigint>,
     revisoes?: RevisaoSimplesDto[],
   ) {
-    const conferencia = new ConferenciaSimples(
-      clienteId,
-      inicio.toISOString().slice(0, 7),
-      revisoes,
-    );
+    const dataInicio = inicio.toISOString().slice(0, 10);
     const rows = await this.carregarLinhasReceitaPeriodo(
       clienteId,
-      inicio.toISOString().slice(0, 10),
+      dataInicio,
       fim.toISOString().slice(0, 10),
       regimeCompetencia,
+    );
+    const conferencia = new ConferenciaSimples(
+      clienteId,
+      dataInicio.slice(0, 7),
+      revisoes,
+      rows.some((row) => row.tipoDocumento === 'NFSE')
+        ? await this.carregarRegrasServicos(clienteId, dataInicio)
+        : undefined,
     );
     const grupos = new Map<string, ReceitaAgrupada>();
     const pendencias = new Set<string>();

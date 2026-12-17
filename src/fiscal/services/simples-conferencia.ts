@@ -2,10 +2,15 @@ import { createHash } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import type { RevisaoSimplesDto } from '../dto/simples-nacional.dto';
 import { fromScaledInteger } from '../sped/sped-decimal';
-import type {
-  classificarServicoSimples,
-  RegraServico,
+import {
+  type classificarServicoSimples,
+  type RegraServico,
+  servicoMemorizavel,
 } from './simples-servicos';
+import {
+  identidadeServico,
+  type RegraAprendida,
+} from './simples-preferencias-servico';
 import type { segregacaoMercadoriaSimples } from './simples-receita';
 
 type Servico = ReturnType<typeof classificarServicoSimples>;
@@ -17,6 +22,8 @@ export class ConferenciaSimples {
   readonly servicos: (Servico & {
     chave: string;
     nota: string;
+    regraAprendida?: RegraAprendida;
+    somenteCompetencia?: boolean;
     receita: string;
     revisao: RevisaoSimplesDto | null;
   })[] = [];
@@ -43,6 +50,7 @@ export class ConferenciaSimples {
     private readonly clienteId: string,
     private readonly competencia: string,
     revisoes: RevisaoSimplesDto[] = [],
+    private readonly regras: ReadonlyMap<string, RegraAprendida> = new Map(),
   ) {
     this.revisoes = new Map(revisoes.map((r) => [r.chave, r]));
   }
@@ -64,10 +72,25 @@ export class ConferenciaSimples {
     const receita = fromScaledInteger(valor);
     const chave = this.chave('NFSE', id, dados, receita);
     const revisao = this.decisao(chave);
-    const regra = revisao?.tratamento ?? dados.regra;
+    const memorizar = servicoMemorizavel(dados);
+    const regraAprendida =
+      memorizar && !revisao
+        ? this.regras.get(identidadeServico(dados))
+        : undefined;
+    const regra =
+      revisao?.tratamento ?? regraAprendida?.tratamento ?? dados.regra;
     if (regra === 'ICMS_ISENTO' || regra === 'SEM_ISENCAO')
       throw new BadRequestException('Tratamento inválido para serviço.');
-    this.servicos.push({ ...dados, regra, chave, nota, receita, revisao });
+    this.servicos.push({
+      ...dados,
+      regra,
+      chave,
+      nota,
+      receita,
+      revisao,
+      ...(!memorizar && { somenteCompetencia: true }),
+      ...(regraAprendida && { regraAprendida }),
+    });
     return regra;
   }
 
@@ -134,7 +157,9 @@ export class ConferenciaSimples {
       ...s,
       anexo: resolver(s.regra),
     }));
-    const pendentes = servicos.filter((s) => s.alerta && !s.revisao).length;
+    const pendentes = servicos.filter(
+      (s) => s.alerta && !s.revisao && !s.regraAprendida,
+    ).length;
     const pendencias: string[] = [];
     if (pendentes)
       pendencias.push(
