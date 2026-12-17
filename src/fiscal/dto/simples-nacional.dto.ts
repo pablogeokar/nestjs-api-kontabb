@@ -2,6 +2,8 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
+  ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
@@ -31,6 +33,43 @@ export class AdminCompetenciaSimplesDto extends CompetenciaSimplesDto {
   @ApiProperty({ format: 'uuid' })
   @IsUUID('4')
   clienteId!: string;
+}
+
+const TRATAMENTOS = [
+  'ANEXO_III',
+  'ANEXO_IV',
+  'FATOR_R',
+  'ICMS_ISENTO',
+  'SEM_ISENCAO',
+] as const;
+
+export class RevisaoSimplesDto {
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  chave!: string;
+
+  @IsIn(TRATAMENTOS)
+  tratamento!: (typeof TRATAMENTOS)[number];
+
+  @IsString()
+  @Length(12, 300)
+  @Matches(/\S.{10,}\S/u)
+  fundamento!: string;
+}
+
+export class ApurarSimplesDto extends AdminCompetenciaSimplesDto {
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  versaoAnterior?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @ArrayUnique((item: RevisaoSimplesDto) => item?.chave)
+  @ValidateNested({ each: true })
+  @Type(() => RevisaoSimplesDto)
+  revisoes?: RevisaoSimplesDto[];
 }
 
 export class FecharSimplesDto extends AdminCompetenciaSimplesDto {

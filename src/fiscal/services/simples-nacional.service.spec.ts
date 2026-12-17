@@ -9,7 +9,11 @@ import {
   vencimentoDas,
 } from './simples-nacional.service';
 import { SimplesCalculadorService } from './simples-calculador.service';
-import { consolidarReceitaMensal } from './simples-receita';
+import {
+  consolidarReceitaMensal,
+  chaveMercadoriaSimples,
+  segregacaoMercadoriaSimples,
+} from './simples-receita';
 import { SIMPLES_ANEXOS_SEED } from '../../database/seeds/simples-nacional.seed';
 import { assinaturaBeneficios, BENEFICIO_BA_2026 } from './simples-beneficios';
 
@@ -132,6 +136,216 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
     return { service, mock };
   }
 
+  it.each([
+    ['27.99', 'ANEXO_V'],
+    ['28.00', 'ANEXO_III'],
+  ])('separa apoio de tradução com folha %s', async (folha, anexo) => {
+    const { service, mock } = prepararInicioAtividade();
+    mock('carregarReceitasMensais', {
+      mesesManuais: new Set(),
+      rows: [
+        { mes: '2026-09', receita: '100.00' },
+        { mes: '2026-10', receita: '200.00' },
+      ],
+    });
+    mock('carregarFolha12m', { valor: folha });
+    const base = {
+      tipoDocumento: 'NFSE',
+      itemListaServico: '17.02',
+      indTotal: '1',
+      bruto: '100.00',
+    };
+    mock('carregarLinhasReceitaPeriodo', [
+      {
+        ...base,
+        documentoId: 'a',
+        numeroDocumento: '1',
+        codigoTributacaoNacional: '170202',
+        codigoNbs: '118064000',
+      },
+      {
+        ...base,
+        documentoId: 'b',
+        numeroDocumento: '2',
+        codigoTributacaoNacional: '170205',
+        codigoNbs: '114110000',
+        issRetido: true,
+      },
+    ]);
+    const resultado = await service['calcular']('empresa', '2026-10');
+    expect(resultado.memoria_calculo.pendencias).toEqual([]);
+    expect(
+      resultado.memoria_calculo.classificacao.servicos.map((s) => s.anexo),
+    ).toEqual(['ANEXO_III', anexo]);
+    expect(resultado.itens[1]).toMatchObject({
+      anexo,
+      segregacao: 'ISS_RETIDO',
+      tributos_partilhados: { iss: '0.00' },
+    });
+  });
+
+  it('resolve divergência por nota sem permitir escolha direta do V ou reuso em outra empresa', async () => {
+    const { service, mock } = prepararInicioAtividade();
+    mock('carregarLinhasReceitaPeriodo', [
+      {
+        tipoDocumento: 'NFSE',
+        documentoId: 'a',
+        numeroDocumento: '1',
+        codigoTributacaoNacional: '170202',
+        codigoNbs: '114110000',
+        indTotal: '1',
+        bruto: '8845.56',
+      },
+    ]);
+    const previa = await service['calcular']('empresa', '2026-10');
+    expect(previa.memoria_calculo.pendencias).toHaveLength(1);
+    const { chave } = previa.memoria_calculo.classificacao.servicos[0];
+    const decisao = {
+      chave,
+      tratamento: 'FATOR_R' as const,
+      fundamento: 'Serviço de tradução confirmado pelo contrato',
+    };
+    const revisada = await service['calcular']('empresa', '2026-10', [decisao]);
+    expect(revisada.memoria_calculo.pendencias).toEqual([]);
+    expect(revisada.fator_r).toEqual('0.4400');
+    expect(revisada.memoria_calculo.classificacao.servicos[0]).toMatchObject({
+      anexo: 'ANEXO_III',
+      revisao: decisao,
+    });
+    await expect(
+      service['calcular']('outra', '2026-10', [decisao]),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service['calcular']('empresa', '2026-10', [
+        { ...decisao, tratamento: 'ICMS_ISENTO' },
+      ]),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('segrega só a receita líquida confirmada, preserva monofásico e não duplica devoluções', async () => {
+    const { service, mock } = prepararInicioAtividade();
+    const venda = {
+      tipoDocumento: 'NFE',
+      cfop: '5102',
+      indTotal: '1',
+      bruto: '100.00',
+      cstPis: null,
+      cstCofins: null,
+      csosn: '102',
+    };
+    const isenta = {
+      ...venda,
+      csosn: '103',
+      codigoProduto: 'P1',
+      ncm: '12345678',
+      frete: '12.00',
+      desconto: '2.00',
+      cstPis: '04',
+      cstCofins: '04',
+    };
+    const { indicio } = segregacaoMercadoriaSimples('5102', isenta);
+    const grupo = chaveMercadoriaSimples('ANEXO_I', false, true, indicio);
+    mock('carregarDevolucoesAte', {
+      porMes: new Map([
+        ['2026-10', { abatimentos: new Map([[grupo, 1000n]]) }],
+      ]),
+      ocorrencias: new Map(),
+    });
+    mock('carregarReceitasMensais', {
+      mesesManuais: new Set(),
+      rows: [
+        { mes: '2026-09', receita: '100.00' },
+        { mes: '2026-10', receita: '300.00' },
+      ],
+    });
+    mock('carregarLinhasReceitaPeriodo', [
+      venda,
+      isenta,
+      { ...venda, cfop: '5405', csosn: '500' },
+    ]);
+    const previa = await service['calcular']('empresa', '2026-10');
+    expect(previa.memoria_calculo.pendencias).toHaveLength(1);
+    expect(previa.memoria_calculo.classificacao.basesIcms).toMatchObject({
+      tributada: '200.00',
+      revisao: '100.00',
+      st: '100.00',
+      isenta: '0.00',
+    });
+    const { chave } = previa.memoria_calculo.classificacao.mercadorias[0];
+    const revisada = await service['calcular']('empresa', '2026-10', [
+      {
+        chave,
+        tratamento: 'ICMS_ISENTO',
+        fundamento: 'Fundamento específico de teste',
+      },
+    ]);
+    expect(revisada.memoria_calculo.pendencias).toEqual([]);
+    expect(revisada.receita_bruta_mes).toBe('300.00');
+    expect(revisada.memoria_calculo.classificacao.basesIcms).toMatchObject({
+      tributada: '100.00',
+      revisao: '0.00',
+      isenta: '100.00',
+      st: '100.00',
+    });
+    expect(revisada.itens[1]).toMatchObject({
+      segregacao: 'ICMS_ISENTO',
+      tributos_partilhados: {
+        icms: '0.00',
+        pis: '0.00',
+        cofins: '0.00',
+        irpj: '0.22',
+      },
+    });
+    expect(revisada.itens[0].tributos_partilhados.icms).toBe('1.36');
+    mock('carregarBeneficios', [
+      { ...BENEFICIO_BA_2026, id: 'ba', versao: 1, atual: true },
+    ]);
+    const estadual = await service['calcular']('empresa', '2026-10');
+    expect(estadual.memoria_calculo.pendencias).toEqual([]);
+    expect(estadual.memoria_calculo.classificacao.basesIcms).toMatchObject({
+      isenta: '200.00',
+      st: '100.00',
+      revisao: '0.00',
+    });
+  });
+
+  it('em janeiro de 2027 inclui dezembro de 2025 e exclui dezembro de 2026 da janela', async () => {
+    const { service, mock } = prepararInicioAtividade('2024-03-01');
+    mock('carregarReceitasMensais', {
+      mesesManuais: new Set(),
+      rows: [
+        { mes: '2025-12', receita: '10000.00' },
+        { mes: '2026-12', receita: '100.00' },
+        { mes: '2027-01', receita: '8845.56' },
+      ],
+    });
+    const resultado = await service['calcular']('empresa', '2027-01');
+    expect(service['carregarFolha12m']).toHaveBeenCalledWith(
+      'empresa',
+      '2026-12-01',
+      '2024-03-01',
+    );
+    expect(resultado).toMatchObject({
+      rbt12: '10000.00',
+      fator_r: '0.2000',
+      memoria_calculo: { receitaAnoAnterior: '100.00' },
+    });
+  });
+  it.each(['2027-01-01', '2026-12-01'])(
+    'primeira faixa e fator fixo em janeiro de 2027 para abertura %s',
+    async (data) => {
+      const { service } = prepararInicioAtividade(data);
+      expect(await service['calcular']('empresa', '2027-01')).toMatchObject({
+        rbt12: '0.00',
+        fator_r: '0.2800',
+        memoria_calculo: {
+          receitaBaseFatorR: null,
+          folhaBaseFatorR: null,
+          periodoBaseFatorR: 'INICIO_FIXO',
+        },
+      });
+    },
+  );
   it('reproduz integralmente o PGDAS-D de 10/2026, com comércio e serviço sujeito ao Fator R', async () => {
     const { service } = prepararInicioAtividade();
     const apuracao = await service['calcular']('cliente', '2026-10');
@@ -234,7 +448,7 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
     const row = {
       status: 'RASCUNHO',
       memoriaCalculo: {
-        motorVersao: 'simples-nacional@15',
+        motorVersao: 'simples-nacional@16',
         beneficiosAssinatura: assinaturaBeneficios([]),
       },
     };
@@ -368,7 +582,7 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
       status: 'RASCUNHO',
       rbt12: '573927.24',
       memoriaCalculo: {
-        motorVersao: 'simples-nacional@15',
+        motorVersao: 'simples-nacional@16',
         impedidoIcmsIss: false,
       },
     } as never);
@@ -448,6 +662,7 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
       expect.any(Date),
       false,
       undefined,
+      [],
     );
     expect(service['carregarReceitasAutomaticasPeriodo']).toHaveBeenCalledWith(
       'cliente',

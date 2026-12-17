@@ -66,14 +66,10 @@ suite('benefícios do Simples com PostgreSQL isolado', () => {
       email: 'beneficios@test.invalid',
       role: 'COLABORADOR',
     });
-    await db.insert(schema.clientes).values({
-      id: clienteId,
-      cnpj: '12345678000195',
-      razaoSocial: 'Empresa Teste',
-      uf: 'BA',
-      regimeTributario: 'SIMPLES_NACIONAL',
-      dataAberturaCnpj: '2020-01-01',
-    });
+    // Aqui só existem as duas primeiras migrations. O insert do schema
+    // atual também referencia colunas adicionadas depois dessa versão.
+    await client`INSERT INTO clientes (id,cnpj,razao_social,uf,regime_tributario,data_abertura_cnpj)
+      VALUES (${clienteId},'12345678000195','Empresa Teste','BA','SIMPLES_NACIONAL','2020-01-01')`;
     const [tabela] = await db
       .select()
       .from(schema.fiscalSimplesTabelas)
@@ -280,5 +276,115 @@ suite('benefícios do Simples com PostgreSQL isolado', () => {
     expect(
       (await motor.obterApuracao(clienteId, '2026-10')).valor_total_das,
     ).toBe('264.00');
+  });
+  it('lê o par nacional no JSON da NFS-e e grava revisão do ICMS com auditoria', async () => {
+    const [doc] = await db
+      .insert(schema.documentosFiscais)
+      .values({
+        clienteId,
+        chaveAcesso: '1'.repeat(50),
+        nsu: 2,
+        tipoDocumento: 'NFSE',
+        modelo: 'NFSE',
+        numeroDocumento: '2',
+        emitenteCnpjCpf: '12345678000195',
+        destinatarioCnpjCpf: '98765432000110',
+        dataEmissao: new Date('2026-10-11T12:00:00Z'),
+        dataEmissaoFiscal: '2026-10-11',
+        valorTotal: '500.00',
+        tipoOperacaoEscriturada: 'SAIDA',
+        tpNfXml: '1',
+        xmlKey: 'teste-servico.xml',
+        nfseDados: {
+          codigoTributacaoNacional: '170205',
+          codigoNbs: '114110000',
+        },
+      })
+      .returning();
+    await db.insert(schema.documentosFiscaisItens).values({
+      clienteId,
+      documentoFiscalId: doc.id,
+      numeroItem: 1,
+      codigoProduto: '1702',
+      descricao: 'Tradução',
+      itemListaServico: '1702',
+      cfop: '5933',
+      tipoOperacaoEscriturada: 'SAIDA',
+      unidadeComercial: 'UN',
+      quantidadeComercial: '1',
+      valorUnitarioComercial: '500.00',
+      valorBrutoProduto: '500.00',
+      indTotal: '1',
+    });
+    await db
+      .update(schema.documentosFiscaisItens)
+      .set({ csosnIcms: '103' })
+      .where(eq(schema.documentosFiscaisItens.codigoProduto, 'P1'));
+    const motor = new SimplesNacionalService(
+      { db } as never,
+      new SimplesCalculadorService(),
+      {
+        abrir: jest.fn().mockRejectedValue(new Error('Validação concluída')),
+      } as never,
+      null!,
+    );
+    const input = { clienteId, competencia: '2026-10' };
+    const apuracao = await motor.apurar(input);
+    const dados = apuracao.memoria_calculo.classificacao as {
+      mercadorias: { chave: string }[];
+    };
+    expect(dados).toMatchObject({
+      servicos: [{ nacional: '170205', nbs: '114110000', anexo: 'ANEXO_V' }],
+      basesIcms: { revisao: '10000.00' },
+    });
+    await expect(
+      motor.fechar({ ...input, actorUserId: actorId, apuracaoId: apuracao.id }),
+    ).rejects.toMatchObject({
+      response: { code: 'APURACAO_SIMPLES_COM_PENDENCIAS' },
+    });
+    const revisao = {
+      chave: dados.mercadorias[0].chave,
+      tratamento: 'ICMS_ISENTO' as const,
+      fundamento: 'Norma específica de teste',
+    };
+    const revisada = await motor.apurar(
+      { ...input, revisoes: [revisao] },
+      actorId,
+    );
+    expect(revisada.memoria_calculo).toMatchObject({
+      pendencias: [],
+      classificacao: {
+        mercadorias: [{ revisao }],
+        basesIcms: { isenta: '10000.00', tributada: '0.00' },
+      },
+    });
+    expect(revisada.itens[0]).toMatchObject({
+      segregacao: 'ICMS_ISENTO',
+      valor_devido: '264.00',
+    });
+    expect(
+      await db
+        .select()
+        .from(schema.eventosAuditoria)
+        .where(eq(schema.eventosAuditoria.entidadeId, revisada.id)),
+    ).toMatchObject([
+      { atorUserId: actorId, acao: 'SIMPLES_CLASSIFICACAO_REVISADA' },
+    ]);
+    await expect(
+      motor.apurar({ ...input, versaoAnterior: apuracao.versao }),
+    ).rejects.toThrow('já foi atualizada');
+    // Sem mudança, a validação entrega o rascunho ao serviço de fechamento.
+    await expect(
+      motor.fechar({ ...input, actorUserId: actorId, apuracaoId: revisada.id }),
+    ).rejects.toThrow('Validação concluída');
+    await db
+      .update(schema.fiscalSimplesHistoricosMensais)
+      .set({ folhaSalariosEncargos: '3000.00' })
+      .where(eq(schema.fiscalSimplesHistoricosMensais.clienteId, clienteId));
+    await expect(
+      motor.fechar({ ...input, actorUserId: actorId, apuracaoId: revisada.id }),
+    ).rejects.toMatchObject({
+      response: { code: 'APURACAO_SIMPLES_BASE_ALTERADA' },
+    });
   });
 });

@@ -200,6 +200,10 @@ export function parseNfseWebissXml(xml: string): ParsedDocumentoFiscal | null {
     exigibilidadeIss,
     issRetido,
     itemListaServico,
+    codigoTributacaoNacional: text(
+      servico.CodigoTributacaoNacional ?? servico.cTribNac,
+    ),
+    codigoNbs: text(servico.CodigoNbs ?? servico.CodigoNBS ?? servico.cNBS),
     cnae,
     codigoTributacaoMunicipio,
     inscricaoMunicipalPrestador:
