@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type {
-  PreferenciaServicoDto,
+  PreferenciaSimplesDto,
   RevisaoSimplesDto,
 } from '../dto/simples-nacional.dto';
 import {
@@ -29,7 +29,7 @@ export function identidadeServico({ nacional, nbs, item, cnae }: Servico) {
 }
 
 export function registrarPreferencia(
-  pedido: PreferenciaServicoDto,
+  pedido: PreferenciaSimplesDto,
   competencia: string,
   servicos: (Servico & { chave: string; revisao: RevisaoSimplesDto | null })[],
 ): PreferenciaServico {

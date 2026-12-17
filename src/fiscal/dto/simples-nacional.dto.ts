@@ -58,7 +58,7 @@ export class RevisaoSimplesDto {
   fundamento!: string;
 }
 
-export class PreferenciaServicoDto {
+export class PreferenciaSimplesDto {
   @IsString()
   @Matches(/^[a-f0-9]{64}$/)
   chave!: string;
@@ -67,12 +67,24 @@ export class PreferenciaServicoDto {
   acao!: 'SALVAR' | 'REMOVER';
 }
 
+export class PreferenciaMercadoriaDto extends PreferenciaSimplesDto {
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  chaveRegra!: string;
+}
+
 export class ApurarSimplesDto extends AdminCompetenciaSimplesDto {
   @IsOptional()
   @IsObject()
   @ValidateNested()
-  @Type(() => PreferenciaServicoDto)
-  preferenciaServico?: PreferenciaServicoDto;
+  @Type(() => PreferenciaSimplesDto)
+  preferenciaServico?: PreferenciaSimplesDto;
+
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => PreferenciaMercadoriaDto)
+  preferenciaMercadoria?: PreferenciaMercadoriaDto;
 
   @IsOptional()
   @IsInt()

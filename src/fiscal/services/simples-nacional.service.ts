@@ -69,6 +69,11 @@ import {
   type PreferenciaServico,
   type RegraAprendida,
 } from './simples-preferencias-servico';
+import {
+  registrarPreferenciaMercadoria,
+  type PreferenciaMercadoria,
+  type IsencaoAprendida,
+} from './simples-preferencias-mercadoria';
 import { ConferenciaSimples } from './simples-conferencia';
 import type {
   ApurarSimplesDto,
@@ -86,6 +91,7 @@ const UFS_SIMPLES = new Set(
 );
 
 interface ReceitaAgrupada {
+  cfopMercadoria?: string | null;
   indicio?: ReturnType<typeof segregacaoMercadoriaSimples>['indicio'];
   anexo: SimplesAnexo;
   segregacao: SimplesSegregacao;
@@ -504,9 +510,14 @@ export class SimplesNacionalService {
   }
 
   async apurar(input: ApurarSimplesDto, actorUserId?: string) {
-    if (input.preferenciaServico && input.versaoAnterior == null)
+    if (input.preferenciaServico && input.preferenciaMercadoria)
+      throw new BadRequestException('Altere uma regra por vez.');
+    if (
+      (input.preferenciaServico || input.preferenciaMercadoria) &&
+      input.versaoAnterior == null
+    )
       throw new BadRequestException(
-        'Informe a versão da apuração para alterar a regra do serviço.',
+        'Informe a versão da apuração para alterar a regra.',
       );
     if (input.revisoes?.length && !actorUserId)
       throw new BadRequestException('Informe o responsável pela revisão.');
@@ -520,6 +531,13 @@ export class SimplesNacionalService {
           input.preferenciaServico,
           input.competencia,
           calculo.memoria_calculo.classificacao.servicos,
+        )
+      : undefined;
+    const preferenciaMercadoria = input.preferenciaMercadoria
+      ? registrarPreferenciaMercadoria(
+          input.preferenciaMercadoria,
+          input.competencia,
+          calculo.memoria_calculo.classificacao.mercadorias,
         )
       : undefined;
     const competenciaDate = this.competencia(input.competencia);
@@ -581,6 +599,7 @@ export class SimplesNacionalService {
             memoriaCalculo: {
               ...calculo.memoria_calculo,
               ...(preferenciaServico && { preferenciaServico }),
+              ...(preferenciaMercadoria && { preferenciaMercadoria }),
             },
           })
           .returning();
@@ -612,6 +631,9 @@ export class SimplesNacionalService {
               quantidade: input.revisoes.length,
               ...(input.preferenciaServico && {
                 preferenciaServico: input.preferenciaServico,
+              }),
+              ...(input.preferenciaMercadoria && {
+                preferenciaMercadoria: input.preferenciaMercadoria,
               }),
               versao,
             },
@@ -1106,6 +1128,7 @@ export class SimplesNacionalService {
                 ? 'isenta'
                 : 'tributada',
           beneficio ? beneficio.codigo + ' v' + beneficio.versao : null,
+          receita.cfopMercadoria ?? null,
         );
         if (situacao === 'isenta' && beneficio?.tipo !== 'ISENCAO') {
           grupo.beneficio = null;
@@ -1958,30 +1981,34 @@ export class SimplesNacionalService {
       );
   }
 
-  private async carregarRegrasServicos(clienteId: string, inicio: string) {
+  private async carregarRegrasClassificacao(clienteId: string, inicio: string) {
     // Cada ação expressa pertence à sua versão, mesmo após um recálculo
     // ou uma revisão avulsa. A remoção anula todas as decisões anteriores.
     const a = fiscalSimplesApuracoes;
     const historico = await this.database.db
       .select({
-        preferencia: sql<PreferenciaServico>`${a.memoriaCalculo} -> 'preferenciaServico'`,
+        servico: sql<PreferenciaServico | null>`${a.memoriaCalculo} -> 'preferenciaServico'`,
+        mercadoria: sql<PreferenciaMercadoria | null>`${a.memoriaCalculo} -> 'preferenciaMercadoria'`,
       })
       .from(a)
       .where(
         and(
           eq(a.clienteId, clienteId),
           lt(a.competencia, inicio),
-          sql`${a.memoriaCalculo} ? 'preferenciaServico'`,
+          sql`${a.memoriaCalculo} ?| array['preferenciaServico','preferenciaMercadoria']`,
         ),
       )
       .orderBy(asc(a.competencia), asc(a.versao));
-    const regras = new Map<string, RegraAprendida>();
-    for (const { preferencia } of historico) {
-      if (preferencia.regra)
-        regras.set(preferencia.identidade, preferencia.regra);
-      else regras.delete(preferencia.identidade);
+    const servicos = new Map<string, RegraAprendida>();
+    const isencoes = new Map<string, IsencaoAprendida>();
+    for (const { servico, mercadoria } of historico) {
+      if (servico?.regra) servicos.set(servico.identidade, servico.regra);
+      else if (servico) servicos.delete(servico.identidade);
+      if (mercadoria?.regra)
+        isencoes.set(mercadoria.identidade, mercadoria.regra);
+      else if (mercadoria) isencoes.delete(mercadoria.identidade);
     }
-    return regras;
+    return { servicos, isencoes };
   }
 
   private async carregarReceitasAtividade(
@@ -1999,13 +2026,19 @@ export class SimplesNacionalService {
       fim.toISOString().slice(0, 10),
       regimeCompetencia,
     );
+    const regras = rows.some(
+      (row) =>
+        row.tipoDocumento === 'NFSE' ||
+        segregacaoMercadoriaSimples(row.cfopXml ?? row.cfop ?? '', row).indicio,
+    )
+      ? await this.carregarRegrasClassificacao(clienteId, dataInicio)
+      : undefined;
     const conferencia = new ConferenciaSimples(
       clienteId,
       dataInicio.slice(0, 7),
       revisoes,
-      rows.some((row) => row.tipoDocumento === 'NFSE')
-        ? await this.carregarRegrasServicos(clienteId, dataInicio)
-        : undefined,
+      regras?.servicos,
+      regras?.isencoes,
     );
     const grupos = new Map<string, ReceitaAgrupada>();
     const pendencias = new Set<string>();
@@ -2092,7 +2125,12 @@ export class SimplesNacionalService {
         issOutroMunicipio,
         transporteCte,
       };
-      if (indicio) atual.indicio = indicio;
+      if (indicio) {
+        // Vendas com CFOPs diferentes no mesmo grupo precisam de conferência.
+        atual.cfopMercadoria =
+          !atual.indicio || atual.cfopMercadoria === cfop ? cfop : null;
+        atual.indicio = indicio;
+      }
       atual.receita += receita;
       grupos.set(key, atual);
     }

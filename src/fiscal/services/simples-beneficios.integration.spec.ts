@@ -479,11 +479,11 @@ suite('benefícios do Simples com PostgreSQL isolado', () => {
       },
     });
     expect(
-      await motor['carregarRegrasServicos'](clienteId, '2026-11-01'),
-    ).toEqual(new Map());
+      await motor['carregarRegrasClassificacao'](clienteId, '2026-11-01'),
+    ).toEqual({ servicos: new Map(), isencoes: new Map() });
     expect(
-      await motor['carregarRegrasServicos'](empresa, '2026-10-01'),
-    ).toEqual(new Map());
+      await motor['carregarRegrasClassificacao'](empresa, '2026-10-01'),
+    ).toEqual({ servicos: new Map(), isencoes: new Map() });
     // Um recálculo comum não revoga a decisão nem a reaplica no mês de origem.
     const refeita = await motor.apurar(outubro);
     expect(refeita.memoria_calculo.pendencias).toHaveLength(1);
@@ -572,5 +572,190 @@ suite('benefícios do Simples com PostgreSQL isolado', () => {
     expect(
       (await motor.apurar(periodo)).memoria_calculo.pendencias,
     ).toHaveLength(1);
+  });
+  it('memoriza a isenção por empresa e produto, respeita exceções e encerra a regra', async () => {
+    const empresa = randomUUID();
+    await client`INSERT INTO clientes (id,cnpj,razao_social,uf,regime_tributario,data_abertura_cnpj)
+      VALUES (${empresa},'12345678000357','Comércio Teste','PR','SIMPLES_NACIONAL','2020-01-01')`;
+    await db.insert(schema.fiscalSimplesHistoricosMensais).values({
+      clienteId: empresa,
+      competencia: '2026-09-01',
+      receitaBruta: '10000.00',
+    });
+    for (const [i, data] of [
+      '2026-10-10',
+      '2026-11-11',
+      '2026-12-12',
+    ].entries()) {
+      const valor = i ? '300.00' : '200.00';
+      const [doc] = await db
+        .insert(schema.documentosFiscais)
+        .values({
+          clienteId: empresa,
+          chaveAcesso: String(3 + i).repeat(44),
+          nsu: i + 1,
+          tipoDocumento: 'NFE',
+          modelo: '55',
+          numeroDocumento: String(i + 1),
+          emitenteCnpjCpf: '12345678000357',
+          destinatarioCnpjCpf: '98765432000110',
+          dataEmissao: new Date(data + 'T12:00:00Z'),
+          dataEmissaoFiscal: data,
+          valorTotal: valor,
+          tipoOperacaoEscriturada: 'SAIDA',
+          tpNfXml: '1',
+          xmlKey: 'icms-' + i + '.xml',
+        })
+        .returning();
+      await db.insert(schema.documentosFiscaisItens).values({
+        clienteId: empresa,
+        documentoFiscalId: doc.id,
+        numeroItem: 1,
+        codigoProduto: 'A-1',
+        descricao: 'Produto A',
+        ncm: '12345678',
+        cfop: '5102',
+        cfopXml: '5102',
+        csosnIcms: '103',
+        tipoOperacaoEscriturada: 'SAIDA',
+        unidadeComercial: 'UN',
+        quantidadeComercial: '1',
+        valorUnitarioComercial: valor,
+        valorBrutoProduto: valor,
+        indTotal: '1',
+      });
+    }
+    const motor = new SimplesNacionalService(
+      { db } as never,
+      new SimplesCalculadorService(),
+      {
+        abrir: jest.fn().mockRejectedValue(new Error('Validação concluída')),
+      } as never,
+      null!,
+    );
+    const outubro = { clienteId: empresa, competencia: '2026-10' };
+    const novembro = { ...outubro, competencia: '2026-11' };
+    const mercadoria = (memoria: Record<string, unknown>) =>
+      (
+        memoria.classificacao as {
+          mercadorias: { chave: string; chaveRegra: string }[];
+        }
+      ).mercadorias[0];
+    const previa = await motor.obterApuracao(empresa, '2026-10');
+    const { chave, chaveRegra } = mercadoria(previa.memoria_calculo);
+    expect(chaveRegra).toMatch(/^[a-f0-9]{64}$/);
+    const fundamento = 'Norma estadual específica de teste';
+    const pedido = {
+      ...outubro,
+      versaoAnterior: 0,
+      revisoes: [{ chave, tratamento: 'ICMS_ISENTO' as const, fundamento }],
+      preferenciaMercadoria: { chave, chaveRegra, acao: 'SALVAR' as const },
+    };
+    await expect(
+      motor.apurar(
+        {
+          ...pedido,
+          preferenciaMercadoria: {
+            ...pedido.preferenciaMercadoria,
+            chaveRegra: 'b'.repeat(64),
+          },
+        },
+        actorId,
+      ),
+    ).rejects.toThrow('Confira o produto');
+    await expect(
+      motor.apurar(
+        {
+          ...pedido,
+          revisoes: [{ chave, tratamento: 'SEM_ISENCAO', fundamento }],
+        },
+        actorId,
+      ),
+    ).rejects.toThrow('isenção de ICMS confirmada');
+    const salva = await motor.apurar(pedido, actorId);
+    expect(salva.memoria_calculo).toMatchObject({
+      preferenciaMercadoria: { identidade: chaveRegra, regra: { fundamento } },
+    });
+    expect(
+      await db
+        .select()
+        .from(schema.eventosAuditoria)
+        .where(eq(schema.eventosAuditoria.entidadeId, salva.id)),
+    ).toMatchObject([
+      {
+        atorUserId: actorId,
+        dados: { preferenciaMercadoria: pedido.preferenciaMercadoria },
+      },
+    ]);
+    expect(
+      (await motor['carregarRegrasClassificacao'](clienteId, '2026-11-01'))
+        .isencoes.size,
+    ).toBe(0);
+    expect(
+      (await motor['carregarRegrasClassificacao'](empresa, '2026-10-01'))
+        .isencoes.size,
+    ).toBe(0);
+    await motor.apurar(outubro);
+    const herdada = await motor.apurar(novembro);
+    expect(herdada).toMatchObject({
+      receita_bruta_mes: '300.00',
+      valor_total_das: '7.92',
+      memoria_calculo: {
+        pendencias: [],
+        classificacao: {
+          basesIcms: { isenta: '300.00', revisao: '0.00', tributada: '0.00' },
+          mercadorias: [
+            {
+              produto: 'A-1',
+              chaveRegra,
+              tratamento: 'isenta',
+              revisao: null,
+              regraAprendida: { competenciaOrigem: '2026-10', fundamento },
+            },
+          ],
+        },
+      },
+      itens: [
+        { segregacao: 'ICMS_ISENTO', tributos_partilhados: { icms: '0.00' } },
+      ],
+    });
+    await expect(
+      motor.fechar({
+        ...novembro,
+        actorUserId: actorId,
+        apuracaoId: herdada.id,
+      }),
+    ).rejects.toThrow('Validação concluída');
+    const atual = mercadoria(herdada.memoria_calculo);
+    expect(atual.chave).not.toBe(chave);
+    const ajuste = {
+      ...novembro,
+      revisoes: [
+        {
+          chave: atual.chave,
+          tratamento: 'SEM_ISENCAO' as const,
+          fundamento: 'Exceção deste período',
+        },
+      ],
+    };
+    const avulsa = await motor.apurar(ajuste, actorId);
+    expect(avulsa.valor_total_das).toBe('12.00');
+    const dezembro = () => motor.obterApuracao(empresa, '2026-12');
+    expect((await dezembro()).valor_total_das).toBe('7.92');
+    await motor.apurar(
+      {
+        ...ajuste,
+        versaoAnterior: avulsa.versao,
+        preferenciaMercadoria: {
+          chave: atual.chave,
+          chaveRegra,
+          acao: 'REMOVER',
+        },
+      },
+      actorId,
+    );
+    expect((await dezembro()).memoria_calculo).toMatchObject({
+      classificacao: { basesIcms: { revisao: '300.00', isenta: '0.00' } },
+    });
   });
 });

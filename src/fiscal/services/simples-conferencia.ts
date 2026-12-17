@@ -11,6 +11,10 @@ import {
   identidadeServico,
   type RegraAprendida,
 } from './simples-preferencias-servico';
+import {
+  chaveRegraMercadoria,
+  type IsencaoAprendida,
+} from './simples-preferencias-mercadoria';
 import type { segregacaoMercadoriaSimples } from './simples-receita';
 
 type Servico = ReturnType<typeof classificarServicoSimples>;
@@ -35,6 +39,9 @@ export class ConferenciaSimples {
     tratamento: string;
     revisao: RevisaoSimplesDto | null;
     regraEstadual: string | null;
+    cfop: string | null;
+    chaveRegra?: string;
+    regraAprendida?: IsencaoAprendida;
   })[] = [];
   readonly bases = {
     tributada: 0n,
@@ -51,6 +58,10 @@ export class ConferenciaSimples {
     private readonly competencia: string,
     revisoes: RevisaoSimplesDto[] = [],
     private readonly regras: ReadonlyMap<string, RegraAprendida> = new Map(),
+    private readonly isencoes: ReadonlyMap<
+      string,
+      IsencaoAprendida
+    > = new Map(),
   ) {
     this.revisoes = new Map(revisoes.map((r) => [r.chave, r]));
   }
@@ -102,6 +113,7 @@ export class ConferenciaSimples {
     valor: bigint,
     situacao: 'st' | 'foraDas' | 'tributada' | 'isenta',
     regraEstadual: string | null,
+    cfop: string | null,
   ) {
     if (indicio) {
       const receita = fromScaledInteger(valor);
@@ -121,11 +133,29 @@ export class ConferenciaSimples {
         revisao.tratamento !== 'SEM_ISENCAO'
       )
         throw new BadRequestException('Tratamento inválido para mercadoria.');
-      if (revisao?.tratamento === 'ICMS_ISENTO') situacao = 'isenta';
+      const chaveRegra =
+        situacao === 'tributada'
+          ? chaveRegraMercadoria(
+              this.clienteId,
+              indicio,
+              uf,
+              cfop,
+              anexo,
+              monofasico,
+              regraEstadual,
+            )
+          : null;
+      const regraAprendida =
+        chaveRegra && !revisao ? this.isencoes.get(chaveRegra) : undefined;
+      if (revisao?.tratamento === 'ICMS_ISENTO' || regraAprendida)
+        situacao = 'isenta';
       const pendente = situacao === 'tributada' && !revisao;
       if (pendente) this.bases.revisao += valor;
       this.mercadorias.push({
         ...indicio,
+        cfop,
+        ...(chaveRegra && { chaveRegra }),
+        ...(regraAprendida && { regraAprendida }),
         anexo,
         monofasico,
         chave,

@@ -75,7 +75,10 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
         configurable: true,
         value: jest.fn().mockResolvedValue(value),
       });
-    mock('carregarRegrasServicos', new Map());
+    mock('carregarRegrasClassificacao', {
+      servicos: new Map(),
+      isencoes: new Map(),
+    });
     mock('buscarClienteSimples', {
       uf: 'BA',
       regimeCompetencia: true,
@@ -272,7 +275,8 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
       st: '100.00',
       isenta: '0.00',
     });
-    const { chave } = previa.memoria_calculo.classificacao.mercadorias[0];
+    const { chave, chaveRegra } =
+      previa.memoria_calculo.classificacao.mercadorias[0];
     const revisada = await service['calcular']('empresa', '2026-10', [
       {
         chave,
@@ -298,11 +302,34 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
       },
     });
     expect(revisada.itens[0].tributos_partilhados.icms).toBe('1.36');
+    expect(chaveRegra).toBeTruthy();
+    const regraAprendida = {
+      competenciaOrigem: '2026-09',
+      tratamento: 'ICMS_ISENTO',
+      fundamento: 'Norma específica de teste',
+    };
+    mock('carregarRegrasClassificacao', {
+      servicos: new Map(),
+      isencoes: new Map([[chaveRegra, regraAprendida]]),
+    });
+    const automatica = await service['calcular']('empresa', '2026-10');
+    expect(automatica.itens).toEqual(revisada.itens);
+    expect(automatica.memoria_calculo.classificacao.mercadorias).toMatchObject([
+      {
+        regraAprendida,
+        revisao: null,
+        receita: '100.00',
+        tratamento: 'isenta',
+      },
+    ]);
     mock('carregarBeneficios', [
       { ...BENEFICIO_BA_2026, id: 'ba', versao: 1, atual: true },
     ]);
     const estadual = await service['calcular']('empresa', '2026-10');
     expect(estadual.memoria_calculo.pendencias).toEqual([]);
+    expect(
+      estadual.memoria_calculo.classificacao.mercadorias[0].regraAprendida,
+    ).toBeUndefined();
     expect(estadual.memoria_calculo.classificacao.basesIcms).toMatchObject({
       isenta: '200.00',
       st: '100.00',
@@ -1231,8 +1258,10 @@ describe('integração da receita do Simples entre atividade e RBT12', () => {
       cstPis: null,
       cstCofins: null,
     };
-    Object.defineProperty(service, 'carregarRegrasServicos', {
-      value: jest.fn().mockResolvedValue(new Map()),
+    Object.defineProperty(service, 'carregarRegrasClassificacao', {
+      value: jest
+        .fn()
+        .mockResolvedValue({ servicos: new Map(), isencoes: new Map() }),
     });
     Object.defineProperty(service, 'carregarLinhasReceitaPeriodo', {
       value: jest.fn().mockResolvedValue([
