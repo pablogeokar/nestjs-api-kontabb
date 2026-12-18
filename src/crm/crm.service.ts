@@ -8,17 +8,17 @@ import { MailService } from '../mail/mail.service';
 
 export const CLIENT_PROVISIONAL_PASSWORD = '123456';
 
-type WelcomeEmailFailureCode =
+type CrmEmailFailureCode =
   'CLIENTE_NAO_ENCONTRADO' | 'SEM_EMAIL' | 'ENVIO_FALHOU';
 
-export type WelcomeEmailResult =
-  { ok: true } | { ok: false; code: WelcomeEmailFailureCode };
+export type CrmEmailResult =
+  { ok: true } | { ok: false; code: CrmEmailFailureCode };
 
 export type OverdueEmailResult =
   | { ok: true; total: number }
   | {
       ok: false;
-      code: WelcomeEmailFailureCode | 'SEM_OBRIGACOES_VENCIDAS';
+      code: CrmEmailFailureCode | 'SEM_OBRIGACOES_VENCIDAS';
     };
 
 export interface OverdueBatchSummary {
@@ -49,6 +49,43 @@ export class CrmService {
     private readonly logger: AppLogger,
   ) {}
 
+  previaValidador() {
+    return this.mailService.buildValidatorEmail();
+  }
+
+  async enviarEmailValidador(input: {
+    clienteId: string;
+    requestId?: string;
+    actorUserId?: string;
+  }): Promise<CrmEmailResult> {
+    const context = {
+      requestId: input.requestId,
+      userId: input.actorUserId,
+      entityType: 'CLIENTE',
+      entityId: input.clienteId,
+      operation: 'crm_validator_email',
+    };
+    try {
+      const [cliente] = await this.database.db
+        .select({ emails: clientes.emails, suspenso: clientes.suspenso })
+        .from(clientes)
+        .where(eq(clientes.id, input.clienteId))
+        .limit(1);
+      if (!cliente) return { ok: false, code: 'CLIENTE_NAO_ENCONTRADO' };
+      const emails = [...new Set(cliente.emails.map((e) => e.trim()).filter(Boolean))];
+      if (cliente.suspenso || !emails.length) return { ok: false, code: 'SEM_EMAIL' };
+      if (!(await this.mailService.sendValidatorEmail(emails))) {
+        this.logger.warn('crm_validator_email_failed', context);
+        return { ok: false, code: 'ENVIO_FALHOU' };
+      }
+      this.logger.info('crm_validator_email_sent', context);
+      return { ok: true };
+    } catch (error) {
+      this.logger.error('crm_validator_email_failed', error, context);
+      return { ok: false, code: 'ENVIO_FALHOU' };
+    }
+  }
+
   /**
    * Reenvia o e-mail de boas-vindas a partir do identificador do cliente.
    * Usado pelo endpoint administrativo.
@@ -58,7 +95,7 @@ export class CrmService {
     requestId?: string;
     actorUserId?: string;
     provisionalPassword?: string;
-  }): Promise<WelcomeEmailResult> {
+  }): Promise<CrmEmailResult> {
     try {
       const rows = await this.database.db
         .select({
@@ -263,7 +300,7 @@ export class CrmService {
    */
   async enviarEmailBoasVindasParaDados(
     input: WelcomeEmailClientData,
-  ): Promise<WelcomeEmailResult> {
+  ): Promise<CrmEmailResult> {
     const emails = input.emails.map((email) => email.trim()).filter(Boolean);
 
     // Nesta v1, cliente suspenso compartilha SEM_EMAIL para não expor um novo
