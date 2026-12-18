@@ -6,6 +6,7 @@ import {
   eq,
   gte,
   ilike,
+  inArray,
   isNull,
   lt,
   ne,
@@ -1089,6 +1090,281 @@ export class GuiasService {
     }
 
     return { ok: true as const };
+  }
+
+  // ─── Reverse payment (estorno) ───
+  /**
+   * Desfaz a baixa de uma guia paga: volta o status para PENDENTE, remove a
+   * referência ao comprovante (o arquivo sai do storage via fila de limpeza),
+   * estorna na trilha fiscal os pagamentos gerados por esta guia e avisa o
+   * cliente por e-mail (melhor esforço, fora da transação).
+   */
+  async reversePayment(input: {
+    requestId?: string;
+    guiaId: string;
+    userId: string;
+    impersonatedBy?: string;
+    reason: string;
+  }) {
+    const autoria = autoriaUsuario({
+      id: input.userId,
+      impersonatedBy: input.impersonatedBy,
+    });
+
+    let outcome:
+      | { ok: false; code: 'NOT_FOUND' | 'NOT_PAID' }
+      | {
+          ok: true;
+          jobIds: string[];
+          hadReceipt: boolean;
+          guia: {
+            tipo: string;
+            periodo: string;
+            vencimento: string | null;
+            valor: string | null;
+            numeroParcelamento: string | null;
+          };
+          client: {
+            razaoSocial: string;
+            emails: string[] | null;
+            suspenso: boolean;
+          };
+        };
+
+    try {
+      outcome = await this.database.db.transaction(async (tx) => {
+        const [guia] = await tx
+          .select({
+            id: guias.id,
+            clienteId: guias.clienteId,
+            status: guias.status,
+            tipo: guias.tipo,
+            periodo: guias.periodo,
+            vencimento: guias.vencimento,
+            valor: guias.valor,
+            numeroParcelamento: guias.numeroParcelamento,
+            comprovanteKey: guias.comprovanteKey,
+            pagoEm: guias.pagoEm,
+            razaoSocial: clientes.razaoSocial,
+            emails: clientes.emails,
+            suspenso: clientes.suspenso,
+          })
+          .from(guias)
+          .innerJoin(clientes, eq(clientes.id, guias.clienteId))
+          .where(eq(guias.id, input.guiaId))
+          .limit(1)
+          .for('update', { of: guias });
+        if (!guia) return { ok: false as const, code: 'NOT_FOUND' as const };
+        if (guia.status !== 'PAGO') {
+          return { ok: false as const, code: 'NOT_PAID' as const };
+        }
+
+        await tx
+          .update(guias)
+          .set({
+            status: 'PENDENTE',
+            pagoEm: null,
+            pagamentoConfirmadoPor: null,
+            observacaoPagamento: null,
+            comprovanteKey: null,
+          })
+          .where(and(eq(guias.id, guia.id), eq(guias.status, 'PAGO')));
+
+        // Trilha fiscal: o evento original é imutável; acrescenta-se um
+        // ESTORNO para cada pagamento desta guia ainda não revertido.
+        const [guiaFiscal] = await tx
+          .select({
+            id: fiscalApuracoesGuias.id,
+            fechamentoId: fiscalApuracoesGuias.fechamentoId,
+            cancelada: fiscalApuracoesGuias.cancelada,
+            valorTotal: fiscalApuracoesGuias.valorTotal,
+            statusPagamento: fiscalApuracoesGuias.statusPagamento,
+          })
+          .from(fiscalApuracoesGuias)
+          .where(eq(fiscalApuracoesGuias.guiaUploadId, guia.id))
+          .limit(1);
+
+        let fiscalStatusReverted = false;
+        if (guiaFiscal && !guiaFiscal.cancelada) {
+          const eventos = await tx
+            .select({
+              id: fiscalPagamentosEventos.id,
+              tipo: fiscalPagamentosEventos.tipo,
+              valor: fiscalPagamentosEventos.valor,
+              sinal: fiscalPagamentosEventos.sinal,
+              documentoExterno: fiscalPagamentosEventos.documentoExterno,
+              comprovanteKey: fiscalPagamentosEventos.comprovanteKey,
+              eventoEstornadoId: fiscalPagamentosEventos.eventoEstornadoId,
+            })
+            .from(fiscalPagamentosEventos)
+            .where(eq(fiscalPagamentosEventos.guiaId, guiaFiscal.id));
+
+          const jaEstornados = new Set(
+            eventos
+              .filter((evento) => evento.tipo === 'ESTORNO')
+              .map((evento) => evento.eventoEstornadoId),
+          );
+          const origemGuia = `guia-upload:${guia.id}`;
+          const reverter = eventos.filter(
+            (evento) =>
+              evento.tipo !== 'ESTORNO' &&
+              evento.documentoExterno === origemGuia &&
+              !jaEstornados.has(evento.id),
+          );
+          const novosEstornos = reverter.map((evento) => ({
+            clienteId: guia.clienteId,
+            guiaId: guiaFiscal.id,
+            fechamentoId: guiaFiscal.fechamentoId,
+            tipo: 'ESTORNO' as const,
+            origem: 'MANUAL' as const,
+            valor: evento.valor,
+            sinal: -1,
+            dataEvento: getBahiaDate(),
+            eventoEstornadoId: evento.id,
+            documentoExterno: `${origemGuia}:estorno`,
+            observacao: input.reason,
+            autoria,
+          }));
+          if (novosEstornos.length > 0) {
+            await tx.insert(fiscalPagamentosEventos).values(novosEstornos);
+          }
+
+          // O comprovante foi excluído: limpa a chave dos eventos originais.
+          // O CHECK de evidência exige comprovante ou declaração manual, então
+          // o evento passa a constar como declaração manual.
+          const comComprovante = reverter
+            .filter((evento) => evento.comprovanteKey !== null)
+            .map((evento) => evento.id);
+          if (comComprovante.length > 0) {
+            await tx
+              .update(fiscalPagamentosEventos)
+              .set({
+                comprovanteKey: null,
+                declaracaoManual: true,
+                atualizadoEm: new Date(),
+              })
+              .where(inArray(fiscalPagamentosEventos.id, comComprovante));
+          }
+
+          const trilha: EventoPagamentoTrilha[] = [
+            ...eventos.map((evento) => ({
+              tipo: evento.tipo as
+                'PAGAMENTO' | 'PAGAMENTO_PARCIAL' | 'ESTORNO',
+              valor: evento.valor,
+              sinal: (evento.sinal === -1 ? -1 : 1) as 1 | -1,
+            })),
+            ...novosEstornos.map((evento) => ({
+              tipo: 'ESTORNO' as const,
+              valor: evento.valor,
+              sinal: -1 as const,
+            })),
+          ];
+          const saldo = projetarSaldoObrigacao(guiaFiscal.valorTotal, trilha);
+          if (!saldo.quitada && guiaFiscal.statusPagamento === 'PAGO') {
+            await tx
+              .update(fiscalApuracoesGuias)
+              .set({ statusPagamento: 'PENDENTE', atualizadoEm: new Date() })
+              .where(eq(fiscalApuracoesGuias.id, guiaFiscal.id));
+            fiscalStatusReverted = true;
+          }
+        }
+
+        let jobIds: string[] = [];
+        if (guia.comprovanteKey) {
+          const jobs = await tx.execute(sql`
+            INSERT INTO storage_cleanup_jobs (object_key, entidade_tipo, entidade_id)
+            VALUES (${guia.comprovanteKey}, 'GUIA', ${guia.id})
+            ON CONFLICT (object_key) DO NOTHING
+            RETURNING id
+          `);
+          jobIds = resultRows<{ id: string }>(jobs).map((row) =>
+            String(row.id),
+          );
+        }
+
+        await tx.insert(eventosAuditoria).values({
+          atorUserId: autoria.usuarioId,
+          acao: 'PAGAMENTO_ESTORNADO',
+          entidadeTipo: 'GUIA',
+          entidadeId: guia.id,
+          dados: {
+            clienteId: guia.clienteId,
+            usuarioRepresentadoId: autoria.usuarioRepresentadoId,
+            motivo: input.reason,
+            possuiComprovante: guia.comprovanteKey !== null,
+            statusAnterior: 'PAGO',
+            statusApos: 'PENDENTE',
+            fiscalRevertido: fiscalStatusReverted,
+          },
+        });
+
+        return {
+          ok: true as const,
+          jobIds,
+          hadReceipt: guia.comprovanteKey !== null,
+          guia: {
+            tipo: guia.tipo,
+            periodo: guia.periodo,
+            vencimento: guia.vencimento,
+            valor: guia.valor,
+            numeroParcelamento: guia.numeroParcelamento,
+          },
+          client: {
+            razaoSocial: guia.razaoSocial,
+            emails: guia.emails,
+            suspenso: guia.suspenso,
+          },
+        };
+      });
+    } catch (error) {
+      this.logger.error('payment_reversal_database_failed', error, {
+        requestId: input.requestId,
+        guiaId: input.guiaId,
+      });
+      return { ok: false as const, code: 'DATABASE_FAILED' as const };
+    }
+
+    if (!outcome.ok) return outcome;
+
+    let cleanupPending = 0;
+    if (outcome.jobIds.length > 0) {
+      try {
+        const cleanup = await this.storageCleanup.processJobs(outcome.jobIds, {
+          requestId: input.requestId,
+          userId: input.userId,
+          trigger: 'payment_reversal',
+        });
+        cleanupPending = cleanup.failed;
+      } catch (error) {
+        cleanupPending = outcome.jobIds.length;
+        this.logger.error('payment_reversal_cleanup_failed', error, {
+          requestId: input.requestId,
+          guiaId: input.guiaId,
+        });
+      }
+    }
+
+    // Clientes suspensos não recebem e-mails; a baixa já foi desfeita.
+    let notified = false;
+    if (!outcome.client.suspenso && outcome.client.emails?.length) {
+      try {
+        notified = await this.mail.sendPagamentoEstornadoEmail({
+          to: outcome.client.emails,
+          clientName: outcome.client.razaoSocial,
+          documentType: outcome.guia.tipo,
+          period: outcome.guia.periodo,
+          dueDate: outcome.guia.vencimento,
+          valor: outcome.guia.valor,
+          parcela: outcome.guia.numeroParcelamento,
+        });
+      } catch (error) {
+        this.logger.error('payment_reversal_notification_failed', error, {
+          requestId: input.requestId,
+        });
+      }
+    }
+
+    return { ok: true as const, notified, cleanupPending };
   }
 
   // ─── Notify guia ───

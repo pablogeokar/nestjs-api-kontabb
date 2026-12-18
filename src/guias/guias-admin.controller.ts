@@ -1,6 +1,7 @@
 import {
   BadGatewayException,
   BadRequestException,
+  Body,
   ConflictException,
   Controller,
   Delete,
@@ -16,6 +17,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiBody,
   ApiOperation,
   ApiParam,
   ApiQuery,
@@ -140,6 +142,72 @@ export class GuiasAdminController {
     return {
       success: true,
       message: 'Guia excluída com sucesso.',
+      cleanupPending: result.cleanupPending,
+    };
+  }
+
+  @Post(':id/estornar-pagamento')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Estornar pagamento',
+    description:
+      'Desfaz a baixa de uma guia paga: volta para PENDENTE, remove o comprovante associado e avisa o cliente por e-mail. Exige motivo (mín. 5 caracteres).',
+  })
+  @ApiParam({
+    name: 'id',
+    type: String,
+    format: 'uuid',
+    description: 'ID da guia',
+  })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['reason'],
+      properties: { reason: { type: 'string', minLength: 5, maxLength: 500 } },
+    },
+  })
+  @ApiResponse({ status: 200, description: 'Pagamento estornado.' })
+  @ApiResponse({
+    status: 400,
+    description: 'Guia não está paga ou motivo inválido.',
+  })
+  @ApiResponse({ status: 404, description: 'Guia não encontrada.' })
+  @ApiResponse({ status: 429, description: 'Rate limit excedido.' })
+  async reversePayment(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() body: { reason?: unknown },
+    @CurrentUser() currentUser: CurrentUserType,
+  ) {
+    await this.rateLimit.consume({
+      key: `guia-payment-reversal:${currentUser.id}`,
+      limit: 10,
+      windowMs: 60_000,
+    });
+    const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+    if (reason.length < 5 || reason.length > 500) {
+      throw new BadRequestException(
+        'Informe o motivo do estorno (5 a 500 caracteres).',
+      );
+    }
+
+    const result = await this.guiasService.reversePayment({
+      requestId: this.logger.generateRequestId(),
+      guiaId: id,
+      userId: currentUser.id,
+      impersonatedBy: currentUser.impersonatedBy,
+      reason,
+    });
+    if (!result.ok) {
+      if (result.code === 'NOT_FOUND')
+        throw new NotFoundException('Guia não encontrada.');
+      if (result.code === 'NOT_PAID')
+        throw new BadRequestException('Esta guia não está paga.');
+      throw new BadRequestException('Falha ao estornar o pagamento.');
+    }
+    return {
+      success: true,
+      message: 'Pagamento estornado. A guia voltou para pendente.',
+      notified: result.notified,
       cleanupPending: result.cleanupPending,
     };
   }
