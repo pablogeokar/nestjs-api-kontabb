@@ -23,6 +23,7 @@ function makeService(input: { rows: (typeof cliente)[]; sent?: boolean }) {
     },
   };
   const mailService = {
+    sendValidatorEmail: jest.fn().mockResolvedValue(input.sent ?? true),
     sendWelcomeEmail: jest.fn().mockResolvedValue(input.sent ?? true),
   };
   const logger = {
@@ -40,6 +41,35 @@ function makeService(input: { rows: (typeof cliente)[]; sent?: boolean }) {
     mailService,
   };
 }
+
+describe('CrmService - comunicado do validador', () => {
+  const input = { clienteId: cliente.clienteId };
+
+  it('envia somente para contatos distintos do cliente', async () => {
+    const { service, mailService } = makeService({
+      rows: [{ ...cliente, emails: [' ', ' a@example.org ', 'a@example.org', 'b@example.org'] }],
+    });
+    await expect(service.enviarEmailValidador(input)).resolves.toEqual({ ok: true });
+    expect(mailService.sendValidatorEmail).toHaveBeenCalledWith(['a@example.org', 'b@example.org']);
+  });
+
+  it.each([
+    { rows: [], code: 'CLIENTE_NAO_ENCONTRADO' },
+    { rows: [{ ...cliente, suspenso: true }], code: 'SEM_EMAIL' },
+    { rows: [{ ...cliente, emails: [' '] }], code: 'SEM_EMAIL' },
+  ])('bloqueia envio com $code', async ({ rows, code }) => {
+    const { service, mailService } = makeService({ rows });
+    await expect(service.enviarEmailValidador(input)).resolves.toEqual({ ok: false, code });
+    expect(mailService.sendValidatorEmail).not.toHaveBeenCalled();
+  });
+
+  it('informa a falha do provedor', async () => {
+    const { service } = makeService({ rows: [cliente], sent: false });
+    await expect(service.enviarEmailValidador(input)).resolves.toEqual({
+      ok: false, code: 'ENVIO_FALHOU',
+    });
+  });
+});
 
 describe('CrmService - e-mail de boas-vindas', () => {
   it('envia o e-mail com os dados do cliente encontrado', async () => {

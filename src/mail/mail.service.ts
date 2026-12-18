@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { AppLogger } from '../common/logger.service';
 import { OBLIGATION_TYPE_LABELS, type ObligationType } from '../common/types';
 import { MailLayoutService } from './mail-layout.service';
+import { validatorEmail } from './validator-email';
 
 interface SendEmailParams {
   to: string | string[];
@@ -1096,6 +1097,23 @@ export class MailService {
     `;
 
     return this.layout.wrap(bodyContent);
+  }
+
+  buildValidatorEmail() {
+    const { subject, text, body } = validatorEmail(
+      this.portalUrl.replace(/\/+$/, '') + '/#ibs-cbs',
+      this.emailAssetsBaseUrl.replace(/\/+$/, ''),
+    );
+    return { subject, text, html: this.layout.wrap(body) };
+  }
+
+  async sendValidatorEmail(to: string[]): Promise<boolean> {
+    if (!this.apiToken || !to.length) return false;
+    return this.sendEmail({
+      from: { email: this.senderEmail, name: this.senderName },
+      to: to.map((email) => ({ email })),
+      ...this.buildValidatorEmail(),
+    }, 'validator_email');
   }
 
   private emailAssetUrl(fileName: string): string {

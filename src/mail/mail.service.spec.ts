@@ -28,6 +28,34 @@ function makeService(configValues: Record<string, string | undefined>) {
   };
 }
 
+it('envia a mesma prévia do validador com o link e as quatro imagens', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true } as Response);
+  try {
+    const { service } = makeService({
+      APP_URL: 'https://app.kontabb.example/',
+      EMAIL_ASSETS_BASE_URL: 'https://assets.kontabb.example/',
+      MAILTRAP_API_TOKEN: 'mailtrap-token',
+    });
+    const preview = service.buildValidatorEmail();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(service.sendValidatorEmail(['a@example.org'])).resolves.toBe(true);
+    const payload = JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
+    expect(payload).toMatchObject({ ...preview, to: [{ email: 'a@example.org' }] });
+    expect(preview.html).toContain('href="https://app.kontabb.example/#ibs-cbs"');
+    expect(preview.text).toContain('https://app.kontabb.example/#ibs-cbs');
+    for (const asset of [
+      'email/validador_ibs_cbs.jpg',
+      'email/validador_ibs_cbs_busca.jpg',
+      'email/validador_ibs_cbs_resultado.jpg',
+      'mascote/mascote_kontabb_apresentando.png',
+    ]) {
+      expect(preview.html).toContain(`src="https://assets.kontabb.example/${asset}"`);
+    }
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
 describe('MailService - e-mail de boas-vindas', () => {
   it('não lança quando o Mailtrap não está configurado', async () => {
     const { service, logger } = makeService({

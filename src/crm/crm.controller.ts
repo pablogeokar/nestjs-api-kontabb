@@ -1,6 +1,7 @@
 import {
   BadGatewayException,
   Controller,
+  Get,
   NotFoundException,
   Param,
   ParseUUIDPipe,
@@ -22,6 +23,7 @@ import type { CurrentUser as CurrentUserType } from '../common/types';
 import { AppLogger } from '../common/logger.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { CrmService } from './crm.service';
+import type { CrmEmailResult } from './crm.service';
 
 @ApiTags('CRM (Admin)')
 @ApiBearerAuth('session-token')
@@ -34,6 +36,31 @@ export class CrmController {
     private readonly logger: AppLogger,
     private readonly rateLimit: RateLimitService,
   ) {}
+
+  @Get('validador-ibs-cbs/previa')
+  @ApiOperation({ summary: 'Visualizar comunicado do Validador de IBS e CBS' })
+  previaValidador() {
+    return this.crmService.previaValidador();
+  }
+
+  @Post('clientes/:clienteId/validador-ibs-cbs')
+  @ApiOperation({ summary: 'Apresentar o Validador de IBS e CBS ao cliente' })
+  async enviarEmailValidador(
+    @Param('clienteId', new ParseUUIDPipe({ version: '4' })) clienteId: string,
+    @CurrentUser() currentUser: CurrentUserType,
+  ) {
+    await this.rateLimit.consume({
+      key: `crm:validator-notice:${clienteId}`,
+      limit: 1,
+      windowMs: 60 * 60 * 1000,
+    });
+    const result = await this.crmService.enviarEmailValidador({
+      clienteId,
+      requestId: this.logger.generateRequestId(),
+      actorUserId: currentUser.id,
+    });
+    return this.emailResponse(result, 'sobre o validador de IBS e CBS');
+  }
 
   @Post('clientes/:clienteId/boas-vindas')
   @ApiOperation({
@@ -64,6 +91,10 @@ export class CrmController {
       actorUserId: currentUser.id,
     });
 
+    return this.emailResponse(result, 'de boas-vindas');
+  }
+
+  private emailResponse(result: CrmEmailResult, subject: string) {
     if (result.ok) return { success: true };
 
     switch (result.code) {
@@ -80,7 +111,7 @@ export class CrmController {
       case 'ENVIO_FALHOU':
         throw new BadGatewayException({
           code: result.code,
-          message: 'Não foi possível enviar o e-mail de boas-vindas.',
+          message: `Não foi possível enviar o e-mail ${subject}.`,
         });
     }
   }
