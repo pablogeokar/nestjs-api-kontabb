@@ -29,12 +29,33 @@ export function segregacaoMercadoriaSimples(
   cfop: string,
   item: {
     csosn: string | null;
+    cstIcms?: string | null;
+    ncm?: string | null;
+    codigoProduto?: string | null;
+    codigoBeneficioFiscal?: string | null;
     cstPis: string | null;
     cstCofins: string | null;
   },
 ) {
+  const cst = item.cstIcms?.slice(-2);
+  const st =
+    ['5405', '6405'].includes(cfop) || item.csosn === '500' || cst === '60';
+  // Benefício por faixa (103/203) ou indicação de isenção no XML.
+  // Não presumir isenção a partir de vBC zero, imunidade, não incidência ou cBenef isolado.
+  const indicio =
+    !st &&
+    (['103', '203'].includes(item.csosn ?? '') || cst === '40' || cst === '30')
+      ? {
+          produto: item.codigoProduto ?? '',
+          ncm: item.ncm ?? '',
+          beneficio: item.codigoBeneficioFiscal ?? '',
+          csosn: item.csosn ?? '',
+          cst: item.cstIcms ?? '',
+        }
+      : null;
   return {
-    st: ['5405', '6405'].includes(cfop) || item.csosn === '500',
+    st,
+    indicio,
     monofasico: item.cstPis === '04' || item.cstCofins === '04',
   };
 }
@@ -43,8 +64,10 @@ export function chaveMercadoriaSimples(
   anexo: string,
   st: boolean,
   monofasico: boolean,
+  indicio?: ReturnType<typeof segregacaoMercadoriaSimples>['indicio'],
 ) {
-  return `${anexo}:${st}:${monofasico}`;
+  const base = `${anexo}:${st}:${monofasico}`;
+  return indicio ? base + ':' + JSON.stringify(indicio) : base;
 }
 
 interface MovimentoDevolucao {

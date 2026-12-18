@@ -39,7 +39,9 @@ describe('SimplesNacionalRelatorioService', () => {
           classificacaoAnexo: 'CFOP_CNAE_LC116_FATOR_R',
         },
         memoria_calculo: {
-          motorVersao: 'simples-nacional@2',
+          motorVersao: 'simples-nacional@16',
+          assinaturaPartilha: 'teste',
+          classificacao: { servicos: [], mercadorias: [], basesIcms: {} },
           regimeCompetencia: true,
           receitaMesCompetencia: '20000.00',
           receitaMesDocumentos: '20000.00',

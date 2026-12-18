@@ -202,6 +202,28 @@ export class NfseTabelasService {
     };
   }
 
+  private itensLc116?: Set<string>;
+
+  possuiItemLc116(item: string) {
+    this.itensLc116 ??= new Set(
+      this.arquivo<ItemListaServico>('lista-servicos-nacional').itens.map(
+        (linha) => linha.item.replace('.', ''),
+      ),
+    );
+    return this.itensLc116.has(item);
+  }
+
+  /** Confere também serviços municipais que só informam o subitem da LC 116. */
+  correlacionaNbs(item: string, nacional: string, nbs: string) {
+    const subitem = `${item.slice(0, 2)}.${item.slice(2)}`;
+    const completo = nacional ? `${subitem}.${nacional.slice(4)}` : null;
+    return this.arquivo<ItemCorrelacao>('correlacao-servico').itens.some(
+      (linha) =>
+        (linha.item === subitem || linha.item === completo) &&
+        linha.nbs.includes(nbs),
+    );
+  }
+
   /**
    * Sugestões do Anexo VIII (correlação item LC 116 → NBS, cIndOp e
    * cClassTrib). Material oficial ainda em elaboração: serve de ponto de

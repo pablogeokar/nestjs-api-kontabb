@@ -129,7 +129,9 @@ export function renderSimplesNacionalPdf(input: {
     ['Receita bruta do mês', money(apuracao.receita_bruta_mes)],
     [
       apuracao.rbt12_proporcional ? 'RBT12 proporcionalizada (faixa)' : 'RBT12',
-      money(apuracao.rbt12),
+      apuracao.memoria_calculo.periodoBaseFatorR === 'INICIO_FIXO'
+        ? '1ª faixa inicial'
+        : money(apuracao.rbt12),
     ],
     ['Folha dos últimos 12 meses', money(apuracao.folha_salarios_12m)],
     ['Fator R', apuracao.fator_r ? percent(apuracao.fator_r) : 'Não aplicável'],
@@ -202,6 +204,16 @@ export function renderSimplesNacionalPdf(input: {
       `${beneficio.descricao}. Base para o limite: ${money(beneficio.baseReceita)}. Receita beneficiada: ${money(beneficio.receitaBeneficiada)}. Redução do ICMS: ${percent(beneficio.percentualReducao)}. Valor dispensado: ${money(beneficio.valorDispensado)}. ${beneficio.fundamentoLegal} No PGDAS-D: ICMS - ${beneficio.tipo === 'ISENCAO' ? 'Isenção' : 'Redução'}.`,
     );
   }
+  const classificacao = apuracao.memoria_calculo.classificacao as
+    { basesIcms?: Record<string, string> } | undefined;
+  const bases = classificacao?.basesIcms;
+  if (bases && Object.values(bases).some((v) => v !== '0.00')) {
+    infoBox(
+      document,
+      'Receitas de mercadorias para o ICMS',
+      `Com ICMS no DAS ${money(bases.tributada)} (inclui ${money(bases.revisao)} em revisão). Isentas ${money(bases.isenta)}. ICMS-ST ${money(bases.st)}. Fora do DAS por sublimite ${money(bases.foraDas)}. A receita isenta de ICMS permanece na receita bruta.`,
+    );
+  }
   let fatorRDetail = apuracao.fator_r
     ? `${percent(apuracao.fator_r)} — ${decimalCompare(apuracao.fator_r, '0.2800') >= 0 ? 'percentual igual ou superior a 28%; atividades sujeitas ao Fator R são enquadradas no Anexo III.' : 'percentual inferior a 28%; atividades sujeitas ao Fator R são enquadradas no Anexo V.'}`
     : 'Não se aplica às atividades classificadas nesta apuração.';
@@ -212,8 +224,10 @@ export function renderSimplesNacionalPdf(input: {
     typeof receitaBaseFatorR === 'string' &&
     typeof folhaBaseFatorR === 'string'
   ) {
-    fatorRDetail += ` Base: folha ${money(folhaBaseFatorR)} / receita real ${money(receitaBaseFatorR)} (${periodoBaseFatorR === 'MES_ABERTURA' ? 'mês de abertura' : 'meses anteriores ao PA'}).`;
+    fatorRDetail += ` Base: folha ${money(folhaBaseFatorR)} / receita real ${money(receitaBaseFatorR)} (${periodoBaseFatorR === 'MES_ABERTURA' ? 'mês de abertura' : periodoBaseFatorR === 'ANTERIORES_AO_MES_ANTERIOR' ? '12 meses anteriores ao mês anterior ao PA' : 'meses anteriores ao PA'}).`;
   }
+  if (apuracao.fator_r && periodoBaseFatorR === 'INICIO_FIXO')
+    fatorRDetail += ' Fator fixo nos dois primeiros meses de atividade.';
   infoBox(document, 'Critério do Fator R', fatorRDetail);
   if (apuracao.excedeu_sublimite) {
     infoBox(

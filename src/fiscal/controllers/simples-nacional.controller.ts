@@ -20,6 +20,7 @@ import type { CurrentUser as CurrentUserType } from '../../common/types';
 import { ClientesService } from '../../clientes/clientes.service';
 import {
   AdminCompetenciaSimplesDto,
+  ApurarSimplesDto,
   CompetenciaSimplesDto,
   FecharSimplesDto,
   HistoricoSimplesQueryDto,
@@ -214,8 +215,11 @@ export class AdminSimplesNacionalController {
 
   @Post('apurar')
   @ApiOperation({ summary: 'Calcula e grava uma versão de rascunho do DAS' })
-  async apurar(@Body() body: AdminCompetenciaSimplesDto) {
-    return { data: await this.service.apurar(body) };
+  async apurar(
+    @Body() body: ApurarSimplesDto,
+    @CurrentUser() user: CurrentUserType,
+  ) {
+    return { data: await this.service.apurar(body, user.id) };
   }
 
   @Post('fechar')

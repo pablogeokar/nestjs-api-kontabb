@@ -146,7 +146,7 @@ geração da EFD ICMS/IPI (SPED Fiscal). Endpoints de cliente em `/api/fiscal/*`
 | CT-e | `/api/fiscal/relatorios/d100`, `d190` | [Escrituração de CT-e](docs/fiscal-cte-escrituracao.md) |
 | Motor de regras e CFOP | `/api/fiscal/cfops*`, `/api/fiscal/regras*` | [Regras e catálogo](docs/fiscal-motor-de-regras-cfop.md) |
 | Apuração (CIAP/DIFAL/PIS-COFINS/guias) | `/api/fiscal/apuracao/*` | [Apuração multitributária](docs/fiscal-apuracao-multitributaria.md) |
-| Simples Nacional | `/api/fiscal/simples/*` | [Revisão da receita e precisão](docs/simples-revisao-receita-2026.md) |
+| Simples Nacional | `/api/fiscal/simples/*` | [Conferência de serviços e ICMS](docs/simples-conferencia.md), [Revisão da receita e precisão](docs/simples-revisao-receita-2026.md) |
 | Entrega e conciliação | `/api/fiscal/apuracao/entregas`, `/api/admin/fiscal/apuracao/entregas` | [Operação fiscal](docs/fiscal-entrega-conciliacao-operacao.md) |
 | SPED EFD ICMS/IPI | `/api/fiscal/sped/efd-icms-ipi/*` | [Guia da EFD](docs/fiscal-sped-efd-icms-ipi.md) |
 | DeSTDA (Simples Nacional) | `/api/fiscal/destda/*` | [Guia da DeSTDA](docs/fiscal-destda.md) |

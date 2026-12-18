@@ -8,6 +8,17 @@ function fixture(name: string) {
 }
 
 describe('parseNfseWebissXml', () => {
+  it('preserva cTribNac e NBS opcionais sem confundi-los com o código municipal', () => {
+    const xml = fixture('NFSe_2026000000197_LY43-SBWA.xml').replace(
+      '<ItemListaServico>',
+      '<CodigoTributacaoNacional>041601</CodigoTributacaoNacional><CodigoNBS>123019800</CodigoNBS><ItemListaServico>',
+    );
+    expect(parseNfseWebissXml(xml)?.nfseDados).toMatchObject({
+      codigoTributacaoNacional: '041601',
+      codigoNbs: '123019800',
+      itemListaServico: '0416',
+    });
+  });
   it.each([
     {
       arquivo: 'NFSe_2026000000196_2WRT-ZASA.xml',

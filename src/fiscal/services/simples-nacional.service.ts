@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   BadRequestException,
   ConflictException,
@@ -5,7 +7,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import {
   clientes,
@@ -61,7 +63,24 @@ import type {
   SalvarSublimiteSimplesDto,
 } from '../dto/simples-nacional.dto';
 
-const SIMPLES_MOTOR_VERSAO = 'simples-nacional@15';
+import { classificarServicoSimples } from './simples-servicos';
+import {
+  registrarPreferencia,
+  type PreferenciaServico,
+  type RegraAprendida,
+} from './simples-preferencias-servico';
+import {
+  registrarPreferenciaMercadoria,
+  type PreferenciaMercadoria,
+  type IsencaoAprendida,
+} from './simples-preferencias-mercadoria';
+import { ConferenciaSimples } from './simples-conferencia';
+import type {
+  ApurarSimplesDto,
+  RevisaoSimplesDto,
+} from '../dto/simples-nacional.dto';
+
+const SIMPLES_MOTOR_VERSAO = 'simples-nacional@16';
 // CFOP que classifica a receita do item: o CFOP ajustado manualmente na tela
 // prevalece; sem ajuste manual vale o CFOP original do XML.
 const cfopApuracaoItem = sql`(case when ${documentosFiscaisItens.cfopManual} then ${documentosFiscaisItens.cfop} else coalesce(${documentosFiscaisItens.cfopXml}, ${documentosFiscaisItens.cfop}) end)`;
@@ -72,6 +91,8 @@ const UFS_SIMPLES = new Set(
 );
 
 interface ReceitaAgrupada {
+  cfopMercadoria?: string | null;
+  indicio?: ReturnType<typeof segregacaoMercadoriaSimples>['indicio'];
   anexo: SimplesAnexo;
   segregacao: SimplesSegregacao;
   deducoes: Array<'ICMS' | 'ISS' | 'PIS' | 'COFINS'>;
@@ -206,7 +227,10 @@ export class SimplesNacionalService {
     competenciaFinal: string;
   }) {
     await this.buscarClienteSimples(input.clienteId);
-    const meses = mesesAnteriores(input.competenciaFinal, 12);
+    const meses = mesesAnteriores(
+      input.competenciaFinal,
+      input.competenciaFinal >= '2027-01' ? 13 : 12,
+    );
     const inicio = `${meses[0]}-01`;
     const fim = `${meses[meses.length - 1]}-01`;
     const devolucoes = await this.carregarDevolucoesAte(
@@ -485,8 +509,37 @@ export class SimplesNacionalService {
     return this.calcular(clienteId, competencia);
   }
 
-  async apurar(input: { clienteId: string; competencia: string }) {
-    const calculo = await this.calcular(input.clienteId, input.competencia);
+  async apurar(input: ApurarSimplesDto, actorUserId?: string) {
+    if (input.preferenciaServico && input.preferenciaMercadoria)
+      throw new BadRequestException('Altere uma regra por vez.');
+    if (
+      (input.preferenciaServico || input.preferenciaMercadoria) &&
+      input.versaoAnterior == null
+    )
+      throw new BadRequestException(
+        'Informe a versão da apuração para alterar a regra.',
+      );
+    if (input.revisoes?.length && !actorUserId)
+      throw new BadRequestException('Informe o responsável pela revisão.');
+    const calculo = await this.calcular(
+      input.clienteId,
+      input.competencia,
+      input.revisoes ?? [],
+    );
+    const preferenciaServico = input.preferenciaServico
+      ? registrarPreferencia(
+          input.preferenciaServico,
+          input.competencia,
+          calculo.memoria_calculo.classificacao.servicos,
+        )
+      : undefined;
+    const preferenciaMercadoria = input.preferenciaMercadoria
+      ? registrarPreferenciaMercadoria(
+          input.preferenciaMercadoria,
+          input.competencia,
+          calculo.memoria_calculo.classificacao.mercadorias,
+        )
+      : undefined;
     const competenciaDate = this.competencia(input.competencia);
     const apuracao = await this.database.db.transaction(
       async (tx) => {
@@ -504,6 +557,14 @@ export class SimplesNacionalService {
           )
           .orderBy(desc(fiscalSimplesApuracoes.versao))
           .limit(1);
+        if (
+          input.versaoAnterior != null &&
+          input.versaoAnterior !== (ultima?.versao ?? 0)
+        ) {
+          throw new ConflictException(
+            'A apuração já foi atualizada. Recarregue a página antes de revisar.',
+          );
+        }
         const versao = (ultima?.versao ?? 0) + 1;
         await tx
           .update(fiscalSimplesApuracoes)
@@ -535,7 +596,11 @@ export class SimplesNacionalService {
             status: 'RASCUNHO',
             corrente: false,
             origens: calculo.origens,
-            memoriaCalculo: calculo.memoria_calculo,
+            memoriaCalculo: {
+              ...calculo.memoria_calculo,
+              ...(preferenciaServico && { preferenciaServico }),
+              ...(preferenciaMercadoria && { preferenciaMercadoria }),
+            },
           })
           .returning();
         if (calculo.itens.length) {
@@ -554,6 +619,25 @@ export class SimplesNacionalService {
               tributosPartilhados: item.tributos_partilhados,
             })),
           );
+        }
+        if (input.revisoes?.length && actorUserId) {
+          await tx.insert(eventosAuditoria).values({
+            atorUserId: actorUserId,
+            acao: 'SIMPLES_CLASSIFICACAO_REVISADA',
+            entidadeTipo: 'FISCAL_SIMPLES_APURACAO',
+            entidadeId: apuracao.id,
+            dados: {
+              competencia: input.competencia,
+              quantidade: input.revisoes.length,
+              ...(input.preferenciaServico && {
+                preferenciaServico: input.preferenciaServico,
+              }),
+              ...(input.preferenciaMercadoria && {
+                preferenciaMercadoria: input.preferenciaMercadoria,
+              }),
+              versao,
+            },
+          });
         }
         return apuracao;
       },
@@ -633,6 +717,57 @@ export class SimplesNacionalService {
         message:
           'Revise as pendências da memória de cálculo antes de fechar a apuração do Simples Nacional.',
         pendencias,
+      });
+    }
+
+    // Reaplica somente as decisões deste rascunho. Uma nota alterada
+    // invalida sua chave e exige nova conferência, inclusive após reabertura.
+    const memoria = apuracaoInicial.memoriaCalculo;
+    const classificacao = memoria.classificacao as
+      | Omit<ReturnType<ConferenciaSimples['finalizar']>, 'pendencias'>
+      | undefined;
+    if (!classificacao)
+      throw new UnprocessableEntityException(
+        'Recalcule para conferir o enquadramento antes de fechar.',
+      );
+    const revisoes = [
+      ...classificacao.servicos,
+      ...classificacao.mercadorias,
+    ].flatMap((linha) => (linha.revisao ? [linha.revisao] : []));
+    const atual = await this.calcular(
+      input.clienteId,
+      input.competencia,
+      revisoes,
+    );
+    const bases = [
+      'folhaBaseFatorR',
+      'receitaBaseFatorR',
+      'periodoBaseFatorR',
+      'classificacao',
+      'sublimiteEstadual',
+      'impedidoIcmsIss',
+      'dataAberturaCnpj',
+      'receitaAnoAnterior',
+      'receitaAnoCorrente',
+      'receitaIssOutroMunicipio',
+      'beneficiosAssinatura',
+      'assinaturaPartilha',
+    ] as const;
+    if (
+      atual.memoria_calculo.pendencias.length ||
+      atual.tabela_id !== apuracaoInicial.tabelaId ||
+      atual.rbt12 !== apuracaoInicial.rbt12 ||
+      atual.fator_r !== apuracaoInicial.fatorR ||
+      atual.valor_total_das !== apuracaoInicial.valorTotalDas ||
+      bases.some(
+        (campo) =>
+          !isDeepStrictEqual(memoria[campo], atual.memoria_calculo[campo]),
+      )
+    ) {
+      throw new UnprocessableEntityException({
+        code: 'APURACAO_SIMPLES_BASE_ALTERADA',
+        message:
+          'As bases ou classificações mudaram. Recalcule e confira a apuração antes de fechar.',
       });
     }
 
@@ -752,7 +887,11 @@ export class SimplesNacionalService {
     return this.carregarResposta(fechada);
   }
 
-  private async calcular(clienteId: string, competencia: string) {
+  private async calcular(
+    clienteId: string,
+    competencia: string,
+    revisoes: RevisaoSimplesDto[] = [],
+  ) {
     const {
       competencia: competenciaDate,
       inicio,
@@ -775,6 +914,13 @@ export class SimplesNacionalService {
       competencia,
       cliente.regimeCompetencia,
     );
+    // Res. CGSN 190/2026, arts. 22 e 26 da Res. 140. Em 2027, a
+    // janela termina dois meses antes do PA. RBA continua no ano civil.
+    const novaJanela = competencia >= '2027-01';
+    const referencia = novaJanela
+      ? mesesAnteriores(competencia, 1)[0]
+      : competencia;
+    const mesesBase = mesesAnteriores(referencia, 12);
     const fimIso = fim.toISOString().slice(0, 10);
     const devolucoes = await this.carregarDevolucoesAte(clienteId, fimIso);
     const devolucoesMes = devolucoes.porMes.get(competencia);
@@ -808,6 +954,7 @@ export class SimplesNacionalService {
         fim,
         regimeCompetencia,
         abatimentosMes,
+        revisoes,
       ),
       regimeCompetencia
         ? Promise.resolve(null)
@@ -819,14 +966,14 @@ export class SimplesNacionalService {
           ),
       this.carregarFolha12m(
         clienteId,
-        competenciaDate,
+        `${referencia}-01`,
         cliente.dataAberturaCnpj,
       ),
       this.carregarSublimite(cliente.uf, competencia.slice(0, 4)),
       this.carregarAnexosCalculo(tabela.id),
       this.auditarReceitasPeriodo(
         clienteId,
-        `${mesesAnteriores(competencia, 12)[0]}-01`,
+        `${mesesBase[0]}-01`,
         fim.toISOString().slice(0, 10),
         competencia,
         regimeCompetencia,
@@ -844,7 +991,7 @@ export class SimplesNacionalService {
       receitasMensais.rows.map((row) => [row.mes, row.receita]),
     );
     const mesAbertura = cliente.dataAberturaCnpj?.slice(0, 7);
-    const anteriores = mesesAnteriores(competencia, 12).map((mes) =>
+    const anteriores = mesesBase.map((mes) =>
       mesAbertura && mes < mesAbertura
         ? '0.00'
         : (receitasPorMes.get(mes) ?? '0.00'),
@@ -858,11 +1005,18 @@ export class SimplesNacionalService {
         competencia,
       ),
     );
-    const rbt = this.calculador.calcularRbt12({
-      receitasAnteriores: anteriores,
-      mesesAnteriores: quantidadeMesesAnteriores,
-      receitaPrimeiroMes: receitaMesCompetencia,
-    });
+    const inicioFixo = novaJanela && quantidadeMesesAnteriores < 2;
+    const rbt = inicioFixo
+      ? {
+          rbt12: '0.00',
+          proporcional: false,
+          origem: 'PRIMEIRA_FAIXA_DOIS_PRIMEIROS_MESES',
+        }
+      : this.calculador.calcularRbt12({
+          receitasAnteriores: anteriores,
+          mesesAnteriores: quantidadeMesesAnteriores - Number(novaJanela),
+          receitaPrimeiroMes: receitaMesCompetencia,
+        });
     // A anualização define faixa/alíquota. O Fator R usa a receita real
     // dos mesmos meses da folha, inclusive nos primeiros 12 meses de atividade.
     const receitaBruta12mReal = fromScaledInteger(
@@ -877,16 +1031,18 @@ export class SimplesNacionalService {
     const fatorR = receitasAtividade.grupos.some(
       (grupo) => grupo.anexo === 'ANEXO_V',
     )
-      ? this.calculador.calcularFatorR(
-          folha.valor,
-          receitaBruta12mReal,
-          quantidadeMesesAnteriores === 0
-            ? {
-                folhaMes: folhaMes.valor,
-                receitaMes: receitaMesCompetencia,
-              }
-            : undefined,
-        )
+      ? inicioFixo
+        ? '0.2800'
+        : this.calculador.calcularFatorR(
+            folha.valor,
+            receitaBruta12mReal,
+            quantidadeMesesAnteriores === 0
+              ? {
+                  folhaMes: folhaMes.valor,
+                  receitaMes: receitaMesCompetencia,
+                }
+              : undefined,
+          )
       : null;
     const anoAtual = competencia.slice(0, 4);
     const anoAnterior = String(Number(anoAtual) - 1);
@@ -916,28 +1072,22 @@ export class SimplesNacionalService {
     const beneficios = await this.carregarBeneficios(cliente.uf);
     const beneficiosAplicados: BeneficioIcmsAplicado[] = [];
     const calculados: SimplesItemCalculoResult[] = [];
+    const conferencia =
+      receitasAtividade.conferencia ??
+      new ConferenciaSimples(clienteId, competencia);
+    // Abater devoluções por produto antes de juntar bases com a mesma
+    // tributação. Arredondar por produto geraria diferenças de centavos.
+    const consolidados = new Map<
+      string,
+      ReceitaAgrupada & {
+        beneficio: ReturnType<typeof resolverBeneficioSimples>;
+      }
+    >();
     for (const receita of receitasAtividade.grupos) {
       const anexo =
         receita.anexo === 'ANEXO_V'
           ? this.calculador.resolverAnexoFatorR(fatorR)
           : receita.anexo;
-      const faixas = anexos.get(anexo);
-      if (!faixas)
-        throw new UnprocessableEntityException(
-          `Tabela do ${anexo} não encontrada.`,
-        );
-      const faixa = this.calculador.selecionarFaixa(rbt.rbt12, faixas);
-      const faixasIcmsTransporte = receita.transporteCte
-        ? anexos.get('ANEXO_I')
-        : undefined;
-      if (receita.transporteCte && !faixasIcmsTransporte) {
-        throw new UnprocessableEntityException(
-          'Tabela do Anexo I necessária para o ICMS do transporte não encontrada.',
-        );
-      }
-      const faixaIcmsTransporte = faixasIcmsTransporte
-        ? this.calculador.selecionarFaixa(rbt.rbt12, faixasIcmsTransporte)
-        : undefined;
       const atividadeBeneficio =
         anexo === 'ANEXO_I' || anexo === 'ANEXO_II' ? anexo : null;
       const beneficio =
@@ -960,6 +1110,71 @@ export class SimplesNacionalService {
               atividadeBeneficio,
             )
           : null;
+
+      const grupo = { ...receita, anexo, beneficio };
+      if (atividadeBeneficio) {
+        const st = receita.segregacao === 'ICMS_ST';
+        const situacao = conferencia.mercadoria(
+          receita.indicio,
+          anexo,
+          receita.deducoes.includes('PIS'),
+          cliente.uf,
+          receita.receita,
+          st
+            ? 'st'
+            : excedeuSublimite
+              ? 'foraDas'
+              : beneficio?.tipo === 'ISENCAO'
+                ? 'isenta'
+                : 'tributada',
+          beneficio ? beneficio.codigo + ' v' + beneficio.versao : null,
+          receita.cfopMercadoria ?? null,
+        );
+        if (situacao === 'isenta' && beneficio?.tipo !== 'ISENCAO') {
+          grupo.beneficio = null;
+          grupo.deducoes = [...receita.deducoes, 'ICMS'];
+          grupo.segregacao = 'ICMS_ISENTO';
+        }
+      }
+      const chave = JSON.stringify([
+        receita.anexo,
+        grupo.segregacao,
+        grupo.deducoes,
+        grupo.issOutroMunicipio,
+        grupo.transporteCte,
+        grupo.beneficio?.id,
+      ]);
+      const existente = consolidados.get(chave);
+      if (existente) existente.receita += grupo.receita;
+      else consolidados.set(chave, grupo);
+    }
+    const { pendencias: pendenciasClassificacao, ...classificacao } =
+      conferencia.finalizar((regra) =>
+        regra === 'FATOR_R'
+          ? this.calculador.resolverAnexoFatorR(fatorR)
+          : regra,
+      );
+    for (const receita of consolidados.values()) {
+      const { anexo, beneficio } = receita;
+      const faixas = anexos.get(anexo);
+      if (!faixas)
+        throw new UnprocessableEntityException(
+          `Tabela do ${anexo} não encontrada.`,
+        );
+      const faixa = this.calculador.selecionarFaixa(rbt.rbt12, faixas);
+      const faixasIcmsTransporte = receita.transporteCte
+        ? anexos.get('ANEXO_I')
+        : undefined;
+      if (receita.transporteCte && !faixasIcmsTransporte) {
+        throw new UnprocessableEntityException(
+          'Tabela do Anexo I necessária para o ICMS do transporte não encontrada.',
+        );
+      }
+      const faixaIcmsTransporte = faixasIcmsTransporte
+        ? this.calculador.selecionarFaixa(rbt.rbt12, faixasIcmsTransporte)
+        : undefined;
+      const atividadeBeneficio =
+        anexo === 'ANEXO_I' || anexo === 'ANEXO_II' ? anexo : null;
       const resultado = this.calculador.calcularItem({
         anexo,
         receita: fromScaledInteger(receita.receita),
@@ -997,10 +1212,11 @@ export class SimplesNacionalService {
     );
     const pendencias = [
       ...receitasAtividade.pendencias,
+      ...pendenciasClassificacao,
       ...auditoriaReceitas.pendencias,
     ];
     const pendenciasDevolucao: Record<string, DocumentoDevolucaoPendente> = {};
-    const inicioAuditoria = `${anoAnterior}-01`;
+    const inicioAuditoria = [`${anoAnterior}-01`, mesesBase[0]].sort()[0];
     for (const [mes, ocorrencia] of devolucoes.ocorrencias) {
       if (mes >= inicioAuditoria && !receitasMensais.mesesManuais.has(mes)) {
         for (const [mensagem, documento] of ocorrencia.pendencias) {
@@ -1073,9 +1289,14 @@ export class SimplesNacionalService {
         receita: regimeCompetencia
           ? 'ITENS_DE_VENDA_SERVICO_E_CTE_POR_COMPETENCIA'
           : 'ITENS_DE_VENDA_SERVICO_E_CTE_NFSE_POR_EMISSAO',
-        folha: quantidadeMesesAnteriores === 0 ? folhaMes.origem : folha.origem,
+        folha: inicioFixo
+          ? 'FATOR_FIXO_INICIO_ATIVIDADE'
+          : quantidadeMesesAnteriores === 0
+            ? folhaMes.origem
+            : folha.origem,
         sublimite: `${sublimite.origem}:${situacaoSublimite.motivo}`,
-        classificacaoAnexo: 'CFOP_CNAE_LC116_FATOR_R_TRANSPORTE_CTE',
+        classificacaoAnexo:
+          'CFOP_CTRIBNAC_NBS_LC116_CNAE_FATOR_R_TRANSPORTE_CTE',
       },
       memoria_calculo: {
         motorVersao: SIMPLES_MOTOR_VERSAO,
@@ -1085,11 +1306,26 @@ export class SimplesNacionalService {
         receitaClassificada,
         beneficiosAssinatura: assinaturaBeneficios(beneficios),
         beneficiosIcms: beneficiosAplicados,
+        classificacao,
+        assinaturaPartilha: createHash('sha256')
+          .update(
+            JSON.stringify(
+              calculados.map((item) => JSON.stringify(item)).sort(),
+            ),
+          )
+          .digest('hex'),
         receitaBruta12mReal,
-        receitaBaseFatorR: fatorR !== null ? receitaBaseFatorR : null,
-        folhaBaseFatorR: fatorR !== null ? folhaBaseFatorR : null,
-        periodoBaseFatorR:
-          quantidadeMesesAnteriores === 0 ? 'MES_ABERTURA' : 'MESES_ANTERIORES',
+        receitaBaseFatorR:
+          fatorR !== null && !inicioFixo ? receitaBaseFatorR : null,
+        folhaBaseFatorR:
+          fatorR !== null && !inicioFixo ? folhaBaseFatorR : null,
+        periodoBaseFatorR: inicioFixo
+          ? 'INICIO_FIXO'
+          : novaJanela
+            ? 'ANTERIORES_AO_MES_ANTERIOR'
+            : quantidadeMesesAnteriores === 0
+              ? 'MES_ABERTURA'
+              : 'MESES_ANTERIORES',
         mesesAnterioresAtividade: quantidadeMesesAnteriores,
         devolucoesDoMes: fromScaledInteger(
           devolucoes.ocorrencias.get(competencia)?.valor ?? 0n,
@@ -1101,7 +1337,7 @@ export class SimplesNacionalService {
           devolucoesMes?.saldo ?? 0n,
         ),
         folhaMesPrimeiroPeriodo:
-          fatorR !== null && quantidadeMesesAnteriores === 0
+          fatorR !== null && !inicioFixo && quantidadeMesesAnteriores === 0
             ? folhaMes.valor
             : null,
         bonificacoesExcluidas: auditoriaReceitas.bonificacoesExcluidas,
@@ -1327,7 +1563,10 @@ export class SimplesNacionalService {
     competencia: string,
     abatimentosPorMes: AbatimentosPorMes,
   ) {
-    const inicio = `${Number(competencia.slice(0, 4)) - 1}-01-01`;
+    const inicio =
+      competencia >= '2027-01' && competencia.slice(5, 7) === '01'
+        ? `${Number(competencia.slice(0, 4)) - 2}-12-01`
+        : `${Number(competencia.slice(0, 4)) - 1}-01-01`;
     const automaticas = await this.carregarReceitasAutomaticasPeriodo(
       clienteId,
       inicio,
@@ -1458,6 +1697,9 @@ export class SimplesNacionalService {
         codigoProduto: documentosFiscaisItens.codigoProduto,
         cfop: documentosFiscaisItens.cfop,
         csosn: documentosFiscaisItens.csosnIcms,
+        cstIcms: documentosFiscaisItens.cstIcms,
+        ncm: documentosFiscaisItens.ncm,
+        codigoBeneficioFiscal: documentosFiscaisItens.codigoBeneficioFiscal,
         cstPis: documentosFiscaisItens.cstPis,
         cstCofins: documentosFiscaisItens.cstCofins,
         bruto: documentosFiscaisItens.valorBrutoProduto,
@@ -1629,8 +1871,11 @@ export class SimplesNacionalService {
       ) {
         // A NF-e própria pode trazer a tributação mesmo quando a venda antiga
         // ainda não está no acervo. A NF-e do cliente usa códigos dele.
-        const { st, monofasico } = segregacaoMercadoriaSimples(cfop, entrada);
-        grupo = chaveMercadoriaSimples(anexo, st, monofasico);
+        const { st, monofasico, indicio } = segregacaoMercadoriaSimples(
+          cfop,
+          entrada,
+        );
+        grupo = chaveMercadoriaSimples(anexo, st, monofasico, indicio);
         origem = 'CFOP_NFE_PROPRIA';
         if (!referencia.length && entrada.tpNfXml === '0') {
           // O código de produto é comparável somente nas NF-e da própria
@@ -1717,6 +1962,9 @@ export class SimplesNacionalService {
         indTotal: documentosFiscaisItens.indTotal,
         cfop: sql<string | null>`${cfopApuracaoItem}`,
         csosn: documentosFiscaisItens.csosnIcms,
+        cstIcms: documentosFiscaisItens.cstIcms,
+        ncm: documentosFiscaisItens.ncm,
+        codigoBeneficioFiscal: documentosFiscaisItens.codigoBeneficioFiscal,
         cstPis: documentosFiscaisItens.cstPis,
         cstCofins: documentosFiscaisItens.cstCofins,
       })
@@ -1733,18 +1981,64 @@ export class SimplesNacionalService {
       );
   }
 
+  private async carregarRegrasClassificacao(clienteId: string, inicio: string) {
+    // Cada ação expressa pertence à sua versão, mesmo após um recálculo
+    // ou uma revisão avulsa. A remoção anula todas as decisões anteriores.
+    const a = fiscalSimplesApuracoes;
+    const historico = await this.database.db
+      .select({
+        servico: sql<PreferenciaServico | null>`${a.memoriaCalculo} -> 'preferenciaServico'`,
+        mercadoria: sql<PreferenciaMercadoria | null>`${a.memoriaCalculo} -> 'preferenciaMercadoria'`,
+      })
+      .from(a)
+      .where(
+        and(
+          eq(a.clienteId, clienteId),
+          lt(a.competencia, inicio),
+          sql`${a.memoriaCalculo} ?| array['preferenciaServico','preferenciaMercadoria']`,
+        ),
+      )
+      .orderBy(asc(a.competencia), asc(a.versao));
+    const servicos = new Map<string, RegraAprendida>();
+    const isencoes = new Map<string, IsencaoAprendida>();
+    for (const { servico, mercadoria } of historico) {
+      if (servico?.regra) servicos.set(servico.identidade, servico.regra);
+      else if (servico) servicos.delete(servico.identidade);
+      if (mercadoria?.regra)
+        isencoes.set(mercadoria.identidade, mercadoria.regra);
+      else if (mercadoria) isencoes.delete(mercadoria.identidade);
+    }
+    return { servicos, isencoes };
+  }
+
   private async carregarReceitasAtividade(
     clienteId: string,
     inicio: Date,
     fim: Date,
     regimeCompetencia = true,
     abatimentos?: Map<string, bigint>,
+    revisoes?: RevisaoSimplesDto[],
   ) {
+    const dataInicio = inicio.toISOString().slice(0, 10);
     const rows = await this.carregarLinhasReceitaPeriodo(
       clienteId,
-      inicio.toISOString().slice(0, 10),
+      dataInicio,
       fim.toISOString().slice(0, 10),
       regimeCompetencia,
+    );
+    const regras = rows.some(
+      (row) =>
+        row.tipoDocumento === 'NFSE' ||
+        segregacaoMercadoriaSimples(row.cfopXml ?? row.cfop ?? '', row).indicio,
+    )
+      ? await this.carregarRegrasClassificacao(clienteId, dataInicio)
+      : undefined;
+    const conferencia = new ConferenciaSimples(
+      clienteId,
+      dataInicio.slice(0, 7),
+      revisoes,
+      regras?.servicos,
+      regras?.isencoes,
     );
     const grupos = new Map<string, ReceitaAgrupada>();
     const pendencias = new Set<string>();
@@ -1786,18 +2080,23 @@ export class SimplesNacionalService {
           );
         }
       }
-      const anexo =
+      const regra =
         row.tipoDocumento === 'NFSE'
-          ? anexoPorServico(row.itemListaServico, row.cnae)
-          : row.tipoDocumento === 'CTE'
-            ? 'ANEXO_III'
-            : anexoPorCfop(cfop);
-      const mercadoria = segregacaoMercadoriaSimples(cfop, row);
-      const st =
-        mercadoria.st ||
-        (row.tipoDocumento === 'CTE' &&
-          ['060', '60'].includes(row.cstIcms ?? ''));
-      const monofasico = mercadoria.monofasico;
+          ? conferencia.servico(
+              classificarServicoSimples(row),
+              row.documentoId,
+              row.numeroDocumento,
+              receita,
+            )
+          : null;
+      const anexo: SimplesAnexo =
+        regra === 'FATOR_R'
+          ? 'ANEXO_V'
+          : (regra ??
+            (row.tipoDocumento === 'CTE' ? 'ANEXO_III' : anexoPorCfop(cfop)));
+      const { st, monofasico, indicio } = regra
+        ? { st: false, monofasico: false, indicio: null }
+        : segregacaoMercadoriaSimples(cfop, row);
       const segregacao: SimplesSegregacao = row.issRetido
         ? 'ISS_RETIDO'
         : st
@@ -1817,7 +2116,7 @@ export class SimplesNacionalService {
         row.municipioIncidencia !== row.municipioPrestador,
       );
       const transporteCte = row.tipoDocumento === 'CTE';
-      const key = `${anexo}:${segregacao}:${issOutroMunicipio ? 'OUTRO_MUNICIPIO' : 'LOCAL'}:${deducoes.join('+') || 'INTEGRAL'}:${transporteCte ? 'CTE' : 'GERAL'}`;
+      const key = `${anexo}:${segregacao}:${issOutroMunicipio ? 'OUTRO_MUNICIPIO' : 'LOCAL'}:${deducoes.join('+') || 'INTEGRAL'}:${transporteCte ? 'CTE' : 'GERAL'}:${indicio ? JSON.stringify(indicio) : ''}`;
       const atual = grupos.get(key) ?? {
         anexo,
         segregacao,
@@ -1826,6 +2125,12 @@ export class SimplesNacionalService {
         issOutroMunicipio,
         transporteCte,
       };
+      if (indicio) {
+        // Vendas com CFOPs diferentes no mesmo grupo precisam de conferência.
+        atual.cfopMercadoria =
+          !atual.indicio || atual.cfopMercadoria === cfop ? cfop : null;
+        atual.indicio = indicio;
+      }
       atual.receita += receita;
       grupos.set(key, atual);
     }
@@ -1844,6 +2149,7 @@ export class SimplesNacionalService {
           grupo.anexo,
           grupo.deducoes.includes('ICMS'),
           grupo.deducoes.includes('PIS'),
+          grupo.indicio,
         );
         const abatimento = abatimentos.get(chave);
         if (abatimento) {
@@ -1859,6 +2165,7 @@ export class SimplesNacionalService {
       }
     }
     return {
+      conferencia,
       grupos: [...grupos.values()],
       pendencias: [...pendencias],
       receitasTransportePorMunicipio: [...receitasTransportePorMunicipio]
@@ -1896,12 +2203,20 @@ export class SimplesNacionalService {
         cfop: documentosFiscaisItens.cfop,
         cfopXml: sql<string | null>`${cfopApuracaoItem}`,
         codigoMunicipioOrigem: sql<string | null>`null`,
+        codigoTributacaoNacional: sql<
+          string | null
+        >`${documentosFiscais.nfseDados}->>'codigoTributacaoNacional'`,
+        codigoNbs: sql<
+          string | null
+        >`${documentosFiscais.nfseDados}->>'codigoNbs'`,
         itemListaServico: documentosFiscaisItens.itemListaServico,
         cnae: documentosFiscaisItens.cnae,
         issRetido: documentosFiscaisItens.issRetido,
         municipioIncidencia: documentosFiscaisItens.municipioIncidencia,
         csosn: documentosFiscaisItens.csosnIcms,
         cstIcms: documentosFiscaisItens.cstIcms,
+        ncm: documentosFiscaisItens.ncm,
+        codigoBeneficioFiscal: documentosFiscaisItens.codigoBeneficioFiscal,
         cstPis: documentosFiscaisItens.cstPis,
         cstCofins: documentosFiscaisItens.cstCofins,
         revisaoNecessaria: sql<boolean>`false`,
@@ -1921,6 +2236,7 @@ export class SimplesNacionalService {
       .where(
         and(
           eq(documentosFiscaisItens.clienteId, clienteId),
+          eq(documentosFiscais.clienteId, clienteId),
           ne(documentosFiscais.tipoDocumento, 'CTE'),
           eq(documentosFiscaisItens.tipoOperacaoEscriturada, 'SAIDA'),
           eq(documentosFiscais.tipoOperacaoEscriturada, 'SAIDA'),
@@ -1993,6 +2309,11 @@ export class SimplesNacionalService {
       ...ctes.map((cte) => ({
         ...cte,
         municipioPrestador: null,
+        codigoTributacaoNacional: null,
+        codigoNbs: null,
+        ncm: null,
+        codigoBeneficioFiscal: null,
+        codigoProduto: null,
         itemListaServico: null,
         cnae: null,
         issRetido: false,
@@ -2545,8 +2866,8 @@ function chaveVendaDevolvida(
     return null;
   const anexo = anexoPorCfop(cfop);
   if (anexo !== 'ANEXO_I' && anexo !== 'ANEXO_II') return null;
-  const { st, monofasico } = segregacaoMercadoriaSimples(cfop, item);
-  return chaveMercadoriaSimples(anexo, st, monofasico);
+  const { st, monofasico, indicio } = segregacaoMercadoriaSimples(cfop, item);
+  return chaveMercadoriaSimples(anexo, st, monofasico, indicio);
 }
 
 /**
@@ -2558,66 +2879,8 @@ export function anexoPorServico(
   itemListaServico: string | null,
   cnae: string | null,
 ): SimplesAnexo {
-  const item = (itemListaServico ?? '').replace(/\D/g, '').padStart(4, '0');
-  const atividade = (cnae ?? '').replace(/\D/g, '');
-
-  const itensAnexoIv = new Set([
-    '0702',
-    '0704',
-    '0705',
-    '0710',
-    '1102',
-    '1714',
-  ]);
-  if (
-    itensAnexoIv.has(item) ||
-    /^(41|42|43|69117|8011|8012|8020|8111|8121|8122|8129)/.test(atividade)
-  ) {
-    return 'ANEXO_IV';
-  }
-
-  const itensFatorR = new Set([
-    '0101',
-    '0102',
-    '0103',
-    '0104',
-    '0105',
-    '0106',
-    '0107',
-    '0108',
-    '0401',
-    '0402',
-    '0403',
-    '0404',
-    '0405',
-    '0406',
-    '0407',
-    '0408',
-    '0409',
-    '0410',
-    '0411',
-    '0412',
-    '0413',
-    '0414',
-    '0415',
-    '0416',
-    '0417',
-    '0418',
-    '0419',
-    '0420',
-    '0501',
-    '0701',
-    '1701',
-    '1702',
-    '1703',
-  ]);
-  if (
-    itensFatorR.has(item) ||
-    /^(62|63|69|70|71|72|73|74|75|85|86|87|88)/.test(atividade)
-  ) {
-    return 'ANEXO_V';
-  }
-  return 'ANEXO_III';
+  const { regra } = classificarServicoSimples({ itemListaServico, cnae });
+  return regra === 'FATOR_R' ? 'ANEXO_V' : regra;
 }
 
 export function vencimentoDas(competencia: string): string {

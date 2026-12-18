@@ -56,6 +56,14 @@ function lerPdf(pdf: Buffer) {
 }
 
 describe('parser nacional e chave 1.02', () => {
+  it('preserva o código nacional completo e a NBS para a apuração', () => {
+    const nota = parseNfseNacionalXml(fixture);
+    expect(nota?.nfseDados).toMatchObject({
+      codigoTributacaoNacional: '140101',
+      codigoNbs: '101069000',
+      itemListaServico: '1401',
+    });
+  });
   it('aceita chave com código aleatório alfanumérico', () => {
     const original = /Id="NFS(\d{50})"/.exec(fixture)![1];
     const alfanumerica = `${original.slice(0, 45)}A1B2${original.slice(49)}`;
@@ -175,7 +183,7 @@ describe('DANFSe', () => {
         update: () => ({ set: persistir }),
       },
     };
-    const objetos = new Map([[emissao.nfseXmlKey, xml]]);
+    const objetos = new Map<string, Buffer>([[emissao.nfseXmlKey, xml]]);
     const storage = {
       download: jest.fn((chave: string) => objetos.get(chave)),
       uploadIfAbsent: jest.fn((chave: string, bytes: Buffer) => {
