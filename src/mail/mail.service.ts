@@ -94,6 +94,72 @@ export class MailService {
   }
 
   /**
+   * Avisa o cliente de que o pagamento de uma guia, antes baixado, foi
+   * estornado e que a guia voltou à lista de documentos pendentes. Melhor
+   * esforço; nunca inclui o motivo interno informado pela equipe.
+   */
+  async sendPagamentoEstornadoEmail(params: {
+    to: string | string[];
+    clientName: string;
+    documentType: string;
+    period: string;
+    dueDate?: string | null;
+    valor?: string | null;
+    parcela?: string | null;
+  }): Promise<boolean> {
+    if (!this.apiToken) {
+      this.logger.warn('mailtrap_not_configured', {
+        operation: 'pagamento_estornado',
+        result: 'skipped',
+      });
+      return false;
+    }
+    const recipients = (Array.isArray(params.to) ? params.to : [params.to])
+      .map((email) => email.trim())
+      .filter(Boolean)
+      .map((email) => ({ email }));
+    if (recipients.length === 0) return false;
+
+    const esc = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const documentLabel =
+      OBLIGATION_TYPE_LABELS[params.documentType as ObligationType] ||
+      params.documentType;
+    const vencimento = this.formatDueDate(params.dueDate);
+    const link = `${this.portalUrl.replace(/\/+$/, '')}/cliente`;
+    const linhas = [
+      `Documento: ${documentLabel}`,
+      `Competência: ${params.period}`,
+      `Vencimento: ${vencimento}`,
+      ...(params.valor
+        ? [`Valor: R$ ${this.formatCurrency(params.valor)}`]
+        : []),
+      ...(params.parcela ? [`Parcela: ${params.parcela}`] : []),
+    ];
+    const aviso =
+      'O pagamento anteriormente informado para a guia abaixo foi estornado pela contabilidade. A guia voltou para a lista de documentos pendentes e o comprovante associado, se houver, foi removido.';
+    const bodyContent = `
+      <p style="margin:0 0 16px;font-size:20px;font-weight:700;color:#0B1F3A;">Olá, ${esc(params.clientName)}</p>
+      <p style="margin:0 0 16px;color:#5F6B7A;line-height:1.6;">${esc(aviso)}</p>
+      <p style="margin:0 0 16px;color:#0B1F3A;line-height:1.8;">${linhas.map(esc).join('<br>')}</p>
+      <p style="margin:0 0 16px;color:#5F6B7A;line-height:1.6;">Caso o pagamento tenha sido realizado, informe-o novamente pelo painel, anexando o comprovante correto.</p>
+      <p style="margin:0;"><a href="${esc(link)}" style="font-size:15px;font-weight:600;color:#1456A3;text-decoration:none;">Acessar o painel</a></p>
+    `;
+    const payload = {
+      from: { email: this.senderEmail, name: this.senderName },
+      to: recipients,
+      subject: `Pagamento estornado · ${documentLabel} · Período ${params.period}`,
+      text: `Olá, ${params.clientName}\n\n${aviso}\n\n${linhas.join('\n')}\n\nCaso o pagamento tenha sido realizado, informe-o novamente pelo painel, anexando o comprovante correto.\n\nAcesse o painel: ${link}\n\nAviso: Nunca enviamos documentos em anexo por e-mail.\n\n—\nKontabb · Contabilidade Borges`,
+      html: this.layout.wrap(bodyContent),
+    };
+    return this.sendEmail(payload, 'pagamento_estornado');
+  }
+
+  /**
    * Avisa o cliente de que a fatura de prestação de serviços está disponível
    * para consulta na Área do Cliente (sem anexos).
    */
