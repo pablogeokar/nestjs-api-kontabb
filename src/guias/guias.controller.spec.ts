@@ -303,6 +303,18 @@ describe('GuiasController document access tracking', () => {
     return { controller, guiasService, rateLimit };
   }
 
+  it('não atribui a prévia da guia ao titular', async () => {
+    const { controller, guiasService } = createController();
+    guiasService.getAccessibleGuia.mockResolvedValue({
+      guia: { arquivoKey: 'guia.pdf' },
+      isStaff: false,
+      authorized: true,
+    });
+    guiasService.getSignedUrl.mockResolvedValue('https://storage.example/guia');
+    await controller.getSignedUrl(guiaId, { ...USER, impersonatedBy: 'staff' });
+    expect(guiasService.recordGuiaView).not.toHaveBeenCalled();
+  });
+
   it('persiste o acesso do cliente antes de devolver a URL da guia', async () => {
     const { controller, guiasService } = createController();
     guiasService.getAccessibleGuia.mockResolvedValue({

@@ -14,7 +14,7 @@ type Leitor = Pick<DbTransaction, 'select'>;
 /**
  * Decide, por conta, se o login passa por desafio. Staff: configuração
  * (piloto/enforce-all) OU habilitação presencial (`protecao_exigida_em`).
- * CLIENTE (só com CLIENTE_PROTECAO_HABILITADA): autenticador ativo segue o
+ * CLIENTE (independente de novas adesões): autenticador ativo segue o
  * desafio TOTP; empresa obrigatória sem autenticador cai na ativação.
  */
 @Injectable()
@@ -73,7 +73,7 @@ export class ProtecaoContaService {
       if (!exigida) return null;
       return dados.totp ? 'TOTP' : 'ATIVACAO_TOTP';
     }
-    if (role !== 'CLIENTE' || !this.devicePolicy.clienteProtecaoHabilitada) {
+    if (role !== 'CLIENTE') {
       return null;
     }
     const dados = await this.carregar(userId, leitor);

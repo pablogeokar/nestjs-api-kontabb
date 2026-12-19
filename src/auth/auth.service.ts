@@ -1,8 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import type { EstadoCliente } from './cliente-acesso';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { eq, and, or } from 'drizzle-orm';
+import { eq, and, or, gt } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { randomBytes } from 'crypto';
+import { randomBytes, scrypt, timingSafeEqual } from 'crypto';
 import type { Request } from 'express';
 import { DatabaseService } from '../database/database.service';
 import {
@@ -19,7 +20,11 @@ import { buildTrustedOrigins } from '../common/trusted-origins';
 import { sha256Hex } from './security-tokens';
 import type { SessionCredential } from './session-token.service';
 import { StaffDevicePolicyConfig } from './staff-device-policy.config';
-import { StaffSecurityService } from './staff-security.service';
+import {
+  StaffSecurityService,
+  RESET_PREFIX,
+  type DbTransaction,
+} from './staff-security.service';
 import {
   deviceSecretFor,
   evaluateSession,
@@ -55,22 +60,24 @@ export class AuthService {
   }
 
   /** Resolves the client identity used by an authenticated staff preview. */
-  async getClientPreviewUser(clientId: string): Promise<CurrentUser | null> {
+  async getClientPreviewUser(
+    clientId: string,
+  ): Promise<(CurrentUser & EstadoCliente) | null> {
     const [row] = await this.database.db
       .select({
         id: user.id,
         name: user.name,
         email: user.email,
         role: user.role,
+        suspenso: clientes.suspenso,
+        primeiroLogin: clientes.primeiroLogin,
       })
       .from(clientes)
       .innerJoin(user, eq(clientes.userId, user.id))
       .where(and(eq(clientes.id, clientId), eq(user.role, 'CLIENTE')))
       .limit(1);
 
-    return row
-      ? { id: row.id, name: row.name, email: row.email, role: 'CLIENTE' }
-      : null;
+    return row ? { ...row, role: 'CLIENTE' } : null;
   }
 
   /**
@@ -111,7 +118,6 @@ export class AuthService {
         ? deviceSecretFor(cookies, this.isProduction, row.userId)
         : null,
       enforced: row ? this.devicePolicy.isEnforced(row.userId) : false,
-      clienteProtecaoHabilitada: this.devicePolicy.clienteProtecaoHabilitada,
     });
     if (
       decision.ok &&
@@ -144,6 +150,8 @@ export class AuthService {
         totpAtivadoEm: usuariosSeguranca.totpAtivadoEm,
         exigidaEm: usuariosSeguranca.protecaoExigidaEm,
         empresaObrigatoria: clientes.protecaoObrigatoria,
+        suspenso: clientes.suspenso,
+        primeiroLogin: clientes.primeiroLogin,
         navId: navegadoresAutorizados.id,
         navUserId: navegadoresAutorizados.userId,
         navSegredoHash: navegadoresAutorizados.segredoHash,
@@ -190,7 +198,15 @@ export class AuthService {
       { token, transport: 'bearer', ambiguous: false },
       request,
     );
-    return decision.ok ? decision.user : null;
+    if (!decision.ok || decision.session.tipo === 'EXTENSAO') return null;
+    if (
+      decision.user.role === 'CLIENTE' &&
+      (!decision.cliente ||
+        decision.cliente.primeiroLogin ||
+        decision.cliente.suspenso)
+    )
+      return null;
+    return decision.user;
   }
 
   /**
@@ -205,6 +221,7 @@ export class AuthService {
     name: string;
     email: string;
     role: UserRole;
+    versaoSeguranca: number;
   } | null> {
     const result = await this.database.db
       .select({
@@ -213,12 +230,14 @@ export class AuthService {
         userEmail: user.email,
         userRole: user.role,
         password: account.password,
+        versao: usuariosSeguranca.versaoSeguranca,
       })
       .from(user)
       .innerJoin(
         account,
         and(eq(account.userId, user.id), eq(account.providerId, 'credential')),
       )
+      .leftJoin(usuariosSeguranca, eq(usuariosSeguranca.userId, user.id))
       .where(eq(user.email, email))
       .limit(1);
 
@@ -233,27 +252,36 @@ export class AuthService {
       name: row.userName,
       email: row.userEmail,
       role: row.userRole as UserRole,
+      versaoSeguranca: row.versao ?? 1,
     };
   }
 
   /**
    * Create a new session in the database.
    */
-  async createSession(input: {
-    id: string;
-    token: string;
-    userId: string;
-    expiresAt: Date;
-    ipAddress: string | null;
-    userAgent: string | null;
-  }): Promise<void> {
-    await this.database.db.insert(session).values({
-      id: input.id,
-      token: input.token,
-      userId: input.userId,
-      expiresAt: input.expiresAt,
-      ipAddress: input.ipAddress,
-      userAgent: input.userAgent,
+  async createSession(
+    input: {
+      id: string;
+      token: string;
+      userId: string;
+      expiresAt: Date;
+      ipAddress: string | null;
+      userAgent: string | null;
+    },
+    versaoEsperada: number,
+  ): Promise<void> {
+    await this.database.db.transaction(async (tx) => {
+      const estado = await this.staffSecurity.travar(tx, input.userId);
+      if (estado?.versaoSeguranca !== versaoEsperada)
+        throw new UnauthorizedException('Faça login novamente.');
+      await tx.insert(session).values(input);
+    });
+  }
+
+  async invalidateAccountAccess(tx: DbTransaction, userId: string) {
+    await this.staffSecurity.bumpVersion(tx, userId);
+    await this.staffSecurity.invalidateStaffSessions(tx, userId, {
+      revokeBrowsers: false,
     });
   }
 
@@ -301,23 +329,23 @@ export class AuthService {
     if (!valid) return { ok: false };
 
     const newHash = await this.hashPassword(input.newPassword);
-    await this.database.db.transaction(async (tx) => {
-      await tx
+    const oldHash = acc.password;
+    return this.database.db.transaction(async (tx) => {
+      const [updated] = await tx
         .update(account)
         .set({ password: newHash, updatedAt: new Date() })
         .where(
           and(
             eq(account.userId, input.userId),
             eq(account.providerId, 'credential'),
+            eq(account.password, oldHash),
           ),
-        );
-      // Mesma transação: sessões de tipos novos caem; TOTP e navegadores ficam.
-      await this.staffSecurity.bumpVersion(tx, input.userId);
-      await this.staffSecurity.invalidateStaffSessions(tx, input.userId, {
-        revokeBrowsers: false,
-      });
+        )
+        .returning({ id: account.id });
+      if (!updated) return { ok: false };
+      await this.invalidateAccountAccess(tx, input.userId);
+      return { ok: true };
     });
-    return { ok: true };
   }
 
   /**
@@ -327,7 +355,6 @@ export class AuthService {
    * Parameters: N=16384, r=16, p=1.
    */
   async hashPassword(password: string): Promise<string> {
-    const { scrypt, randomBytes } = await import('crypto');
     return new Promise((resolve, reject) => {
       const salt = randomBytes(16).toString('hex');
       scrypt(
@@ -362,7 +389,6 @@ export class AuthService {
     const salt = hash.slice(0, separatorIndex);
     const storedKey = hash.slice(separatorIndex + 1);
 
-    const { scrypt, timingSafeEqual } = await import('crypto');
     return new Promise((resolve, reject) => {
       scrypt(
         password.normalize('NFKC'),
@@ -394,97 +420,89 @@ export class AuthService {
     email: string,
   ): Promise<{ token: string; userId: string } | null> {
     const [existingUser] = await this.database.db
-      .select({ id: user.id })
+      .select({ id: user.id, role: user.role, suspenso: clientes.suspenso })
       .from(user)
+      .leftJoin(clientes, eq(clientes.userId, user.id))
       .where(eq(user.email, email))
       .limit(1);
 
-    if (!existingUser) return null;
+    if (
+      !existingUser ||
+      (existingUser.role === 'CLIENTE' && existingUser.suspenso !== false)
+    )
+      return null;
 
     const token = randomBytes(32).toString('base64url');
     const id = randomBytes(16).toString('hex');
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
-    // Delete any existing reset tokens for this email
+    const value = sha256Hex(token);
     await this.database.db
-      .delete(verification)
-      .where(eq(verification.identifier, `password-reset:${email}`));
-
-    // Create new token
-    await this.database.db.insert(verification).values({
-      id,
-      identifier: `password-reset:${email}`,
-      value: token,
-      expiresAt,
-    });
-
+      .insert(verification)
+      .values({
+        id,
+        identifier: RESET_PREFIX + existingUser.id,
+        value,
+        expiresAt,
+      })
+      .onConflictDoUpdate({
+        target: verification.identifier,
+        set: { value, expiresAt, updatedAt: new Date() },
+      });
     return { token, userId: existingUser.id };
   }
 
-  /**
-   * Reset password using a valid reset token.
-   * Deletes the token after use.
-   */
+  /** Leitura barata antes do scrypt. O DELETE condicional decide o único vencedor. */
   async resetPasswordWithToken(
     token: string,
     newPassword: string,
   ): Promise<{ ok: boolean; userId?: string }> {
-    const now = new Date();
+    const digest = sha256Hex(token);
     const [record] = await this.database.db
-      .select({
-        id: verification.id,
-        identifier: verification.identifier,
-        expiresAt: verification.expiresAt,
-      })
+      .select({ identifier: verification.identifier })
       .from(verification)
-      .where(eq(verification.value, token))
+      .where(
+        and(
+          eq(verification.value, digest),
+          gt(verification.expiresAt, new Date()),
+        ),
+      )
       .limit(1);
-
-    if (!record) return { ok: false };
-
-    // Check expiration
-    if (record.expiresAt < now) {
-      await this.database.db
+    if (!record?.identifier.startsWith(RESET_PREFIX)) return { ok: false };
+    const userId = record.identifier.slice(RESET_PREFIX.length);
+    const password = await this.hashPassword(newPassword);
+    return this.database.db.transaction(async (tx) => {
+      const [credencial] = await tx
+        .select({ id: account.id })
+        .from(account)
+        .where(
+          and(eq(account.userId, userId), eq(account.providerId, 'credential')),
+        )
+        .for('update');
+      if (!credencial) return { ok: false };
+      const estado = await this.staffSecurity.travar(tx, userId);
+      if (!estado) return { ok: false };
+      const [consumido] = await tx
         .delete(verification)
-        .where(eq(verification.id, record.id));
-      return { ok: false };
-    }
-
-    // Extract email from identifier (format: "password-reset:email@example.com")
-    const prefix = 'password-reset:';
-    if (!record.identifier.startsWith(prefix)) return { ok: false };
-    const email = record.identifier.slice(prefix.length);
-
-    // Find the user
-    const [existingUser] = await this.database.db
-      .select({ id: user.id })
-      .from(user)
-      .where(eq(user.email, email))
-      .limit(1);
-
-    if (!existingUser) return { ok: false };
-
-    // Update password
-    const newHash = await this.hashPassword(newPassword);
-    await this.database.db.transaction(async (tx) => {
-      await tx
-        .update(account)
-        .set({ password: newHash, updatedAt: new Date() })
         .where(
           and(
-            eq(account.userId, existingUser.id),
-            eq(account.providerId, 'credential'),
+            eq(verification.identifier, record.identifier),
+            eq(verification.value, digest),
+            gt(verification.expiresAt, new Date()),
           ),
-        );
-      // Redefinição por e-mail: invalida também os navegadores; TOTP preservado.
-      await this.staffSecurity.bumpVersion(tx, existingUser.id);
-      await this.staffSecurity.invalidateStaffSessions(tx, existingUser.id, {
+        )
+        .returning({ id: verification.id });
+      if (!consumido) return { ok: false };
+      await tx
+        .update(account)
+        .set({ password, updatedAt: new Date() })
+        .where(eq(account.id, credencial.id));
+      await this.staffSecurity.bumpVersion(tx, userId);
+      await this.staffSecurity.invalidateStaffSessions(tx, userId, {
         revokeBrowsers: true,
         motivo: 'SENHA_REDEFINIDA',
       });
-      // Delete the used token
-      await tx.delete(verification).where(eq(verification.id, record.id));
+      return { ok: true, userId };
     });
-    return { ok: true, userId: existingUser.id };
   }
 }

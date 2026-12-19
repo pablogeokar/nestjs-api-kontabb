@@ -201,7 +201,7 @@ suite('invalidação de credenciais de staff no PostgreSQL', () => {
     expect(legada.ok).toBe(true);
   });
 
-  it('troca de senha administrativa incrementa a versão e apaga só os tipos novos', async () => {
+  it('troca de senha administrativa incrementa a versão e revoga todas as sessões', async () => {
     await semear(staff);
     expect(
       await usuarios.changePassword({
@@ -210,7 +210,7 @@ suite('invalidação de credenciais de staff no PostgreSQL', () => {
         password: 'nova-senha-123',
       }),
     ).toBe(true);
-    expect(await sessoes(staff)).toEqual([`legada-${staff}`]);
+    expect(await sessoes(staff)).toEqual([]);
     const [seguranca] = await database.db
       .select()
       .from(usuariosSeguranca)
@@ -241,7 +241,7 @@ suite('invalidação de credenciais de staff no PostgreSQL', () => {
       actorUserId: ator,
       role: 'ADMIN',
     });
-    expect(await sessoes(staff)).toEqual([`legada-${staff}`]);
+    expect(await sessoes(staff)).toEqual([]);
     const [seguranca] = await database.db
       .select()
       .from(usuariosSeguranca)
@@ -249,7 +249,7 @@ suite('invalidação de credenciais de staff no PostgreSQL', () => {
     expect(seguranca.versaoSeguranca).toBe(2);
   });
 
-  it('troca de senha pelo próprio usuário preserva o TOTP e a sessão LEGADA', async () => {
+  it('troca de senha pelo próprio usuário preserva o TOTP e revoga a sessão LEGADA', async () => {
     await semear(staff);
     await database.db.insert(usuariosSeguranca).values({
       userId: staff,
@@ -273,7 +273,7 @@ suite('invalidação de credenciais de staff no PostgreSQL', () => {
       .where(eq(usuariosSeguranca.userId, staff));
     expect(seguranca.totpSegredoCifrado).toBe('v1:cifrado');
     expect(seguranca.versaoSeguranca).toBe(2);
-    expect(await sessoes(staff)).toEqual([`legada-${staff}`]);
+    expect(await sessoes(staff)).toEqual([]);
   });
 
   it('exclusão do usuário não deixa sessões nem navegadores', async () => {

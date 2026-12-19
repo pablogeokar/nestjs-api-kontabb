@@ -88,7 +88,7 @@ export class GuiasController {
 
     // The access record is part of the document-delivery flow. Do not return a
     // usable URL unless the event has been persisted for the client user.
-    if (!isStaff) {
+    if (!isStaff && !currentUser.impersonatedBy) {
       await this.guiasService.recordGuiaView(id, currentUser.id);
     }
 

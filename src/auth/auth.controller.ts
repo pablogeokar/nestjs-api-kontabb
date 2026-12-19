@@ -4,6 +4,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Post,
@@ -28,7 +29,13 @@ import { respostaLogin } from './resposta-login';
 import { StaffCookies } from './staff-cookies';
 import { ProtecaoContaService } from './protecao-conta.service';
 import { StaffLoginService } from './staff-login.service';
-import { ChangePasswordDto, LoginDto } from './auth.dto';
+import { sha256Hex } from './security-tokens';
+import {
+  ChangePasswordDto,
+  LoginDto,
+  ForgotPasswordDto,
+  ResetPasswordDto,
+} from './auth.dto';
 import { AuthGuard } from './auth.guard';
 import { SessionTokenService } from './session-token.service';
 import { CurrentUser } from './current-user.decorator';
@@ -86,7 +93,7 @@ export class AuthController {
     }
 
     await this.rateLimit.consume({
-      key: `auth-login:${email}`,
+      key: `auth-login:${sha256Hex(email)}`,
       limit: 5,
       windowMs: 60_000,
     });
@@ -104,6 +111,7 @@ export class AuthController {
           result.id,
           req,
           this.staffCookies.contexto(req),
+          result.versaoSeguranca,
         );
         if (login) {
           this.staffCookies.limparPreauth(res);
@@ -115,7 +123,12 @@ export class AuthController {
           return respostaLogin(login, this.clientesService);
         }
       }
-      const desafio = await this.staffLogin.iniciarLogin(result.id, etapa, req);
+      const desafio = await this.staffLogin.iniciarLogin(
+        result.id,
+        etapa,
+        req,
+        result.versaoSeguranca,
+      );
       this.staffCookies.definirPreauth(res, desafio.segredo, desafio.expiraEm);
       return {
         status: 'AUTENTICACAO_PENDENTE' as const,
@@ -131,14 +144,17 @@ export class AuthController {
     const sessionId = randomBytes(16).toString('hex');
     const expiresAt = new Date(Date.now() + this.sessionExpiresInMs);
 
-    await this.authService.createSession({
-      id: sessionId,
-      token: sessionToken,
-      userId: result.id,
-      expiresAt,
-      ipAddress: req.ip ?? req.socket.remoteAddress ?? null,
-      userAgent: req.headers['user-agent'] ?? null,
-    });
+    await this.authService.createSession(
+      {
+        id: sessionId,
+        token: sessionToken,
+        userId: result.id,
+        expiresAt,
+        ipAddress: req.ip ?? req.socket.remoteAddress ?? null,
+        userAgent: req.headers['user-agent'] ?? null,
+      },
+      result.versaoSeguranca,
+    );
 
     // Sign the token for cookie (same format as better-auth)
     const signedToken = this.signSessionToken(sessionToken);
@@ -204,7 +220,7 @@ export class AuthController {
     }
 
     await this.rateLimit.consume({
-      key: `auth-extension-login:${email}`,
+      key: `auth-extension-login:${sha256Hex(email)}`,
       limit: 5,
       windowMs: 60_000,
     });
@@ -226,14 +242,17 @@ export class AuthController {
 
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
-    await this.authService.createSession({
-      id: randomBytes(16).toString('hex'),
-      token,
-      userId: result.id,
-      expiresAt,
-      ipAddress: req.ip ?? req.socket.remoteAddress ?? null,
-      userAgent: req.headers['user-agent'] ?? null,
-    });
+    await this.authService.createSession(
+      {
+        id: randomBytes(16).toString('hex'),
+        token,
+        userId: result.id,
+        expiresAt,
+        ipAddress: req.ip ?? req.socket.remoteAddress ?? null,
+        userAgent: req.headers['user-agent'] ?? null,
+      },
+      result.versaoSeguranca,
+    );
 
     this.logger.info('extension_user_login', {
       userId: result.id,
@@ -288,6 +307,7 @@ export class AuthController {
   }
 
   @Get('session')
+  @Header('Cache-Control', 'private, no-store')
   @ExtensionAccess()
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth('session-token')
@@ -303,16 +323,10 @@ export class AuthController {
     if (!decision.ok) {
       return { session: null, user: null };
     }
-    const user = decision.user;
-
-    // Include primeiroLogin + suspenso flags for CLIENTE users
-    const isCliente = user.role === 'CLIENTE';
-    const primeiroLogin = isCliente
-      ? await this.clientesService.isFirstLogin(user.id)
-      : undefined;
-    const suspenso = isCliente
-      ? await this.clientesService.isClientSuspended(user.id)
-      : undefined;
+    const { user, cliente } = decision;
+    if (user.role === 'CLIENTE' && !cliente)
+      return { session: null, user: null };
+    const { primeiroLogin, suspenso } = cliente ?? {};
 
     return {
       session: { active: true },
@@ -407,14 +421,14 @@ export class AuthController {
     description: 'Se o e-mail existir, um link será enviado.',
   })
   @ApiResponse({ status: 429, description: 'Rate limit excedido.' })
-  async forgotPassword(@Body() body: { email: string }) {
+  async forgotPassword(@Body() body: ForgotPasswordDto) {
     const email = body.email?.trim().toLowerCase();
     if (!email) {
       throw new BadRequestException('E-mail é obrigatório.');
     }
 
     await this.rateLimit.consume({
-      key: `forgot-password:${email}`,
+      key: `forgot-password:${sha256Hex(email)}`,
       limit: 3,
       windowMs: 300_000, // 3 attempts per 5 minutes
     });
@@ -424,27 +438,12 @@ export class AuthController {
 
     if (result) {
       const appUrl = this.configService.getOrThrow<string>('APP_URL');
-      const resetLink = `${appUrl}/redefinir-senha?token=${result.token}`;
+      const resetLink = `${appUrl}/redefinir-senha#t=${result.token}`;
 
       // For @kontabb.local users (CLIENTE role), resolve the real email
       // from the clientes table instead of sending to the non-routable address.
       let deliveryEmail = email;
       if (email.endsWith('@kontabb.local')) {
-        // Suspended clients do not receive any e-mail notifications.
-        const suspended = await this.clientesService.isClientSuspended(
-          result.userId,
-        );
-        if (suspended) {
-          this.logger.warn('password_reset_client_suspended', {
-            email,
-            userId: result.userId,
-          });
-          return {
-            success: true,
-            message:
-              'Se o e-mail estiver cadastrado, você receberá um link para redefinir sua senha.',
-          };
-        }
         const realEmail = await this.clientesService.getClientEmailByUserId(
           result.userId,
         );
@@ -453,7 +452,6 @@ export class AuthController {
         } else {
           // No real email found — skip sending (cannot deliver)
           this.logger.warn('password_reset_no_client_email', {
-            email,
             userId: result.userId,
           });
           return {
@@ -469,8 +467,7 @@ export class AuthController {
         resetLink,
       });
       this.logger.info('password_reset_requested', {
-        email,
-        deliveryEmail,
+        userId: result.userId,
       });
     }
 
@@ -510,7 +507,7 @@ export class AuthController {
     description: 'Token inválido, expirado ou senha fraca.',
   })
   @ApiResponse({ status: 429, description: 'Rate limit excedido.' })
-  async resetPassword(@Body() body: { token: string; newPassword: string }) {
+  async resetPassword(@Body() body: ResetPasswordDto) {
     const { token, newPassword } = body;
 
     if (!token || !newPassword) {
@@ -524,7 +521,7 @@ export class AuthController {
     }
 
     await this.rateLimit.consume({
-      key: `reset-password:${token.slice(0, 8)}`,
+      key: `reset-password:${sha256Hex(token)}`,
       limit: 5,
       windowMs: 300_000,
     });

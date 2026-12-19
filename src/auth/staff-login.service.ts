@@ -168,12 +168,18 @@ export class StaffLoginService {
     userId: string,
     req: Pick<Request, 'headers'>,
     ctx: ContextoCliente,
+    versaoEsperada?: number,
   ): Promise<ResultadoAutenticado | null> {
     const segredo = ctx.segredoDoNavegador(userId);
     if (!segredo) return null;
     this.exigirOrigemConfiavel(req);
     return this.database.db.transaction(async (tx) => {
       const seg = await this.security.travar(tx, userId);
+      if (
+        versaoEsperada !== undefined &&
+        seg?.versaoSeguranca !== versaoEsperada
+      )
+        throw DESAFIO_INVALIDO();
       if (!seg?.totpAtivadoEm || !seg.totpSegredoCifrado) return null;
       const usuario = await this.carregarUsuarioPiloto(tx, userId);
       if (!isStaffRole(usuario.role) && usuario.role !== 'CLIENTE')
@@ -201,6 +207,7 @@ export class StaffLoginService {
     userId: string,
     etapa: EtapaLogin,
     request: Pick<Request, 'headers'>,
+    versaoEsperada?: number,
   ): Promise<{
     etapa: EtapaLogin;
     segredo: string;
@@ -212,6 +219,8 @@ export class StaffLoginService {
       .from(usuariosSeguranca)
       .where(eq(usuariosSeguranca.userId, userId))
       .limit(1);
+    if (versaoEsperada !== undefined && (seg?.versao ?? 1) !== versaoEsperada)
+      throw DESAFIO_INVALIDO();
     const desafio = await this.desafios.criar(
       userId,
       seg?.versao ?? 1,

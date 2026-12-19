@@ -27,7 +27,6 @@ import { StaffDevicePolicyConfig } from './staff-device-policy.config';
 import { StaffSecurityAdminService } from './staff-security-admin.service';
 import { StaffSecurityService } from './staff-security.service';
 import { TrustedOriginGuard } from './trusted-origin.guard';
-import { RequirePasswordChangedGuard } from './require-password-changed.guard';
 import { MailModule } from '../mail/mail.module';
 import { ClientesModule } from '../clientes/clientes.module';
 
@@ -52,7 +51,6 @@ import { ClientesModule } from '../clientes/clientes.module';
     StaffSecurityService,
     StaffSecurityAdminService,
     TrustedOriginGuard,
-    RequirePasswordChangedGuard,
     ConvitesSegurancaService,
     PareamentoExtensaoService,
     DesafiosAutenticacaoService,
@@ -76,7 +74,6 @@ import { ClientesModule } from '../clientes/clientes.module';
     StaffSecurityService,
     StaffSecurityAdminService,
     TrustedOriginGuard,
-    RequirePasswordChangedGuard,
     StaffLoginService,
     ProtecaoContaService,
     StaffTotpService,

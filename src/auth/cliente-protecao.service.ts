@@ -99,11 +99,7 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
     private readonly logger: AppLogger,
   ) {}
 
-  /**
-   * Aviso de boot: com a flag desligada, contas CLIENTE com proteção ativa
-   * entram só com senha (fail-open). Só registra contagens e nunca bloqueia
-   * o boot.
-   */
+  /** A pausa de novas adesões preserva os requisitos já gravados. */
   async onApplicationBootstrap(): Promise<void> {
     if (this.politica.clienteProtecaoHabilitada) return;
     try {
@@ -125,7 +121,7 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
         this.logger.warn('cliente_protecao_desligada_com_contas_protegidas', {
           contasComProtecaoAtiva: contas,
           empresasObrigatorias: empresas,
-          acao: 'Defina CLIENTE_PROTECAO_HABILITADA=true para reativar a proteção.',
+          acao: 'Novas adesões pausadas. Mantenha a chave TOTP para as contas protegidas.',
         });
       }
     } catch (error) {
@@ -172,6 +168,7 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
       ator.id,
       'ATIVACAO_CLIENTE',
       req,
+      valido.versaoSeguranca,
     );
     return { segredo: desafio.segredo, expiraEm: desafio.expiraEm };
   }
@@ -180,7 +177,6 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
   async enviarCodigo(
     preauth: string | null,
   ): Promise<{ reenvioEm: Date; expiraEm: Date }> {
-    this.exigirHabilitada();
     const desafio = await this.carregarDesafio(preauth);
     await this.exigirContaElegivel(desafio);
     await this.rateLimit.consume({
@@ -229,7 +225,6 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
     preauth: string | null,
     codigoEmail: string,
   ): Promise<{ otpauthUri: string; qrCode: string }> {
-    this.exigirHabilitada();
     const desafio = await this.carregarDesafio(preauth);
     const conta = await this.exigirContaElegivel(desafio);
     await this.limitarEtapas(desafio.userId);
@@ -260,7 +255,6 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
     dados: { codigo: string; nomeNavegador?: string },
     ctx: ContextoCliente,
   ): Promise<ResultadoAtivacaoCliente> {
-    this.exigirHabilitada();
     const desafio = await this.carregarDesafio(preauth);
     await this.limitarEtapas(desafio.userId);
     if (!(await this.desafios.registrarTentativa(desafio.id))) {
@@ -273,6 +267,7 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
     }[] = [];
     const resultado = await this.database.db.transaction(async (tx) => {
       const seg = await this.security.travar(tx, desafio.userId);
+      await this.exigirContaElegivel(desafio, tx);
       const usuario = await this.carregarUsuario(tx, desafio.userId);
       if (
         !seg ||
@@ -387,7 +382,6 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
 
   /** Gera 10 novos códigos e invalida os anteriores (exige TOTP recente na rota). */
   async regenerarCodigos(userId: string): Promise<string[]> {
-    this.exigirHabilitada();
     return this.database.db.transaction(async (tx) => {
       const seg = await this.security.travar(tx, userId);
       if (!seg?.totpSegredoCifrado) {
@@ -407,15 +401,10 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
 
   async estado(userId: string): Promise<EstadoProtecaoCliente> {
     const conta = await this.carregarConta(this.database.db, userId);
-    const [empresa] = await this.database.db
-      .select({ obrigatoria: clientes.protecaoObrigatoria })
-      .from(clientes)
-      .where(eq(clientes.userId, userId))
-      .limit(1);
     return {
-      habilitada: this.habilitada,
+      habilitada: this.habilitada || !!conta.totp || !!conta.obrigatoria,
       ativa: conta.totp !== null,
-      obrigatoria: empresa?.obrigatoria === true,
+      obrigatoria: conta.obrigatoria === true,
       codigosRestantes: conta.totp
         ? await contarCodigosRestantes(this.database.db, userId)
         : 0,
@@ -690,9 +679,12 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
         role: user.role,
         totp: usuariosSeguranca.totpSegredoCifrado,
         versao: usuariosSeguranca.versaoSeguranca,
+        obrigatoria: clientes.protecaoObrigatoria,
+        suspenso: clientes.suspenso,
       })
       .from(user)
       .leftJoin(usuariosSeguranca, eq(usuariosSeguranca.userId, user.id))
+      .leftJoin(clientes, eq(clientes.userId, user.id))
       .where(eq(user.id, userId))
       .limit(1);
     if (!dados) throw DESAFIO_INVALIDO();
@@ -701,15 +693,22 @@ export class ClienteProtecaoService implements OnApplicationBootstrap {
       role: dados.role,
       totp: dados.totp ?? null,
       versao: dados.versao ?? 1,
+      obrigatoria: dados.obrigatoria,
+      suspenso: dados.suspenso,
     };
   }
 
   /** Desafio vigente, conta CLIENTE na mesma versão e sem autenticador. */
-  private async exigirContaElegivel(desafio: {
-    userId: string;
-    versaoSeguranca: number;
-  }) {
-    const conta = await this.carregarConta(this.database.db, desafio.userId);
+  private async exigirContaElegivel(
+    desafio: {
+      userId: string;
+      versaoSeguranca: number;
+    },
+    leitor: Pick<DbTransaction, 'select'> = this.database.db,
+  ) {
+    const conta = await this.carregarConta(leitor, desafio.userId);
+    if (conta.suspenso !== false) throw DESAFIO_INVALIDO();
+    if (!conta.obrigatoria) this.exigirHabilitada();
     if (conta.role !== 'CLIENTE' || conta.versao !== desafio.versaoSeguranca) {
       throw DESAFIO_INVALIDO();
     }

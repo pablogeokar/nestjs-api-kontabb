@@ -269,30 +269,52 @@ export class FaturamentoService {
     };
   }
 
-  async documento(codigo: string, userId?: string) {
+  async documentoCliente(id: string, userId: string) {
+    if (!/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(id))
+      throw new NotFoundException('Documento não encontrado.');
+    const [row] = await this.database.db
+      .select({
+        key: relatoriosFaturamento.pdfKey,
+        hash: relatoriosFaturamento.pdfSha256,
+      })
+      .from(relatoriosFaturamento)
+      .innerJoin(clientes, eq(clientes.id, relatoriosFaturamento.clienteId))
+      .where(
+        and(
+          eq(relatoriosFaturamento.id, id),
+          eq(relatoriosFaturamento.status, 'EMITIDO'),
+          eq(clientes.userId, userId),
+          eq(clientes.suspenso, false),
+          eq(clientes.primeiroLogin, false),
+        ),
+      )
+      .limit(1);
+    return this.baixarArquivo(row);
+  }
+
+  async documento(codigo: string) {
     if (!/^KTB-[A-F0-9]{32}$/.test(codigo))
       throw new NotFoundException('Documento não encontrado.');
     const [row] = await this.database.db
       .select({
         key: relatoriosFaturamento.pdfKey,
         hash: relatoriosFaturamento.pdfSha256,
-        clienteId: relatoriosFaturamento.clienteId,
-        status: relatoriosFaturamento.status,
       })
       .from(relatoriosFaturamento)
-      .where(eq(relatoriosFaturamento.codigo, codigo))
+      .where(
+        and(
+          eq(relatoriosFaturamento.codigo, codigo),
+          eq(relatoriosFaturamento.status, 'EMITIDO'),
+        ),
+      )
       .limit(1);
-    if (!row || row.status !== 'EMITIDO' || !row.key)
-      throw new NotFoundException('Documento não encontrado.');
-    if (userId) {
-      const [client] = await this.database.db
-        .select({ id: clientes.id })
-        .from(clientes)
-        .where(eq(clientes.userId, userId))
-        .limit(1);
-      if (!client || client.id !== row.clienteId)
-        throw new ForbiddenException();
-    }
+    return this.baixarArquivo(row);
+  }
+
+  private async baixarArquivo(
+    row: { key: string | null; hash: string | null } | undefined,
+  ) {
+    if (!row?.key) throw new NotFoundException('Documento não encontrado.');
     const buffer = await this.storage.download(row.key);
     if (
       !row.hash ||

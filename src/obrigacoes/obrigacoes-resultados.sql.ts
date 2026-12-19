@@ -42,7 +42,10 @@ function selecaoPainel(query: ObrigacoesPainelDto) {
 function resumoJson(filtrar: boolean) {
   const grupo = filtrar ? sql`selecionados` : sql`mapa`;
   const porTipo = filtrar
-    ? sql`JOIN selecionados s USING (cliente_id, mes)`
+    ? sql`AND EXISTS (
+        SELECT 1 FROM selecionados s
+        WHERE s.cliente_id = a.cliente_id AND s.mes = a.mes
+      )`
     : sql.empty();
 
   return sql`SELECT jsonb_build_object(
@@ -62,8 +65,8 @@ function resumoJson(filtrar: boolean) {
                count(*) FILTER (WHERE a.status = 'ENVIADA')::int AS enviadas,
                count(*) FILTER (WHERE a.status <> 'ENVIADA')::int AS faltantes
         FROM apuradas a
-        ${porTipo}
         WHERE a.mes = ref.mes AND a.origem IS NOT NULL
+        ${porTipo}
         GROUP BY a.categoria, a.codigo, a.label
       ) t
     ), '[]'::jsonb)
@@ -72,7 +75,7 @@ function resumoJson(filtrar: boolean) {
 
 // Os metadados de documentos são materializados só para os clientes da página.
 const detalheCtes = sql`
-  , arquivos AS (
+  , arquivos AS MATERIALIZED (
     SELECT d.cliente_id, d.mes, d.categoria, d.codigo,
            jsonb_agg(jsonb_build_object(
              'id', d.id, 'tipo', d.tipo, 'fonte', d.fonte, 'arquivoNome', d.arquivo_nome,
@@ -87,7 +90,7 @@ const detalheCtes = sql`
     CROSS JOIN calendario cal
     GROUP BY d.cliente_id, d.mes, d.categoria, d.codigo
   ),
-  itens AS (
+  itens AS MATERIALIZED (
     SELECT a.cliente_id, a.mes, a.categoria, a.codigo, a.status, a.origem,
            jsonb_build_object(
              'categoria', a.categoria, 'codigo', a.codigo, 'label', coalesce(a.label, a.codigo),

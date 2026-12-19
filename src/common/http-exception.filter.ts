@@ -49,9 +49,13 @@ export class HttpExceptionFilter implements ExceptionFilter {
       return;
     }
 
+    const route = request.route as { path?: unknown } | undefined;
     this.logger.error('unhandled_http_exception', exception, {
       requestId,
-      operation: `${request.method} ${request.path}`,
+      operation:
+        typeof route?.path === 'string'
+          ? `${request.method} ${route.path}`
+          : request.method,
       result: 'error',
     });
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({

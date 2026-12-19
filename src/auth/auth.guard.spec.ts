@@ -47,6 +47,8 @@ function allowed(
   return {
     ok: true,
     user: currentUser(role),
+    cliente:
+      role === 'CLIENTE' ? { suspenso: false, primeiroLogin: false } : null,
     session: {
       id: 'session-id',
       tipo: 'LEGADA',
@@ -133,6 +135,50 @@ describe('AuthGuard', () => {
     expect(error.getResponse().code).toBe('SEM_PERMISSAO');
   });
 
+  it.each(['cookie', 'bearer'])(
+    'bloqueia conta restrita com %s antes do handler',
+    async (transport) => {
+      extractCredential.mockReturnValue({ ...credential, transport });
+      for (const [cliente, code] of [
+        [{ suspenso: true, primeiroLogin: true }, 'CLIENTE_SUSPENSO'],
+        [
+          { suspenso: false, primeiroLogin: true },
+          'PRIMEIRO_ACESSO_OBRIGATORIO',
+        ],
+        [null, 'CLIENTE_SEM_VINCULO'],
+      ] as const) {
+        authorizeRequest.mockResolvedValue({ ...allowed('CLIENTE'), cliente });
+        for (const path of [
+          '/api/guias/1/pagar',
+          '/api/fiscal/documentos',
+          '/api/cliente/logo',
+          '/api/rh/folhas',
+          '/api/cliente/first-login',
+        ]) {
+          const erro = await failure(
+            guard.canActivate(executionContext({ path } as Request)),
+          );
+          expect(erro.getStatus()).toBe(403);
+          expect(erro.getResponse().code).toBe(code);
+        }
+      }
+    },
+  );
+
+  it('a exceção explícita de primeiro acesso nunca libera suspensão', async () => {
+    metadata = { primeiroAcesso: true };
+    for (const suspenso of [true, false]) {
+      authorizeRequest.mockResolvedValue({
+        ...allowed('CLIENTE'),
+        cliente: { suspenso, primeiroLogin: true },
+      });
+      const result = guard.canActivate(executionContext({} as Request));
+      if (suspenso)
+        await expect(result).rejects.toBeInstanceOf(ForbiddenException);
+      else await expect(result).resolves.toBe(true);
+    }
+  });
+
   const previewId = 'b79d52a5-cc3f-40bb-aae2-40a266c20967';
 
   it('uses the selected client identity on a client portal route for staff', async () => {
@@ -145,6 +191,8 @@ describe('AuthGuard', () => {
     getClientPreviewUser.mockResolvedValue({
       ...currentUser('CLIENTE'),
       id: 'client-user-id',
+      suspenso: false,
+      primeiroLogin: false,
     });
 
     await expect(guard.canActivate(executionContext(request))).resolves.toBe(
@@ -180,24 +228,29 @@ describe('AuthGuard', () => {
     expect(getClientPreviewUser).not.toHaveBeenCalled();
   });
 
-  it('logs mutating preview actions with the staff identity', async () => {
-    const request = {
-      headers: { 'x-client-preview-id': previewId },
-      path: '/api/guias/123/pagar',
-      method: 'PATCH',
-    } as unknown as Request;
-    authorizeRequest.mockResolvedValue(allowed('COLABORADOR'));
-    getClientPreviewUser.mockResolvedValue(currentUser('CLIENTE'));
-    await guard.canActivate(executionContext(request));
-    expect(info).toHaveBeenCalledWith(
-      'client_preview_action',
-      expect.objectContaining({
-        userId: 'user-id',
-        entityId: previewId,
-        operation: 'PATCH /api/guias/123/pagar',
-      }),
-    );
-  });
+  it.each([
+    [true, false, 'GET'],
+    [false, true, 'GET'],
+    [false, false, 'PATCH'],
+  ] as const)(
+    'bloqueia prévia restrita ou escrita (%s, %s, %s)',
+    async (suspenso, primeiroLogin, method) => {
+      const request = {
+        headers: { 'x-client-preview-id': previewId },
+        path: '/api/guias/123/pagar',
+        method,
+      } as unknown as Request;
+      authorizeRequest.mockResolvedValue(allowed('COLABORADOR'));
+      getClientPreviewUser.mockResolvedValue({
+        ...currentUser('CLIENTE'),
+        suspenso,
+        primeiroLogin,
+      });
+      await expect(
+        guard.canActivate(executionContext(request)),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    },
+  );
 
   describe('sessão EXTENSAO', () => {
     const extensao = () => allowed('COLABORADOR', { tipo: 'EXTENSAO' });

@@ -31,6 +31,8 @@ function linha(parcial: Partial<SessionRow> = {}): SessionRow {
     totpAtivadoEm: null,
     exigidaEm: null,
     empresaObrigatoria: null,
+    suspenso: false,
+    primeiroLogin: false,
     navId: 'nav-1',
     navUserId: 'user-1',
     navSegredoHash: sha256Hex(SEGREDO),
@@ -53,7 +55,6 @@ function entrada(parcial: Partial<PolicyInput> = {}): PolicyInput {
     ambiguous: false,
     deviceSecret: SEGREDO,
     enforced: false,
-    clienteProtecaoHabilitada: false,
     ...parcial,
   };
 }
@@ -147,45 +148,34 @@ describe('evaluateSession', () => {
         ),
       ).toBe('401 SESSAO_LEGADA_NAO_PERMITIDA');
     });
-    it('CLIENTE LEGADA sem proteção segue 200, com ou sem a flag', () => {
-      for (const clienteProtecaoHabilitada of [false, true]) {
-        expect(
-          evaluateSession(
-            linha({
-              tipo: 'LEGADA',
-              userRole: 'CLIENTE',
-              empresaObrigatoria: false,
-            }),
-            entrada({ clienteProtecaoHabilitada }),
-          ).ok,
-        ).toBe(true);
-      }
-    });
-    it.each([
-      ['autenticador ativo', { totpAtivadoEm: PASSADO }],
-      ['empresa obrigatória', { empresaObrigatoria: true }],
-    ])('CLIENTE LEGADA com %s e flag ligada recebe 401', (_nome, parcial) => {
-      expect(
-        codigo(
-          evaluateSession(
-            linha({ tipo: 'LEGADA', userRole: 'CLIENTE', ...parcial }),
-            entrada({ clienteProtecaoHabilitada: true }),
-          ),
-        ),
-      ).toBe('401 SESSAO_LEGADA_NAO_PERMITIDA');
-    });
-    it('CLIENTE LEGADA protegida segue 200 com a flag desligada', () => {
+    it('CLIENTE sem proteção mantém a sessão legada', () => {
       expect(
         evaluateSession(
           linha({
             tipo: 'LEGADA',
             userRole: 'CLIENTE',
-            totpAtivadoEm: PASSADO,
+            empresaObrigatoria: false,
           }),
-          entrada({ clienteProtecaoHabilitada: false }),
+          entrada(),
         ).ok,
       ).toBe(true);
     });
+    it.each([
+      ['autenticador ativo', { totpAtivadoEm: PASSADO }],
+      ['empresa obrigatória', { empresaObrigatoria: true }],
+    ])(
+      'recusa LEGADA quando há %s independentemente da adesão',
+      (_nome, parcial) => {
+        expect(
+          codigo(
+            evaluateSession(
+              linha({ tipo: 'LEGADA', userRole: 'CLIENTE', ...parcial }),
+              entrada(),
+            ),
+          ),
+        ).toBe('401 SESSAO_LEGADA_NAO_PERMITIDA');
+      },
+    );
     it('CLIENTE segue válido mesmo se o ID estiver na lista', () => {
       expect(
         evaluateSession(

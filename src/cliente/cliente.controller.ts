@@ -26,6 +26,8 @@ import {
 import { ClienteService } from './cliente.service';
 import { ClientesService } from '../clientes/clientes.service';
 import { normalizarModulos } from '../clientes/clientes.modulos';
+import { PermitirPrimeiroAcesso } from '../auth/cliente-acesso';
+import { ChangePasswordDto } from '../auth/auth.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { CurrentUser as CurrentUserType } from '../common/types';
@@ -182,6 +184,7 @@ export class ClienteController {
   }
 
   @Patch('first-login')
+  @PermitirPrimeiroAcesso()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Concluir primeiro acesso',
@@ -225,7 +228,7 @@ export class ClienteController {
     description: 'Rate limit excedido (5 tentativas/minuto).',
   })
   async completeFirstLogin(
-    @Body() body: { currentPassword: string; newPassword: string },
+    @Body() body: ChangePasswordDto,
     @CurrentUser() currentUser: CurrentUserType,
   ) {
     if (currentUser.role !== 'CLIENTE') {
@@ -238,7 +241,10 @@ export class ClienteController {
       windowMs: 60_000,
     });
 
-    if (body.currentPassword === body.newPassword) {
+    if (
+      body.currentPassword.normalize('NFKC') ===
+      body.newPassword.normalize('NFKC')
+    ) {
       throw new BadRequestException(
         'A nova senha deve ser diferente da senha atual.',
       );

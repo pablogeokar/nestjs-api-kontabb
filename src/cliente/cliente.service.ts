@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { account, clientes } from '../database/schema';
@@ -55,33 +55,41 @@ export class ClienteService {
     );
     if (!valid) return { ok: false, code: 'INVALID_PASSWORD' };
 
-    // Update password
+    const oldHash = acc.password;
     const newHash = await this.authService.hashPassword(input.newPassword);
-    await this.database.db
-      .update(account)
-      .set({ password: newHash, updatedAt: new Date() })
-      .where(
-        and(
-          eq(account.userId, input.userId),
-          eq(account.providerId, 'credential'),
-        ),
-      );
-
-    // Mark first login as complete
-    const updated = await this.database.db
-      .update(clientes)
-      .set({ primeiroLogin: false })
-      .where(and(eq(clientes.id, client.id), eq(clientes.primeiroLogin, true)))
-      .returning();
-
-    if (updated.length === 0) {
-      this.logger.warn('first_login_flag_update_failed', {
-        requestId: input.requestId,
-        userId: input.userId,
-        entityType: 'CLIENTE',
-        entityId: client.id,
-      });
-    }
+    const completed = await this.database.db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(clientes)
+        .set({ primeiroLogin: false })
+        .where(
+          and(
+            eq(clientes.id, client.id),
+            eq(clientes.userId, input.userId),
+            eq(clientes.primeiroLogin, true),
+            eq(clientes.suspenso, false),
+          ),
+        )
+        .returning({ id: clientes.id });
+      if (!claimed) return false;
+      const [updated] = await tx
+        .update(account)
+        .set({ password: newHash, updatedAt: new Date() })
+        .where(
+          and(
+            eq(account.userId, input.userId),
+            eq(account.providerId, 'credential'),
+            eq(account.password, oldHash),
+          ),
+        )
+        .returning({ id: account.id });
+      if (!updated)
+        throw new ConflictException(
+          'Credencial alterada. Faça login novamente.',
+        );
+      await this.authService.invalidateAccountAccess(tx, input.userId);
+      return true;
+    });
+    if (!completed) return { ok: false, code: 'ALREADY_COMPLETED' };
 
     this.logger.info('first_login_completed', {
       requestId: input.requestId,

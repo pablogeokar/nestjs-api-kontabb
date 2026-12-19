@@ -15,7 +15,6 @@ import {
 import { GuiasService } from './guias.service';
 import { ClientesService } from '../clientes/clientes.service';
 import { AuthGuard } from '../auth/auth.guard';
-import { RequirePasswordChangedGuard } from '../auth/require-password-changed.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import {
   parsePaginationParams,
@@ -26,7 +25,7 @@ import type { CurrentUser as CurrentUserType } from '../common/types';
 @ApiTags('Guias (Cliente)')
 @ApiBearerAuth('session-token')
 @Controller('cliente/guias')
-@UseGuards(AuthGuard, RequirePasswordChangedGuard)
+@UseGuards(AuthGuard)
 export class GuiasClienteController {
   constructor(
     private readonly guiasService: GuiasService,

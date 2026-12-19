@@ -11,7 +11,6 @@ import {
 import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthGuard } from '../../auth/auth.guard';
-import { RequirePasswordChangedGuard } from '../../auth/require-password-changed.guard';
 import { CurrentUser } from '../../auth/current-user.decorator';
 import { ClientesService } from '../../clientes/clientes.service';
 import type { CurrentUser as CurrentUserType } from '../../common/types';
@@ -28,7 +27,7 @@ import { ExtratoQueryDto } from '../dto/dashboard.dto';
 @ApiTags('Financeiro (Cliente)')
 @ApiBearerAuth('session-token')
 @Controller('cliente/financeiro')
-@UseGuards(AuthGuard, RequirePasswordChangedGuard)
+@UseGuards(AuthGuard)
 export class FinanceiroClienteController {
   constructor(
     private readonly faturas: FinanceiroFaturasService,

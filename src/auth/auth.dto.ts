@@ -27,6 +27,22 @@ export class LoginDto {
   password: string;
 }
 
+export class ForgotPasswordDto {
+  @IsString()
+  @MaxLength(254)
+  email: string;
+}
+export class ResetPasswordDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{43}$/)
+  token: string;
+  @IsString()
+  @MinLength(6)
+  @MaxLength(128)
+  @Matches(/\p{L}/u)
+  newPassword: string;
+}
+
 export class ChangePasswordDto {
   @ApiProperty({ description: 'Senha atual' })
   @IsString()
@@ -35,6 +51,8 @@ export class ChangePasswordDto {
   @ApiProperty({ description: 'Nova senha (mín 6 caracteres)', minLength: 6 })
   @IsString()
   @MinLength(6)
+  @MaxLength(128)
+  @Matches(/\p{L}/u)
   newPassword: string;
 }
 export class IniciarAtivacaoDto {

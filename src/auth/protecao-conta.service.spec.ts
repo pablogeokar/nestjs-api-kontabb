@@ -48,12 +48,20 @@ describe('ProtecaoContaService', () => {
     expect(await s.etapaDeLogin('u', 'ADMIN')).toBe('TOTP');
   });
 
-  it('CLIENTE com a flag desligada nunca recebe etapa', async () => {
+  it('CLIENTE com adesões pausadas continua exigindo o TOTP ativo', async () => {
     const s = new ProtecaoContaService(
       banco([{ totp: 'cifrado', exigidaEm: null }], [{ obrigatoria: true }]),
       politica({}),
     );
-    expect(await s.etapaDeLogin('c', 'CLIENTE')).toBeNull();
+    expect(await s.etapaDeLogin('c', 'CLIENTE')).toBe('TOTP');
+  });
+
+  it('preserva a ativação obrigatória mesmo com adesões pausadas', async () => {
+    const s = new ProtecaoContaService(
+      banco([], [{ obrigatoria: true }]),
+      politica({}),
+    );
+    expect(await s.etapaDeLogin('c', 'CLIENTE')).toBe('ATIVACAO_CLIENTE');
   });
 
   it('CLIENTE sem proteção e fora de empresa obrigatória: fluxo atual', async () => {

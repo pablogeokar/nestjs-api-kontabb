@@ -40,13 +40,13 @@ export class FaturamentoClienteController {
     );
   }
 
-  @Get(':codigo/pdf')
+  @Get(':id/pdf')
   async pdf(
     @CurrentUser() user: CurrentUserType,
-    @Param('codigo') codigo: string,
+    @Param('id') id: string,
     @Res() response: Response,
   ) {
-    const buffer = await this.faturamento.documento(codigo, user.id);
+    const buffer = await this.faturamento.documentoCliente(id, user.id);
     response.set({
       'Content-Type': 'application/pdf',
       'Content-Disposition':

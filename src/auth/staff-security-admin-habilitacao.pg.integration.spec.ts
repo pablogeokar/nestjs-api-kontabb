@@ -378,14 +378,17 @@ suite('habilitação presencial do staff pelo painel (PostgreSQL)', () => {
     const sessaoDe = async (userId: string) => {
       const token = generateToken();
       segredos.push(token);
-      await authService.createSession({
-        id: randomUUID().replace(/-/g, ''),
-        token,
-        userId,
-        expiresAt: new Date(Date.now() + 3_600_000),
-        ipAddress: null,
-        userAgent: null,
-      });
+      await authService.createSession(
+        {
+          id: randomUUID().replace(/-/g, ''),
+          token,
+          userId,
+          expiresAt: new Date(Date.now() + 3_600_000),
+          ipAddress: null,
+          userAgent: null,
+        },
+        1,
+      );
       return {
         headers: { authorization: `Bearer ${token}` },
         cookies: {},

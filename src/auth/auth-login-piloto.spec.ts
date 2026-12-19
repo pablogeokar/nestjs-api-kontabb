@@ -147,6 +147,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
     async (etapa) => {
       authenticateUser.mockResolvedValue({
         id: 'c2',
+        versaoSeguranca: 4,
         name: 'Cliente',
         email: 'c@kontabb.local',
         role: 'CLIENTE',
@@ -169,7 +170,7 @@ describe('login: desvio do piloto de navegadores confiáveis', () => {
       expect(entrarComNavegador).toHaveBeenCalledTimes(
         etapa === 'TOTP' ? 1 : 0,
       );
-      expect(iniciarLogin).toHaveBeenCalledWith('c2', etapa, request);
+      expect(iniciarLogin).toHaveBeenCalledWith('c2', etapa, request, 4);
       expect(JSON.stringify(result)).not.toContain('token');
     },
   );

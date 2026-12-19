@@ -1,3 +1,4 @@
+import type { EstadoCliente } from './cliente-acesso';
 import type { Request } from 'express';
 import { safeEqual, sha256Hex } from './security-tokens';
 import type { SessionTransport } from './session-token.service';
@@ -31,6 +32,7 @@ export interface PolicySuccess {
   ok: true;
   user: CurrentUser;
   session: AuthorizedSession;
+  cliente: EstadoCliente | null;
 }
 
 export type PolicyDecision = PolicySuccess | PolicyFailure;
@@ -56,6 +58,8 @@ export interface SessionRow {
   exigidaEm: Date | null;
   /** clientes.protecao_obrigatoria da empresa do usuário; null = sem empresa. */
   empresaObrigatoria: boolean | null;
+  suspenso: boolean | null;
+  primeiroLogin: boolean | null;
   navId: string | null;
   navUserId: string | null;
   navSegredoHash: string | null;
@@ -77,8 +81,6 @@ export interface PolicyInput {
   deviceSecret: string | null;
   /** Exigência de navegador por configuração (piloto ou enforce-all). */
   enforced: boolean;
-  /** CLIENTE_PROTECAO_HABILITADA. */
-  clienteProtecaoHabilitada: boolean;
 }
 
 const MENSAGEM_SESSAO = 'Sessão inválida ou expirada.';
@@ -167,6 +169,12 @@ export function evaluateSession(
     email: row.userEmail,
     role: row.userRole as UserRole,
   };
+  const cliente =
+    row.userRole === 'CLIENTE' &&
+    row.suspenso !== null &&
+    row.primeiroLogin !== null
+      ? { suspenso: row.suspenso, primeiroLogin: row.primeiroLogin }
+      : null;
   const tipo = row.tipo as SessionTipo;
   const session: AuthorizedSession = {
     id: row.sessionId,
@@ -181,7 +189,6 @@ export function evaluateSession(
       isStaffRole(row.userRole) && (input.enforced || row.exigidaEm !== null);
     const clienteProtegido =
       row.userRole === 'CLIENTE' &&
-      input.clienteProtecaoHabilitada &&
       (row.totpAtivadoEm !== null || row.empresaObrigatoria === true);
     if (staffExigido || clienteProtegido) {
       return falha(
@@ -190,7 +197,7 @@ export function evaluateSession(
         'Sessão legada não permitida para esta conta.',
       );
     }
-    return { ok: true, user, session };
+    return { ok: true, user, session, cliente };
   }
 
   if (tipo !== 'WEB_STAFF' && tipo !== 'WEB_CLIENTE' && tipo !== 'EXTENSAO') {
@@ -225,14 +232,14 @@ export function evaluateSession(
     ) {
       return navegadorInvalido();
     }
-    return { ok: true, user, session };
+    return { ok: true, user, session, cliente };
   }
 
   // EXTENSAO: só Bearer, ligada à sessão web de origem e ao mesmo navegador.
   if (input.transport !== 'bearer') return sessaoInvalida();
   if (!navegadorValido(row, input.now)) return navegadorInvalido();
   if (!origemValida(row, input.now)) return sessaoInvalida();
-  return { ok: true, user, session };
+  return { ok: true, user, session, cliente };
 }
 
 /**

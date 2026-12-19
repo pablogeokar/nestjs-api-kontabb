@@ -137,7 +137,7 @@ describe('PDF da relação de faturamento', () => {
       'latin1',
     );
     expect(pdf).toContain(
-      'https://kontabb.com.br/verificar-faturamento?codigo=KTB-A1B2C3D4E5F60718293A4B5C6D7E8F90',
+      'https://kontabb.com.br/verificar-faturamento#codigo=KTB-A1B2C3D4E5F60718293A4B5C6D7E8F90',
     );
   });
 });

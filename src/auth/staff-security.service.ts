@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, eq, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, isNull, inArray, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import {
   desafiosAutenticacao,
@@ -8,6 +8,7 @@ import {
   solicitacoesNavegador,
   usuariosSeguranca,
   user,
+  verification,
 } from '../database/schema';
 
 export type DbTransaction = Parameters<
@@ -21,11 +22,8 @@ export interface InvalidateOptions {
   revokedBy?: string | null;
 }
 
-/**
- * Escritores de credencial e papel de staff chamam estes métodos na mesma
- * transação da alteração. `cliente.service.ts` só altera credenciais de
- * CLIENTE e por isso não entra na política.
- */
+export const RESET_PREFIX = 'password-reset-v2:';
+
 @Injectable()
 export class StaffSecurityService {
   /**
@@ -84,18 +82,13 @@ export class StaffSecurityService {
     return row ?? null;
   }
 
-  /**
-   * Apaga sessões de tipos novos (as EXTENSAO caem por cascade da origem) e
-   * desafios pendentes. Sessões LEGADA nunca são tocadas.
-   */
+  /** Revoga também sessões legadas, pedidos ainda utilizáveis e links pendentes. */
   async invalidateStaffSessions(
     tx: DbTransaction,
     userId: string,
     options: InvalidateOptions,
   ): Promise<void> {
-    await tx
-      .delete(session)
-      .where(and(eq(session.userId, userId), ne(session.tipo, 'LEGADA')));
+    await tx.delete(session).where(eq(session.userId, userId));
     await tx
       .delete(desafiosAutenticacao)
       .where(
@@ -104,8 +97,20 @@ export class StaffSecurityService {
           isNull(desafiosAutenticacao.consumidoEm),
         ),
       );
-    if (!options.revokeBrowsers) return;
+    await tx
+      .delete(verification)
+      .where(eq(verification.identifier, RESET_PREFIX + userId));
     const now = new Date();
+    await tx
+      .update(solicitacoesNavegador)
+      .set({ estado: 'CANCELADA', decididaEm: now })
+      .where(
+        and(
+          eq(solicitacoesNavegador.userId, userId),
+          inArray(solicitacoesNavegador.estado, ['PENDENTE', 'APROVADA']),
+        ),
+      );
+    if (!options.revokeBrowsers) return;
     await tx
       .update(navegadoresAutorizados)
       .set({
@@ -117,15 +122,6 @@ export class StaffSecurityService {
         and(
           eq(navegadoresAutorizados.userId, userId),
           isNull(navegadoresAutorizados.revogadoEm),
-        ),
-      );
-    await tx
-      .update(solicitacoesNavegador)
-      .set({ estado: 'CANCELADA', decididaEm: now })
-      .where(
-        and(
-          eq(solicitacoesNavegador.userId, userId),
-          eq(solicitacoesNavegador.estado, 'PENDENTE'),
         ),
       );
   }

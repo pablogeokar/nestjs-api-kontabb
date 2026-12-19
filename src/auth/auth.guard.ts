@@ -5,6 +5,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { exigirAcessoCliente, PRIMEIRO_ACESSO } from './cliente-acesso';
 import { Reflector } from '@nestjs/core';
 import { AuthService, type AuthorizedRequest } from './auth.service';
 import { EXTENSION_ACCESS_KEY } from './extension-access.decorator';
@@ -39,6 +40,15 @@ export class AuthGuard implements CanActivate {
     }
     const authSession = decision.session;
     let user: CurrentUser = decision.user;
+
+    if (user.role === 'CLIENTE') {
+      exigirAcessoCliente(
+        decision.cliente,
+        this.reflector.getAllAndOverride<boolean>(PRIMEIRO_ACESSO, [
+          context.getHandler(),
+        ]),
+      );
+    }
 
     const isExtension = authSession.tipo === 'EXTENSAO';
     if (isExtension) {
@@ -83,14 +93,25 @@ export class AuthGuard implements CanActivate {
         throw new ForbiddenException('Cliente indisponível para prévia.');
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
-        this.logger.info('client_preview_action', {
+        this.logger.info('client_preview_write_denied', {
           userId: user.id,
           entityType: 'cliente',
           entityId: previewClientId,
-          operation: `${request.method} ${path}`,
+          operation: request.method,
+        });
+        throw new ForbiddenException({
+          code: 'PREVIA_SOMENTE_LEITURA',
+          message: 'A prévia permite apenas consultas.',
         });
       }
-      user = { ...previewUser, impersonatedBy: user.id };
+      exigirAcessoCliente(previewUser);
+      user = {
+        id: previewUser.id,
+        email: previewUser.email,
+        name: previewUser.name,
+        role: 'CLIENTE',
+        impersonatedBy: user.id,
+      };
     }
 
     // Check roles if specified

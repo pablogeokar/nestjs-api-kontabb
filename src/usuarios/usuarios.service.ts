@@ -167,7 +167,7 @@ export class UsuariosService {
       const updated = Boolean(
         resultRows<{ updated: boolean }>(result)[0]?.updated,
       );
-      // Mudança de papel invalida sessões e desafios de tipos novos (LEGADA fica).
+      // Mudança de papel invalida todas as sessões e desafios.
       if (updated && input.role !== undefined) {
         await this.staffSecurity.bumpVersion(tx, input.userId);
         await this.staffSecurity.invalidateStaffSessions(tx, input.userId, {

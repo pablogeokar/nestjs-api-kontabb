@@ -21,7 +21,6 @@ import { RhRescisaoService } from './rh-rescisao.service';
 import { ClientesService } from '../clientes/clientes.service';
 import { StorageService } from '../storage/storage.service';
 import { AuthGuard } from '../auth/auth.guard';
-import { RequirePasswordChangedGuard } from '../auth/require-password-changed.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import {
   parsePaginationParams,
@@ -32,7 +31,7 @@ import type { CurrentUser as CurrentUserType } from '../common/types';
 @ApiTags('RH (Cliente)')
 @ApiBearerAuth('session-token')
 @Controller('rh')
-@UseGuards(AuthGuard, RequirePasswordChangedGuard)
+@UseGuards(AuthGuard)
 export class RhClienteController {
   constructor(
     private readonly rhService: RhService,
@@ -40,6 +39,14 @@ export class RhClienteController {
     private readonly storage: StorageService,
     private readonly rescisaoService: RhRescisaoService,
   ) {}
+
+  private async registrarVisualizacao(
+    folhaId: string,
+    usuario: CurrentUserType,
+  ) {
+    if (!usuario.impersonatedBy)
+      await this.rhService.recordFolhaView(folhaId, usuario.id);
+  }
 
   @Get('folhas')
   @ApiOperation({ summary: 'Listar folhas do cliente autenticado' })
@@ -83,7 +90,7 @@ export class RhClienteController {
     const folha = await this.rhService.getFolhaDetail(folhaId);
     if (!folha) throw new NotFoundException('Folha não encontrada.');
 
-    await this.rhService.recordFolhaView(folhaId, currentUser.id);
+    await this.registrarVisualizacao(folhaId, currentUser);
     return folha;
   }
 
@@ -114,7 +121,7 @@ export class RhClienteController {
     if (!key) throw new NotFoundException('Documento não encontrado.');
     const url = await this.storage.getSignedUrl(key);
 
-    await this.rhService.recordFolhaView(folhaId, currentUser.id);
+    await this.registrarVisualizacao(folhaId, currentUser);
     return { url };
   }
 
@@ -138,7 +145,7 @@ export class RhClienteController {
 
     const detalhe = await this.rescisaoService.getDetalhe(folhaId);
     if (!detalhe) throw new NotFoundException('Rescisão não encontrada.');
-    await this.rhService.recordFolhaView(folhaId, currentUser.id);
+    await this.registrarVisualizacao(folhaId, currentUser);
     return detalhe;
   }
 
@@ -169,7 +176,7 @@ export class RhClienteController {
     );
     if (!documento) throw new NotFoundException('Documento não encontrado.');
     const url = await this.storage.getSignedUrl(documento.arquivoKey);
-    await this.rhService.recordFolhaView(folhaId, currentUser.id);
+    await this.registrarVisualizacao(folhaId, currentUser);
     return { url };
   }
 
@@ -217,7 +224,7 @@ export class RhClienteController {
 
     const recibos = await this.rhService.getAllRecibosByFolha(folhaId);
 
-    await this.rhService.recordFolhaView(folhaId, currentUser.id);
+    await this.registrarVisualizacao(folhaId, currentUser);
 
     return { recibos };
   }
@@ -306,7 +313,7 @@ export class RhClienteController {
     const recibo = await this.rhService.getRecibo(itemFolhaId);
     if (!recibo) throw new NotFoundException('Recibo não encontrado.');
 
-    await this.rhService.recordFolhaView(itemContext.folhaId, currentUser.id);
+    await this.registrarVisualizacao(itemContext.folhaId, currentUser);
     return recibo;
   }
 

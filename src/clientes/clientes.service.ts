@@ -743,7 +743,8 @@ export class ClientesService {
     suspenso: boolean;
   }): Promise<boolean> {
     const acao = input.suspenso ? 'CLIENTE_SUSPENSO' : 'CLIENTE_REATIVADO';
-    const result = await this.database.db.execute(sql`
+    return this.database.db.transaction(async (tx) => {
+      const result = await tx.execute(sql`
       WITH updated_client AS (
         UPDATE clientes
         SET
@@ -751,7 +752,7 @@ export class ClientesService {
           suspenso_em = CASE WHEN ${input.suspenso}::boolean THEN now() ELSE NULL END
         WHERE id = ${input.clientId}::uuid
           AND suspenso IS DISTINCT FROM ${input.suspenso}::boolean
-        RETURNING id, razao_social
+        RETURNING id, razao_social,user_id
       ),
       audit_event AS (
         INSERT INTO eventos_auditoria (ator_user_id, acao, entidade_tipo, entidade_id, dados)
@@ -763,12 +764,16 @@ export class ClientesService {
       SELECT EXISTS (
         SELECT 1 FROM clientes WHERE id = ${input.clientId}::uuid
       ) AS exists,
-      EXISTS (SELECT 1 FROM updated_client) AS changed
+      (SELECT user_id FROM updated_client) AS "userId"
     `);
-    const row = resultRows<{ exists: boolean; changed: boolean }>(result)[0];
-    // Return false only when the client does not exist; a no-op (already in the
-    // requested state) is treated as success so the endpoint stays idempotent.
-    return Boolean(row?.exists);
+      const row = resultRows<{ exists: boolean; userId: string | null }>(
+        result,
+      )[0];
+      // Transições invalidam o acesso anterior. Repetir o mesmo estado é idempotente.
+      if (row?.userId)
+        await this.authService.invalidateAccountAccess(tx, row.userId);
+      return Boolean(row?.exists);
+    });
   }
 
   async getClientSummary(clientId: string) {

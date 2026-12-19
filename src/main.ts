@@ -1,3 +1,4 @@
+import type { RequestHandler } from 'express';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
@@ -44,6 +45,11 @@ async function bootstrap() {
     }),
   );
 
+  const privateResponse: RequestHandler = (_req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    next();
+  };
+  app.use(privateResponse);
   app.use(cookieParser());
   app.use(requestIdMiddleware);
   app.useGlobalPipes(

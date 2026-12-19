@@ -1,5 +1,5 @@
 # Cadastro de navegadores confiáveis: Etapa 4 (habilitação presencial do staff e proteção de CLIENTE)
-Guia operacional e de referência da API. A Etapa 4 entregou os mecanismos, mas **não ativou nada**: `CLIENTE_PROTECAO_HABILITADA` fica ausente/`false` em todo ambiente real e nenhuma empresa está marcada como obrigatória. Quem decide ligar cada passo é o responsável pelo produto. Contexto: [Etapa 1](cadastro-dispositivos-etapa1.md), [Etapa 2](cadastro-dispositivos-etapa2.md) e [Etapa 3](cadastro-dispositivos-etapa3.md).
+A configuração de adesão controla novos cadastros. A exigência de proteção continua vinculada à conta e à empresa. Confirme os valores de cada ambiente antes da publicação. Veja também [Etapa 1](cadastro-dispositivos-etapa1.md), [Etapa 2](cadastro-dispositivos-etapa2.md) e [Etapa 3](cadastro-dispositivos-etapa3.md).
 
 Nenhum comando ou resposta abaixo deve ser copiado para chat, ticket ou log com senha, TOTP, convite, código, código de recuperação, token ou cookie. Os exemplos usam só placeholders (`<...>`). Todas as rotas têm o prefixo `/api`. As telas correspondentes são da etapa web (FEAT-004); aqui só a API.
 
@@ -8,7 +8,7 @@ Nenhum comando ou resposta abaixo deve ser copiado para chat, ticket ou log com 
 ### Variáveis de ambiente (lidas uma vez no boot)
 | Variável | Efeito |
 | --- | --- |
-| `CLIENTE_PROTECAO_HABILITADA` | `true` ou `false`. Ausente = `false`. Qualquer outro valor derruba o boot. `true` exige `STAFF_TOTP_ENCRYPTION_KEY` (mesma regra do staff). Com `false`: ativação voluntária, marcação de empresa e login protegido de CLIENTE ficam desligados e as rotas novas de cliente respondem `403 PROTECAO_CLIENTE_DESABILITADA`. Sessões `WEB_CLIENTE` já emitidas continuam válidas. O reset de CLIENTE por ADMIN e o link "não fui eu" **não dependem** da flag (servem também para desfazer). |
+| `CLIENTE_PROTECAO_HABILITADA` | O padrão é `false`. Com `true`, o boot exige `STAFF_TOTP_ENCRYPTION_KEY`. Com `false`, o sistema pausa adesões voluntárias e alterações da obrigatoriedade da empresa. Autenticador ativo continua exigido e a ativação obrigatória permanece disponível. Sessões legadas de clientes protegidos são recusadas. A redefinição por ADMIN e a contestação de navegador continuam disponíveis. |
 | `STAFF_DEVICE_PILOT_USER_IDS`, `STAFF_DEVICE_ENFORCE_ALL`, `STAFF_TOTP_ENCRYPTION_KEY` | Sem mudança (ver Etapa 3). A exigência do staff agora também vem da coluna `usuarios_seguranca.protecao_exigida_em` (ver 2.1): a conta está sob a exigência se estiver na config **ou** com a coluna preenchida. |
 
 ### Validades e limites
@@ -107,13 +107,12 @@ SELECT id, user_id, motivo_revogacao, revogado_em FROM navegadores_autorizados
 SELECT count(*) FROM tokens_nao_fui_eu WHERE usado_em IS NULL AND expira_em > now();
 ```
 
-## 5. Rollback
-Nada abaixo apaga dados de segurança já gravados; a migração `0031` **não é revertida** (ela só amplia CHECKs e acrescenta objetos; reverter os CHECKs falharia com linhas novas).
-1. **Desligar a proteção de CLIENTE**: `CLIENTE_PROTECAO_HABILITADA=false` e reiniciar a API. O login de CLIENTE volta ao fluxo atual; contas que já ativaram passam a entrar só com senha (decisão do responsável antes de desligar). Sessões `WEB_CLIENTE` ficam órfãs ao voltar a versão do código e expiram em 7 dias.
-2. **Empresas**: `UPDATE clientes SET protecao_obrigatoria = false, protecao_obrigatoria_em = NULL WHERE protecao_obrigatoria;`
-3. **Staff habilitado pelo painel**: `UPDATE usuarios_seguranca SET protecao_exigida_em = NULL WHERE protecao_exigida_em IS NOT NULL;` (a mudança vale na requisição seguinte; contas na config do boot continuam sob a exigência até remover `STAFF_DEVICE_PILOT_USER_IDS`/`STAFF_DEVICE_ENFORCE_ALL`).
-4. Para uma conta específica, use o reset (2.3, cliente) ou `pnpm seguranca:staff` (staff).
-Faça backup antes de qualquer `UPDATE` e rode-os só com autorização do responsável.
+## 5. Pausa e reversão
+
+1. Para pausar adesões, use `CLIENTE_PROTECAO_HABILITADA=false` e reinicie todas as instâncias com a mesma configuração. Preserve a chave TOTP existente mesmo com a flag desligada.
+2. Confira as contagens no aviso de inicialização. Valide uma conta comum, uma protegida e uma empresa obrigatória em ambiente isolado. Uma conta protegida sem navegador reconhecido deve continuar recebendo o desafio. A empresa obrigatória sem autenticador deve concluir a ativação.
+3. Preserve a migração `0031`, os autenticadores e as exigências por conta. Reverter para código que permita entrar só com senha ao desligar a flag reduz a proteção. Use uma versão que mantenha a decisão por conta.
+4. Para recuperação individual, siga o procedimento de cliente da seção 2.3 ou `pnpm seguranca:staff` para a equipe. Se a chave faltar, restaure a chave correta antes de retomar a operação.
 
 ## 6. Medição local de autenticação
 `DATABASE_URL=<banco de teste local> pnpm medir:auth -- --saida-arquivo <novo.md>` (o script recusa banco ou host fora de `kontabb_dispositivos_test` local). Resultado desta etapa, já com o `LEFT JOIN clientes` na consulta de sessão (300 requisições sequenciais, banco de teste quase vazio; **não substitui homologação**):

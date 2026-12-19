@@ -73,7 +73,7 @@ const CRITERIOS: Record<TipoReceita, string> = {
 @Injectable()
 export class FaturamentoDocumentoService {
   async render(input: FaturamentoPdfInput): Promise<Buffer> {
-    const urlConferencia = `${URL_VERIFICACAO}?codigo=${encodeURIComponent(input.codigo)}`;
+    const urlConferencia = `${URL_VERIFICACAO}#codigo=${encodeURIComponent(input.codigo)}`;
     const qr = await QRCode.toBuffer(urlConferencia, {
       type: 'png',
       width: 240,

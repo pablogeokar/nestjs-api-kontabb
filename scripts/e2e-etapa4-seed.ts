@@ -47,6 +47,8 @@ type Chave =
   | 'adminConfiavel'
   | 'adminMarco'
   | 'colaboradorAlvo'
+  | 'primeiroAcesso'
+  | 'suspenso'
   | 'clienteLivre'
   | 'clienteObrigatorio'
   | 'clienteReset';
@@ -85,6 +87,24 @@ const USUARIOS: UsuarioFixo[] = [
     nome: 'Caio Presencial',
     email: 'e2e-et4-colab@kontabb.test',
     role: 'COLABORADOR',
+  },
+  {
+    chave: 'primeiroAcesso',
+    id: 'e2e-et4-primeiro',
+    nome: 'Empresa Primeiro Acesso',
+    email: '99400000000404@kontabb.local',
+    role: 'CLIENTE',
+    cnpj: '99400000000404',
+    emailReal: 'e2e-et4-primeiro@kontabb.test',
+  },
+  {
+    chave: 'suspenso',
+    id: 'e2e-et4-suspenso',
+    nome: 'Empresa Suspensa',
+    email: '99400000000505@kontabb.local',
+    role: 'CLIENTE',
+    cnpj: '99400000000505',
+    emailReal: 'e2e-et4-suspenso@kontabb.test',
   },
   {
     chave: 'clienteLivre',
@@ -218,7 +238,9 @@ async function main() {
               razaoSocial: u.nome,
               emails: [u.emailReal!],
               userId: u.id,
-              primeiroLogin: false,
+              primeiroLogin: u.chave === 'primeiroAcesso',
+              suspenso: u.chave === 'suspenso',
+              suspensoEm: u.chave === 'suspenso' ? new Date() : null,
               protecaoObrigatoria: u.obrigatoria === true,
               protecaoObrigatoriaEm: u.obrigatoria ? new Date() : null,
             })

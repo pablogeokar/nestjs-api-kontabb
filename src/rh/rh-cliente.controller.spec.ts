@@ -41,6 +41,14 @@ describe('RhClienteController', () => {
     return { controller, rhService, storage };
   }
 
+  it('não atribui ao cliente a consulta da equipe em prévia', async () => {
+    const { controller, rhService } = createController();
+    const previa = { ...currentUser, impersonatedBy: 'staff' };
+    await controller.getFolha(folhaId, previa);
+    await controller.downloadFolha(folhaId, previa);
+    expect(rhService.recordFolhaView).not.toHaveBeenCalled();
+  });
+
   it('registra a abertura dos detalhes da folha', async () => {
     const { controller, rhService } = createController();
 

@@ -197,7 +197,9 @@ suite(
             .from(user)
             .where(eq(user.email, email))
             .limit(1);
-          return achado ? { ...achado, role: achado.role as never } : null;
+          return achado
+            ? { ...achado, versaoSeguranca: 1, role: achado.role as never }
+            : null;
         });
       cookies = new StaffCookies(config as never);
       guard = new AuthGuard(
@@ -262,6 +264,7 @@ suite(
         .values({
           cnpj: String(Math.floor(Math.random() * 1e14)).padStart(14, '0'),
           razaoSocial: 'Empresa de proteção',
+          primeiroLogin: false,
           emails: [EMAIL_REAL],
           userId: u.id,
           protecaoObrigatoria: obrigatoria,
@@ -270,14 +273,17 @@ suite(
       clientesIds.push(empresa.id);
       const token = generateToken();
       segredos.push(token);
-      await authService.createSession({
-        id: randomUUID().replace(/-/g, ''),
-        token,
-        userId: u.id,
-        expiresAt: new Date(Date.now() + 3_600_000),
-        ipAddress: null,
-        userAgent: null,
-      });
+      await authService.createSession(
+        {
+          id: randomUUID().replace(/-/g, ''),
+          token,
+          userId: u.id,
+          expiresAt: new Date(Date.now() + 3_600_000),
+          ipAddress: null,
+          userAgent: null,
+        },
+        1,
+      );
       return { ...u, empresaId: empresa.id, tokenLegado: token };
     }
 
@@ -855,6 +861,27 @@ suite(
         await guard.canActivate(contexto(mutacao('http://localhost:3000'))),
       ).toBe(true);
     });
+    it('mantém a ativação obrigatória e o acesso à proteção com novas adesões desligadas', async () => {
+      const c = await criarClienteLegado(true);
+      const preauth = await abrirDesafio(c.id);
+      await servicoDesligado.enviarCodigo(preauth);
+      const inicio = await servicoDesligado.iniciar(
+        preauth,
+        codigosEmail.at(-1)!,
+      );
+      const segredo = new URL(inicio.otpauthUri).searchParams.get('secret')!;
+      await servicoDesligado.confirmar(
+        preauth,
+        { codigo: codigoTotp(segredo) },
+        ctx(),
+      );
+      expect(await servicoDesligado.estado(c.id)).toMatchObject({
+        habilitada: true,
+        ativa: true,
+        obrigatoria: true,
+      });
+    });
+
     it('com a flag desligada, o boot avisa (sem dados sensíveis) se há conta protegida; ligada, não avisa', async () => {
       const c = await criarClienteLegado(true);
       await ativar(c.id);
@@ -876,14 +903,17 @@ suite(
       const colab = await criarUsuario('COLABORADOR');
       const token = generateToken();
       segredos.push(token);
-      await authService.createSession({
-        id: randomUUID().replace(/-/g, ''),
-        token,
-        userId: colab.id,
-        expiresAt: new Date(Date.now() + 3_600_000),
-        ipAddress: null,
-        userAgent: null,
-      });
+      await authService.createSession(
+        {
+          id: randomUUID().replace(/-/g, ''),
+          token,
+          userId: colab.id,
+          expiresAt: new Date(Date.now() + 3_600_000),
+          ipAddress: null,
+          userAgent: null,
+        },
+        1,
+      );
       const negado = await erroDe(
         guard.canActivate(
           contextoAdmin(
@@ -1043,14 +1073,17 @@ suite(
       const sessaoDe = async (userId: string) => {
         const token = generateToken();
         segredos.push(token);
-        await authService.createSession({
-          id: randomUUID().replace(/-/g, ''),
-          token,
-          userId,
-          expiresAt: new Date(Date.now() + 3_600_000),
-          ipAddress: null,
-          userAgent: null,
-        });
+        await authService.createSession(
+          {
+            id: randomUUID().replace(/-/g, ''),
+            token,
+            userId,
+            expiresAt: new Date(Date.now() + 3_600_000),
+            ipAddress: null,
+            userAgent: null,
+          },
+          1,
+        );
         return token;
       };
       const rota = '/api/admin/clientes/x/seguranca/resetar';
